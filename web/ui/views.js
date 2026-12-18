@@ -14,9 +14,21 @@ import {
   parseIso,
   reminderLabel,
   repeatSummary,
+  resolveTextScale,
   startOfWeek,
   todayDate,
 } from './kit.js';
+
+function effectiveScale(settings) {
+  const cs = getComputedStyle(document.documentElement);
+  const dev = parseFloat(cs.getPropertyValue('--z-dev')) || 1;
+  const ts = resolveTextScale(settings);
+  return {
+    head: dev * (ts.head / 100),
+    date: dev * (ts.date / 100),
+    event: dev * (ts.event / 100),
+  };
+}
 
 const CAN_HOVER = !!(window.matchMedia && window.matchMedia('(hover: hover)').matches);
 const HOVER_SHOW_MS = 350;
@@ -282,17 +294,23 @@ function buildSpanChip(it, { byId, settings, isPortrait, onSelectDay, onOpenDay,
   const cls = 'mchip'
     + (it.isSpan ? ' is-span' : '')
     + (it.contLeft ? ' cont-left' : '')
-    + (it.contRight ? ' cont-right' : '');
+    + (it.contRight ? ' cont-right' : '')
+    + (ev.overridden ? ' is-overridden' : '');
   const chip = el('button', cls);
   chip.type = 'button';
   chip.style.setProperty('--ec', col);
   chip.style.setProperty('--ec-fg', contrastFg(col));
   if (ev.id) chip.dataset.eventId = ev.id;
+  if (ev.overridden) {
+    chip.dataset.overridden = '1';
+    chip.title = `${ev.title}（${STR.overriddenBadge}）`;
+  }
   if (it.contLeft) {
     const cl = el('span', 'mchip-cont', '‹');
     cl.setAttribute('aria-hidden', 'true');
     chip.appendChild(cl);
   }
+  if (ev.overridden) chip.appendChild(iconEl('edit', 9));
   if (ev.private) chip.appendChild(iconEl('lock', 9));
   if (showTime && !ev.allDay && !it.contLeft) {
     chip.appendChild(el('span', 'mchip-time', formatTime(ev.start)));
@@ -337,6 +355,12 @@ function buildEventHoverNode(ev, byId) {
   const names = (ev.members || []).map((id) => (byId[id] ? byId[id].name : '')).filter(Boolean);
   if (names.length) {
     wrap.appendChild(el('div', 'hover-pop-sub', names.join('・')));
+  }
+  if (ev.overridden) {
+    const ov = el('span', 'ev-override-tag');
+    ov.appendChild(iconEl('edit', 12));
+    ov.appendChild(document.createTextNode(STR.overriddenBadge));
+    wrap.appendChild(ov);
   }
   if (ev.memo) {
     const firstLine = String(ev.memo).split(/\r?\n/)[0];
@@ -488,6 +512,12 @@ export function appendDayEventCards(container, { ds, events, dayMap, byId, selec
     main.appendChild(tl);
     const names = (ev.members || []).map((id) => (byId[id] ? byId[id].name : '')).filter(Boolean);
     main.appendChild(el('div', 'ev-meta', names.length ? names.join('・') : STR.detailMembersAll));
+    if (ev.overridden) {
+      const ovTag = el('span', 'ev-override-tag');
+      ovTag.appendChild(iconEl('edit', 12));
+      ovTag.appendChild(document.createTextNode(STR.overriddenBadge));
+      main.appendChild(ovTag);
+    }
     if (ev.memo) main.appendChild(el('div', 'ev-memo-preview', String(ev.memo).split(/\r?\n/)[0]));
     card.appendChild(main);
     card.onclick = (e) => {
@@ -903,6 +933,12 @@ export function renderList(container, ctx) {
         main.appendChild(el('div', 'ev-memo-preview', firstLine));
       }
 
+      if (ev.overridden) {
+        const ovTag = el('span', 'ev-override-tag');
+        ovTag.appendChild(iconEl('edit', 12));
+        ovTag.appendChild(document.createTextNode(STR.overriddenBadge));
+        main.appendChild(ovTag);
+      }
       // 同時編集の上書き通知
       if (ev.conflict) {
         const tag = el('span', 'ev-conflict-tag');
@@ -955,7 +991,8 @@ export function renderFamily(container, ctx) {
   table.style.setProperty('--fam-cols', String(cols.length));
   // 4人までは画面幅に収め、5人以上は横スクロールで見やすくする
   if (isScrollable) {
-    const minColPx = window.innerWidth <= 560 ? 84 : 116;
+    const eff = effectiveScale(settings);
+    const minColPx = Math.round((window.innerWidth <= 560 ? 84 : 116) * Math.max(0.85, Math.min(1.3, eff.event)));
     table.style.setProperty('--fam-min', minColPx + 'px');
   }
 
@@ -1140,9 +1177,14 @@ export function renderFamily(container, ctx) {
         const isAll = !ev.members || ev.members.length === 0;
         card.appendChild(el('span', 'family-ev-time', isAll ? `${tLabel} ・ ${STR.everyoneTag}` : tLabel));
         const tLine = el('span', 'family-ev-title');
+        if (ev.overridden) tLine.appendChild(iconEl('edit', 11));
         if (ev.private) tLine.appendChild(iconEl('lock', 12));
         tLine.appendChild(document.createTextNode(ev.title));
         card.appendChild(tLine);
+        if (ev.overridden) {
+          card.dataset.overridden = '1';
+          card.title = `${ev.title}（${STR.overriddenBadge}）`;
+        }
         card.onclick = (e) => {
           e.stopPropagation();
           onOpenEvent(ev);
@@ -1193,7 +1235,9 @@ export function renderWeek(container, ctx) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const isNarrow = vw <= 560;
-  const HOUR_H = vh <= 520 ? 48 : (isNarrow ? 54 : 56);
+  const eff = effectiveScale(settings);
+  const scaleH = Math.max(0.85, Math.min(1.45, eff.event));
+  const HOUR_H = Math.round((vh <= 520 ? 48 : (isNarrow ? 54 : 56)) * scaleH);
 
   // 日付・六曜・祝日ヘッダー
   const head = el('div', 'week-head');
@@ -1317,16 +1361,20 @@ export function renderWeek(container, ctx) {
 
     timed.forEach(({ ev, startMin, endMin, lane }) => {
       const c = eventColor(ev, byId);
-      const boxH = Math.max(25, ((endMin - startMin) / 60) * HOUR_H - 2);
-      const gutterW = isNarrow ? 40 : 46;
+      const boxH = Math.max(Math.round(25 * eff.event), ((endMin - startMin) / 60) * HOUR_H - 2);
+      const gutterW = Math.round((isNarrow ? 40 : 46) * eff.event);
       const estColW = ((vw - gutterW) / 7) / totalLanes;
-      const isCompactRow = boxH < 46 && estColW >= 88;
-      const isCompactNarrow = !isCompactRow && boxH < 36;
+      const isCompactRow = boxH < 46 * eff.event && estColW >= 88 * eff.event;
+      const isCompactNarrow = !isCompactRow && boxH < 36 * eff.event;
 
-      const box = el('button', 'wk-ev' + (isCompactRow ? ' compact' : isCompactNarrow ? ' compact-narrow' : ''));
+      const box = el('button', 'wk-ev' + (isCompactRow ? ' compact' : isCompactNarrow ? ' compact-narrow' : '') + (ev.overridden ? ' is-overridden' : ''));
       box.type = 'button';
       box.style.setProperty('--ec', c);
       box.style.setProperty('--ec-fg', contrastFg(c));
+      if (ev.overridden) {
+        box.dataset.overridden = '1';
+        box.title = `${ev.title}（${STR.overriddenBadge}）`;
+      }
       box.style.top = ((startMin / 60) * HOUR_H + 1) + 'px';
       box.style.height = boxH + 'px';
       const wPct = 100 / totalLanes;
@@ -1337,15 +1385,17 @@ export function renderWeek(container, ctx) {
       const tLine = el('span', 'wk-ev-time');
       tLine.appendChild(document.createTextNode(formatTime(ev.start)));
       if (isNarrow && ev.private && !isCompactNarrow) tLine.appendChild(iconEl('lock', 10));
+      if (!isNarrow && !isCompactRow && ev.overridden) tLine.appendChild(iconEl('edit', 11));
       if (!isNarrow && !isCompactRow && ev.repeat) tLine.appendChild(iconEl('repeat', 11));
       if (!isNarrow && !isCompactRow && ev.commentCount > 0) tLine.appendChild(iconEl('comment', 11));
       box.appendChild(tLine);
 
       const titleLine = el('span', 'wk-ev-title');
+      if (ev.overridden && (isNarrow || isCompactRow)) titleLine.appendChild(iconEl('edit', 11));
       if (ev.private && (!isNarrow || isCompactNarrow)) titleLine.appendChild(iconEl('lock', 11));
       titleLine.appendChild(document.createTextNode(ev.title));
       if (!isCompactRow && !isCompactNarrow) {
-        const lines = Math.max(1, Math.floor((boxH - 18) / 16));
+        const lines = Math.max(1, Math.floor((boxH - 18 * eff.event) / (16 * eff.event)));
         titleLine.style.setProperty('--wk-lines', String(lines));
       }
       box.appendChild(titleLine);

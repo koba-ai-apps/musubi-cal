@@ -35,8 +35,8 @@ import java.util.concurrent.Executors;
  * 常駐させるため、Activity ではなくこの単体（static）が持つ。頁・アプリとも秘密は記録しない。
  *
  * 橋が開かない時の直し方（TWA を起こし直すと画面が一度閉じて開き直して見えるので、起こし直しは最後の手段）:
- *  - 頁の読み込みは終わったのに橋が開かない／頼みが false で断られた → 同じ session に頼み直す（数秒おき・3回まで）。
- *    3回でも開かなければ、住所に読み込み直しの印を足して新しい session で一度だけ起こし直す（頁を読み込み直させる）。
+ *  - 頁の読み込みは終わったのに橋が開かない／頼みが false で断られた → 同じ session に頼み直す（数秒おき・2回まで）。
+ *    それでも開かなければ、住所に読み込み直しの印を足して新しい session で一度だけ起こし直す（頁を読み込み直させる）。
  *    アプリを入れ直した後に Chrome が前の頁を使い回し、頁が死んだ port を持ったまま橋が開かなかった（2026-12-18）
  *  - 頁の読み込みが一度も終わらない（Chrome だけ止まった症状・2026-12-16 d9211479）→ TWA を一度だけ起こし直す
  *  起こし直しは、どちらの理由でも1回の起動につき一度だけ（試行=2 で止める）。
@@ -56,6 +56,8 @@ final class Bridge {
     private Uri origin;
     /** 最後に開いた起動 URL（前に出し直す時に使う）。 */
     private Uri startUri;
+    /** 今の起動（launch）で開いた住所（読み込み直しの時は印付き）。startUri が無い時の控え。 */
+    private Uri launchUri;
     private Context appContext;
     private TwaLauncher twa;
     /** 橋を開く頼みを出す Activity（作り直しで TwaLauncher を作る時に要る）。 */
@@ -83,7 +85,15 @@ final class Bridge {
     private static final long BRIDGE_WAIT_MS = 5000;
     private static final long RETRY_MS = 3000;
     private static final long RETRY_FAILED_MS = 1500;
+    /**
+     * 頼み直しの回数。試行=1 は2回で頁の読み込み直しへ進む（読み込みの終わりから約 11 秒）。試験機 で開いた例は2回目の頼み
+     * （読み込みの終わりから約 5 秒）まで＝それより後の頼み直しは開かなかった（2026-12-18 13:28 は4回頼んで開かず）。
+     * 読み込み直した後（試行=2）は、もう後が無いので3回まで頼む。
+     */
+    private static final int MAX_RETRIES_FIRST = 2;
     private static final int MAX_RETRIES = 3;
+    /** 橋の直し方の版（「橋の結果」の行に出す＝実機の記録が、どの直しまで入った apk の物かを見分ける）。 */
+    private static final String REV = "reload-2";
 
     private Bridge() {}
 
@@ -145,6 +155,7 @@ final class Bridge {
         release(attemptNo == 1 ? "開き直し（新しい起動）" : "TWA の起こし直し");   // 古い接続を外し、予約済みの待ち（世代違い）も無効にする
         final int g = gen;
         navSinceLaunch = false;
+        launchUri = startUri;
         attempt = attemptNo;
         relaunchReason = reason;
         launchAt = SystemClock.elapsedRealtime();
@@ -264,23 +275,29 @@ final class Bridge {
             if (g != gen) return;
             retryPending = false;
             if (channelReady) return;
-            if (retries >= MAX_RETRIES) {
+            int max = attempt < 2 ? MAX_RETRIES_FIRST : MAX_RETRIES;
+            if (retries >= max) {
                 // 2026-12-18 実機: アプリを入れ直した（adb install -r）後、Chrome は前の頁を読み込み直さずに使い回し、
                 // 新しい session へ頼み直しても（結果=true）橋が開かなかった（Chrome ごと止めて開き直すと 2 秒で開いた）。
-                // 頁は前のアプリの死んだ port を持ったまま送れない＝頁を読み込み直させる（新しい session・住所に印を足して新しい頁にする）。一度だけ
-                if (attempt < 2 && navSinceLaunch && startUri != null) {
+                // 頁は前のアプリの死んだ port を持ったまま送れない＝頁を読み込み直させる（新しい session・住所に印を足して新しい頁にする）。
+                // 条件は「まだ起こし直していない（試行=1）」だけ。頼み直しの道（retryChannel）は頁の読み込みが終わった時と
+                // 「起動した」の後からしか組まれないので、頁の読み込みの有無では分けない。住所は launch が持つ最後の住所を使う。
+                Uri u = startUri != null ? startUri : launchUri;
+                Log.line("頼み直しを使い切った 試行=" + attempt + " 頁の読み込み=" + (navSinceLaunch ? "終わった" : "来ず")
+                        + " 起動の住所=" + (u != null ? "有" : "無") + " 版=" + REV);
+                if (attempt < 2 && u != null) {
                     Log.line("橋が開かない・同じ session へ頼み直し " + retries + " 回・頁を読み込み直す（新しい session で開き直す）");
-                    relaunch(reloadUri(startUri), "頁は読み込み済みなのに橋が開かない（頼み直し " + retries + " 回）");
+                    relaunch(reloadUri(u), "頁は読み込み済みなのに橋が開かない（頼み直し " + retries + " 回）");
                     return;
                 }
-                Log.line("橋が開かないまま諦めた（頁は読み込み済み・同じ session へ頼み直し " + retries + " 回"
-                        + (attempt >= 2 ? "・起こし直しても開かない）" : "・起こし直しはしない）"));
+                Log.line("橋が開かないまま諦めた（同じ session へ頼み直し " + retries + " 回"
+                        + (attempt >= 2 ? "・頁を読み込み直しても開かない）" : "・起動の住所が無く読み込み直せない）"));
                 logResult(false);
                 return;
             }
             retries++;
             boolean r = requestChannel();
-            Log.line("橋が開かない・頼み直し " + retries + "/" + MAX_RETRIES + " 結果=" + r
+            Log.line("橋が開かない・頼み直し " + retries + "/" + max + " 結果=" + r
                     + (session == null ? "（session が無い・部品の中にも見つからない）" : ""));
             retryChannel(g, r ? RETRY_MS : RETRY_FAILED_MS);
         }, delay);
@@ -293,7 +310,7 @@ final class Bridge {
         Log.line("橋の結果 開いた=" + opened + " 試行=" + attempt + " 頼んだ回数=" + requests
                 + " 頁の読み込み=" + (navSinceLaunch ? "終わった" : "来ず")
                 + " 起動から=" + (SystemClock.elapsedRealtime() - launchAt) + "ms"
-                + " 起こし直し=" + (attempt >= 2 ? "した（" + relaunchReason + "）" : "なし"));
+                + " 起こし直し=" + (attempt >= 2 ? "した（" + relaunchReason + "）" : "なし") + " 版=" + REV);
     }
 
     /**

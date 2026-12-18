@@ -505,14 +505,15 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
       if (st.err) body.appendChild(el('div', 'form-err', st.err));
     } else if (st.step === 4) {
+      const isAndroid = /Android/i.test(navigator.userAgent || '');
       body.appendChild(el('h1', 'setup-h1', STR.setup.notifyTitle));
       body.appendChild(el('p', 'setup-lead', STR.setup.notifyLead));
-      body.appendChild(el('p', 'setup-note-box', STR.setup.notifyBeforeNote));
+      body.appendChild(el('p', 'setup-note-box', isAndroid ? STR.setup.notifyBeforeNoteAndroid : STR.setup.notifyBeforeNotePc));
 
       const card = el('div', 'kit-card');
       [
         ['familyChange', STR.set.notifyFamily, STR.set.notifyFamilySub],
-        ['beforeEvent', STR.set.notifyBefore, STR.set.notifyBeforeSub],
+        ['beforeEvent', STR.set.notifyBefore, isAndroid ? STR.set.notifyBeforeSubAndroid : STR.set.notifyBeforeSub],
         ['mine', STR.set.notifyMine, STR.set.notifyMineSub],
       ].forEach(([key, label, sub]) => {
         const { row } = makeSwitchRow({

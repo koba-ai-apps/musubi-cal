@@ -7,6 +7,7 @@ import {
   iso,
   memberShort,
   parseIso,
+  resolveTextScale,
   startOfWeek,
   syncStatusPresentation,
   THEME_ORDER,
@@ -28,11 +29,43 @@ function effectiveTheme(theme, themeAuto) {
   return THEME_ORDER.includes(theme) ? theme : 'washi';
 }
 
-function applyThemeAttrs(theme, themeAuto, textSize) {
+function applyThemeAttr(theme, themeAuto) {
   const eff = effectiveTheme(theme, themeAuto);
   document.documentElement.dataset.theme = eff;
-  document.documentElement.dataset.text =
-    textSize === 'small' ? 'small' : textSize === 'large' ? 'large' : 'normal';
+}
+
+function fitPeriodLabel() {
+  const textEl = document.querySelector('.tb-period-text');
+  const btn = textEl && textEl.parentElement;
+  if (!textEl || !btn || !btn.clientWidth) return;
+  textEl.style.fontSize = '';
+  const cs = getComputedStyle(btn);
+  const availW = btn.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+  const availH = btn.clientHeight - 4;
+  const rect = textEl.getBoundingClientRect();
+  const curSize = parseFloat(getComputedStyle(textEl).fontSize) || 14;
+  let ratio = 1;
+  if (availW > 0 && rect.width > availW) ratio = Math.min(ratio, availW / rect.width);
+  if (availH > 0 && rect.height > availH) ratio = Math.min(ratio, availH / rect.height);
+  if (ratio < 1) {
+    textEl.style.fontSize = `${Math.max(10, Math.floor(curSize * ratio * 0.97 * 100) / 100)}px`;
+  }
+}
+
+function applyTextScaleVars(scale) {
+  const rootEl = document.documentElement;
+  rootEl.style.setProperty('--z-head-user', String((scale.head || 100) / 100));
+  rootEl.style.setProperty('--z-date-user', String((scale.date || 100) / 100));
+  rootEl.style.setProperty('--z-event-user', String((scale.event || 100) / 100));
+  if ((scale.date || 100) >= 115) rootEl.dataset.scaleDateLg = '1';
+  else delete rootEl.dataset.scaleDateLg;
+  fitPeriodLabel();
+}
+
+function applyDisplayPrefs(settings, overrideScale = null) {
+  const s = settings || {};
+  applyThemeAttr(s.theme, s.themeAuto);
+  applyTextScaleVars(overrideScale || resolveTextScale(s));
 }
 
 function loadSavedFilter() {
@@ -94,7 +127,7 @@ async function boot() {
   let members = await store.members();
   let devices = await store.devices();
   let syncStatus = await store.syncStatus();
-  applyThemeAttrs(settings.theme, settings.themeAuto, settings.textSize);
+  applyDisplayPrefs(settings);
 
   const setupDone = await store.isSetupDone();
   if (!setupDone) {
@@ -103,7 +136,7 @@ async function boot() {
       store,
       settings,
       members,
-      applyTheme: (th, auto) => applyThemeAttrs(th, auto, settings.textSize),
+      applyTheme: (th, auto) => applyThemeAttr(th, auto),
       onDone: () => startMain(),
     });
     return;
@@ -116,7 +149,7 @@ async function boot() {
     members = await store.members();
     devices = await store.devices();
     syncStatus = await store.syncStatus();
-    applyThemeAttrs(settings.theme, settings.themeAuto, settings.textSize);
+    applyDisplayPrefs(settings);
 
     const urlParams = new URLSearchParams(window.location.search);
     const savedView = urlParams.has('view') ? null : loadSavedView();
@@ -175,6 +208,8 @@ async function boot() {
     const periodBtn = el('button', 'tb-period', '');
     periodBtn.type = 'button';
     periodBtn.setAttribute('aria-label', STR.jumpDate);
+    const periodTextEl = el('span', 'tb-period-text', '');
+    periodBtn.appendChild(periodTextEl);
     const nextBtn = el('button', 'tb-nav-arrow', '›');
     nextBtn.type = 'button';
     navWrap.appendChild(prevBtn);
@@ -449,6 +484,7 @@ async function boot() {
       getState: () => state,
       refresh: () => refreshAll(),
       onStartViewChange: (vk) => saveView(vk),
+      onPreviewTextScale: (scale) => applyTextScaleVars(scale),
       layerBridge: {
         onRootOpen: () => {
           layerStack.removeWhere((x) => x.kind === 'panel');
@@ -907,24 +943,25 @@ async function boot() {
     function renderHeaderLabels() {
       const d = state.curDate;
       if (state.view === 'month') {
-        periodBtn.textContent = `${d.getFullYear()}年${d.getMonth() + 1}月`;
+        periodTextEl.textContent = `${d.getFullYear()}年${d.getMonth() + 1}月`;
         prevBtn.setAttribute('aria-label', STR.prevMonth);
         nextBtn.setAttribute('aria-label', STR.nextMonth);
       } else if (state.view === 'year') {
-        periodBtn.textContent = `${d.getFullYear()}年`;
+        periodTextEl.textContent = `${d.getFullYear()}年`;
         prevBtn.setAttribute('aria-label', STR.prevYear);
         nextBtn.setAttribute('aria-label', STR.nextYear);
       } else {
         const ws = startOfWeek(d);
         const we = addDays(ws, 6);
         if (ws.getMonth() === we.getMonth()) {
-          periodBtn.textContent = `${ws.getMonth() + 1}月${ws.getDate()}日〜${we.getDate()}日`;
+          periodTextEl.textContent = `${ws.getMonth() + 1}月${ws.getDate()}日〜${we.getDate()}日`;
         } else {
-          periodBtn.textContent = `${ws.getMonth() + 1}/${ws.getDate()}〜${we.getMonth() + 1}/${we.getDate()}`;
+          periodTextEl.textContent = `${ws.getMonth() + 1}/${ws.getDate()}〜${we.getMonth() + 1}/${we.getDate()}`;
         }
         prevBtn.setAttribute('aria-label', STR.prevWeek);
         nextBtn.setAttribute('aria-label', STR.nextWeek);
       }
+      fitPeriodLabel();
 
       VIEW_ORDER.forEach((vk) => {
         const on = state.view === vk;
@@ -1139,7 +1176,7 @@ async function boot() {
       state.devices = ds;
       state.syncStatus = ss;
       rebuildById();
-      applyThemeAttrs(state.settings.theme, state.settings.themeAuto, state.settings.textSize);
+      applyDisplayPrefs(state.settings);
       renderMemberFilter();
       await loadAndRender({ keepCache: false });
     }
@@ -1156,7 +1193,7 @@ async function boot() {
     // 端末の明暗変化（themeAuto）
     if (darkMql && darkMql.addEventListener) {
       darkMql.addEventListener('change', () => {
-        applyThemeAttrs(state.settings.theme, state.settings.themeAuto, state.settings.textSize);
+        applyDisplayPrefs(state.settings);
       });
     }
 
@@ -1188,7 +1225,8 @@ async function boot() {
       lastWindowH = window.innerHeight;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        if (state.view === 'month' || wChanged) {
+        fitPeriodLabel();
+        if (state.view === 'month' || state.view === 'week' || wChanged) {
           drawAllPanes();
           updateMonthAgenda();
         }

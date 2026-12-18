@@ -19,6 +19,7 @@ export const ICONS = {
   warn: (s = 14) => svg(s, '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>'),
   phone: (s = 18) => svg(s, '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/>'),
   pc: (s = 18) => svg(s, '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+  edit: (s = 13) => svg(s, '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
 };
 
 export function iconEl(name, size) {

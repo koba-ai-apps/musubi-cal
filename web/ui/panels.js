@@ -5,6 +5,8 @@ import { iconEl } from './icons.js';
 import {
   addDays,
   buildJoinStatusCard,
+  clampTextScale,
+  dedupeAndSortReminders,
   el,
   eventColor,
   formatDateFullJp,
@@ -15,10 +17,17 @@ import {
   makeSwitchRow,
   memberShort,
   note,
+  parseIso,
+  reminderKey,
   reminderLabel,
   renderInviteContent,
   repeatSummary,
+  resolveTextScale,
   syncStatusPresentation,
+  TEXT_SCALE_MAX,
+  TEXT_SCALE_MIN,
+  TEXT_SCALE_STEP,
+  textScaleLabel,
   THEME_ORDER,
   THEME_PREVIEW,
   todayDate,
@@ -29,7 +38,7 @@ import { appendDayEventCards } from './views.js';
 
 const AUTO_UPDATE_KEY = 'tsunagu.autoCheckUpdate';
 
-export function createPanelController({ panelEl, onClose, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange }) {
+export function createPanelController({ panelEl, onClose, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange, onPreviewTextScale }) {
   const headEl = panelEl.querySelector('.panel-head');
   const closeBtn = panelEl.querySelector('.panel-close');
   const titleEl = panelEl.querySelector('.panel-title');
@@ -230,6 +239,15 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         band.style.setProperty('--ec', col);
         body.appendChild(band);
 
+        if (ev.overridden) {
+          const badges = el('div', 'detail-badges');
+          const ovTag = el('span', 'ev-override-tag');
+          ovTag.appendChild(iconEl('edit', 12));
+          ovTag.appendChild(document.createTextNode(STR.overriddenBadge));
+          badges.appendChild(ovTag);
+          body.appendChild(badges);
+        }
+
         // 競合（同時編集で上書きされた時）
         if (ev.conflict) {
           const who = (byId[ev.conflict.by] && byId[ev.conflict.by].name) || '家族';
@@ -243,7 +261,11 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
             const okBtn = el('button', 'kit-btn conflict-dismiss-btn', STR.conflictDismiss);
             okBtn.type = 'button';
             okBtn.onclick = async () => {
-              await store.dismissConflict(ev.id);
+              if (ev.overridden && ev.occurrence) {
+                await store.dismissConflict(ev.id, { occurrence: ev.occurrence });
+              } else {
+                await store.dismissConflict(ev.id);
+              }
               ev.conflict = null;
               note(STR.conflictDismissed);
               await refresh();
@@ -394,36 +416,79 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
           body.appendChild(sec);
         }
 
-        // 削除（控えめに・2回押し確認）
+        // 削除（控えめに・繰り返しは「この日だけ／すべての日」の2択、単発は2回押し確認）
         const dActs = el('div', 'detail-actions');
         if (ev.repeat && ev.repeat.freq) {
-          const delOne = el('button', 'kit-btn danger-sm', STR.deleteSingleDay);
-          delOne.type = 'button';
-          twoPress(delOne, STR.deleteSingleDayArmed, async () => {
-            await store.deleteEvent(ev.id, { date: ev.date });
-            note(STR.toastDeleted);
-            close();
-            await refresh();
-          });
-          dActs.appendChild(delOne);
+          const delTrigger = el('button', 'kit-btn danger-sm', STR.delete);
+          delTrigger.type = 'button';
+          const delBox = el('div', 'detail-delete-box');
+          delBox.hidden = true;
+          delBox.appendChild(el('p', 'detail-delete-question', STR.deleteScopeQuestion));
 
-          const delAll = el('button', 'kit-btn danger-sm', STR.deleteAllRepeat);
+          const choices = el('div', 'detail-delete-choices');
+          const delOne = el('button', 'kit-btn', STR.deleteThisDayBtn);
+          delOne.type = 'button';
+          const delAll = el('button', 'kit-btn danger-sm kit-armed', STR.deleteAllDaysBtn);
           delAll.type = 'button';
-          twoPress(delAll, STR.deleteAllRepeatArmed, async () => {
-            await store.deleteEvent(ev.id);
-            note(STR.toastDeleted);
-            close();
-            await refresh();
-          });
-          dActs.appendChild(delAll);
+          choices.appendChild(delOne);
+          choices.appendChild(delAll);
+          delBox.appendChild(choices);
+
+          const cancelDel = el('button', 'kit-btn ghost', STR.cancel);
+          cancelDel.type = 'button';
+          delBox.appendChild(cancelDel);
+
+          let openedAt = 0;
+          delTrigger.onclick = () => {
+            openedAt = Date.now();
+            delTrigger.hidden = true;
+            delBox.hidden = false;
+            try { delBox.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+          };
+          cancelDel.onclick = () => {
+            delBox.hidden = true;
+            delTrigger.hidden = false;
+          };
+
+          async function execDelete(scope) {
+            if (Date.now() - openedAt < 400) return;
+            delOne.disabled = true;
+            delAll.disabled = true;
+            cancelDel.disabled = true;
+            try {
+              if (scope === 'this') {
+                const delOpt = ev.occurrence ? { occurrence: ev.occurrence } : { date: ev.date };
+                await store.deleteEvent(ev.id, delOpt);
+              } else {
+                await store.deleteEvent(ev.id);
+              }
+              note(STR.toastDeleted);
+              close();
+              await refresh();
+            } catch (err) {
+              delOne.disabled = false;
+              delAll.disabled = false;
+              cancelDel.disabled = false;
+              note((err && err.message) || STR.errDeleteFailed);
+            }
+          }
+          delOne.onclick = () => execDelete('this');
+          delAll.onclick = () => execDelete('all');
+
+          dActs.appendChild(delTrigger);
+          dActs.appendChild(delBox);
         } else {
           const delBtn = el('button', 'kit-btn danger-sm', STR.delete);
           delBtn.type = 'button';
           twoPress(delBtn, STR.deleteArmed, async () => {
-            await store.deleteEvent(ev.id);
-            note(STR.toastDeleted);
-            close();
-            await refresh();
+            try {
+              await store.deleteEvent(ev.id);
+              note(STR.toastDeleted);
+              close();
+              await refresh();
+            } catch (err) {
+              note((err && err.message) || STR.errDeleteFailed);
+            }
           });
           dActs.appendChild(delBtn);
         }
@@ -440,24 +505,76 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
     const { members } = getState();
     const defDate = date || (event ? String(event.start).slice(0, 10) : iso(todayDate()));
     const me = members.find((m) => m.isMe) || members[0];
+    const origStartDate = event ? String(event.start).slice(0, 10) : defDate;
+    const origRepeat = event && event.repeat && event.repeat.freq
+      ? JSON.parse(JSON.stringify(event.repeat))
+      : null;
+    const canScope = isEdit && !!(origRepeat && event.occurrence);
+    const initAllDay = event ? !!event.allDay : false;
+    const initDow = parseIso(origStartDate).getDay();
+    const initWeekdays = origRepeat && origRepeat.freq === 'weekly' && Array.isArray(origRepeat.weekdays) && origRepeat.weekdays.length > 0
+      ? [...new Set(origRepeat.weekdays.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))].sort((a, b) => a - b)
+      : [initDow];
+    const initMonthlyMode = origRepeat && origRepeat.freq === 'monthly' && origRepeat.nth != null
+      ? (Number(origRepeat.nth) === -1 ? 'last' : 'nth')
+      : 'date';
+    const initReminders = event && Array.isArray(event.reminders)
+      ? dedupeAndSortReminders(event.reminders).slice(0, STR.reminderMax)
+      : (initAllDay ? [{ days: 1, time: '20:00' }] : [30]);
 
     const form = {
       id: isEdit ? event.id : undefined,
+      editScope: canScope ? 'this' : 'all',
       title: event ? event.title : '',
-      allDay: event ? !!event.allDay : false,
-      startDate: event ? String(event.start).slice(0, 10) : defDate,
+      allDay: initAllDay,
+      startDate: origStartDate,
       startTime: event && !event.allDay ? (formatTime(event.start) || '09:00') : (startTime || '09:00'),
       endDate: event ? String(event.end || event.start).slice(0, 10) : defDate,
       endTime: event && !event.allDay ? (formatTime(event.end) || '10:00') : (startTime ? `${String(Math.min(23, Number(startTime.slice(0, 2)) + 1)).padStart(2, '0')}:00` : '10:00'),
       members: event ? (event.members || []).slice() : (memberId ? [memberId] : (me ? [me.id] : [])),
       color: event ? (event.color || null) : null,
-      repeatFreq: event && event.repeat ? event.repeat.freq : '',
-      repeatInterval: event && event.repeat ? (event.repeat.interval || 1) : 1,
-      repeatUntil: event && event.repeat ? (event.repeat.until || '') : '',
-      reminders: event && Array.isArray(event.reminders) ? event.reminders.slice() : [30],
+      repeatFreq: origRepeat ? origRepeat.freq : '',
+      repeatInterval: origRepeat ? Math.max(1, Math.min(99, Number(origRepeat.interval) || 1)) : 1,
+      repeatWeekdays: initWeekdays,
+      repeatMonthlyMode: initMonthlyMode,
+      repeatUntil: origRepeat && origRepeat.until ? origRepeat.until : '',
+      reminders: initReminders,
+      remindersTouched: isEdit,
       private: event ? !!event.private : false,
       memo: event ? (event.memo || '') : '',
     };
+    let prevStartDow = initDow;
+
+    function monthlyCandidates() {
+      const d = parseIso(form.startDate || origStartDate);
+      const computedNth = Math.min(5, Math.ceil(d.getDate() / 7));
+      const computedDow = d.getDay();
+      const keepOrig = form.startDate === origStartDate && origRepeat && origRepeat.freq === 'monthly' && origRepeat.nth != null && origRepeat.weekday != null;
+      const nthVal = keepOrig && Number(origRepeat.nth) > 0 ? Number(origRepeat.nth) : computedNth;
+      const dowIdx = keepOrig ? Number(origRepeat.weekday) : computedDow;
+      return { dayNum: d.getDate(), nthVal, dowIdx, dowName: STR.dow[dowIdx] || '' };
+    }
+
+    function buildRepeatPayload() {
+      if (!form.repeatFreq) return null;
+      const iv = Math.max(1, Math.min(99, Math.floor(Number(form.repeatInterval)) || 1));
+      const rep = {
+        freq: form.repeatFreq,
+        interval: iv,
+        until: form.repeatUntil || null,
+      };
+      if (form.repeatFreq === 'weekly') {
+        const days = form.repeatWeekdays.length
+          ? [...new Set(form.repeatWeekdays)].sort((a, b) => a - b)
+          : [parseIso(form.startDate).getDay()];
+        rep.weekdays = days;
+      } else if (form.repeatFreq === 'monthly' && form.repeatMonthlyMode !== 'date') {
+        const mc = monthlyCandidates();
+        rep.nth = form.repeatMonthlyMode === 'last' ? -1 : mc.nthVal;
+        rep.weekday = mc.dowIdx;
+      }
+      return rep;
+    }
 
     openRoot({
       kind: 'editor',
@@ -473,21 +590,53 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         const errEl = el('div', 'form-err');
         errEl.hidden = true;
 
+        function showErr(msg) {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+          try { errEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+        }
+
         async function doSave() {
           if (!form.title.trim()) {
-            errEl.textContent = STR.errTitleRequired;
-            errEl.hidden = false;
+            showErr(STR.errTitleRequired);
             return;
           }
-          const startVal = form.allDay ? form.startDate : `${form.startDate}T${form.startTime}`;
-          const endVal = form.allDay ? form.endDate : `${form.endDate}T${form.endTime}`;
+          const isThisOnly = canScope && form.editScope === 'this';
+          let startDateVal = form.startDate;
+          let endDateVal = form.endDate;
+          let rep = null;
+
+          if (!isThisOnly) {
+            rep = buildRepeatPayload();
+            if (rep && rep.freq === 'weekly' && Array.isArray(rep.weekdays) && rep.weekdays.length > 0) {
+              const sDow = parseIso(startDateVal).getDay();
+              if (!rep.weekdays.includes(sDow)) {
+                let shift = 0;
+                for (let offset = 1; offset <= 6; offset++) {
+                  if (rep.weekdays.includes((sDow + offset) % 7)) {
+                    shift = offset;
+                    break;
+                  }
+                }
+                if (shift > 0) {
+                  const spanDays = Math.max(0, Math.round((parseIso(endDateVal) - parseIso(startDateVal)) / 86400000));
+                  const nextStart = addDays(parseIso(startDateVal), shift);
+                  startDateVal = iso(nextStart);
+                  endDateVal = iso(addDays(nextStart, spanDays));
+                }
+              }
+            }
+          }
+
+          const startVal = form.allDay ? startDateVal : `${startDateVal}T${form.startTime}`;
+          const endVal = form.allDay ? endDateVal : `${endDateVal}T${form.endTime}`;
           if (endVal < startVal) {
-            errEl.textContent = STR.errDateRange;
-            errEl.hidden = false;
+            showErr(STR.errDateRange);
             return;
           }
           errEl.hidden = true;
-          const payload = {
+
+          const basePayload = {
             title: form.title.trim(),
             allDay: form.allDay,
             start: startVal,
@@ -495,24 +644,70 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
             members: form.members.slice(),
             color: form.color,
             memo: form.memo,
-            repeat: form.repeatFreq ? {
-              freq: form.repeatFreq,
-              interval: Math.max(1, Number(form.repeatInterval) || 1),
-              until: form.repeatUntil || null,
-            } : null,
-            reminders: form.reminders.slice().sort((a, b) => a - b),
-            private: form.private,
+            reminders: dedupeAndSortReminders(form.reminders),
           };
-          if (form.id) payload.id = form.id;
-          const saved = await store.saveEvent(payload);
-          note(STR.toastSaved);
-          await refresh();
-          openDetail(saved);
+          if (form.id) basePayload.id = form.id;
+
+          try {
+            let saved;
+            if (isThisOnly) {
+              saved = await store.saveEvent(basePayload, { occurrence: event.occurrence });
+            } else {
+              saved = await store.saveEvent(Object.assign(basePayload, {
+                repeat: rep,
+                private: form.private,
+              }));
+            }
+            note(STR.toastSaved);
+            await refresh();
+            const curEvents = (getState().events || []);
+            const matched = saved && curEvents.find((x) => (
+              x.id === saved.id
+              && (saved.occurrence ? x.occurrence === saved.occurrence : true)
+              && x.date === String(saved.start).slice(0, 10)
+            ));
+            openDetail(matched || saved);
+          } catch (err) {
+            const msg = (err && err.message) || STR.errSaveFailed;
+            showErr(msg);
+            note(msg);
+          }
         }
         saveBtn.onclick = doSave;
 
         const stackEl = el('div', 'form-stack');
         stackEl.appendChild(errEl);
+
+        // 繰り返し予定編集時の範囲選択（この日だけ／すべての日）
+        let scopeHintEl = null;
+        let scopeBtns = {};
+        if (canScope) {
+          const scopeCard = el('div', 'scope-card');
+          scopeCard.appendChild(el('span', 'form-label', STR.editScopeLabel));
+          const seg = el('div', 'kit-seg scope-seg');
+          seg.setAttribute('role', 'radiogroup');
+          seg.setAttribute('aria-label', STR.editScopeLabel);
+
+          [
+            ['this', STR.scopeThisDay],
+            ['all', STR.scopeAllDays],
+          ].forEach(([val, lbl]) => {
+            const b = el('button', form.editScope === val ? 'on' : '', lbl);
+            b.type = 'button';
+            b.setAttribute('role', 'radio');
+            b.setAttribute('aria-checked', form.editScope === val ? 'true' : 'false');
+            b.onclick = () => {
+              form.editScope = val;
+              syncScopeState();
+            };
+            scopeBtns[val] = b;
+            seg.appendChild(b);
+          });
+          scopeCard.appendChild(seg);
+          scopeHintEl = el('p', 'scope-hint', '');
+          scopeCard.appendChild(scopeHintEl);
+          stackEl.appendChild(scopeCard);
+        }
 
         // タイトル
         const fTitle = el('label', 'form-field');
@@ -534,6 +729,14 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
             form.allDay = v;
             inStartTime.hidden = v;
             inEndTime.hidden = v;
+            if (!form.remindersTouched) {
+              form.reminders = v ? [{ days: 1, time: '20:00' }] : [30];
+            }
+            if (v && selRemUnit.value !== 'd') {
+              selRemUnit.value = 'd';
+              inRemTime.hidden = false;
+            }
+            renderReminders();
           },
         });
         swCard.appendChild(allDayRow);
@@ -551,6 +754,16 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
           if (form.endDate < form.startDate) {
             form.endDate = form.startDate;
             inEndDate.value = form.endDate;
+          }
+          if (form.startDate) {
+            const newDow = parseIso(form.startDate).getDay();
+            if (form.repeatWeekdays.length === 1 && form.repeatWeekdays[0] === prevStartDow) {
+              form.repeatWeekdays = [newDow];
+              renderWeekdayBtns();
+            }
+            prevStartDow = newDow;
+            refreshMonthlyOptions();
+            refreshRepeatPreview();
           }
         };
         const inStartTime = el('input', 'kit-input');
@@ -627,10 +840,11 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         fCol.appendChild(cGrid);
         stackEl.appendChild(fCol);
 
-        // 繰り返し
+        // 繰り返し（版5: 毎週複数曜日・隔週複数曜日・毎月第N/最後の曜日）
         const fRep = el('div', 'form-field');
         fRep.appendChild(el('span', 'form-label', STR.fieldRepeat));
         const selRep = el('select', 'kit-select');
+        selRep.setAttribute('aria-label', STR.fieldRepeat);
         [
           ['', STR.repeatNone],
           ['daily', STR.repeatFreqs.daily],
@@ -646,50 +860,300 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         });
         fRep.appendChild(selRep);
 
-        const repExtra = el('div', 'form-row-2');
-        repExtra.hidden = !form.repeatFreq;
+        const repDetailBox = el('div', 'rep-detail-box');
         const intField = el('label', 'form-field');
         intField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatInterval));
-        const inInt = el('input', 'kit-input');
-        inInt.type = 'number';
-        inInt.min = '1';
-        inInt.max = '99';
-        inInt.value = String(form.repeatInterval);
-        inInt.oninput = () => { form.repeatInterval = Number(inInt.value) || 1; };
-        intField.appendChild(inInt);
+        const selInt = el('select', 'kit-select');
+        selInt.setAttribute('aria-label', STR.fieldRepeatInterval);
+        selInt.onchange = () => {
+          form.repeatInterval = Math.max(1, Math.min(99, Number(selInt.value) || 1));
+          refreshRepeatPreview();
+        };
+        intField.appendChild(selInt);
 
         const untilField = el('label', 'form-field');
         untilField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatUntil));
         const inUntil = el('input', 'kit-input');
         inUntil.type = 'date';
         inUntil.value = form.repeatUntil;
-        inUntil.onchange = () => { form.repeatUntil = inUntil.value; };
+        inUntil.onchange = () => {
+          form.repeatUntil = inUntil.value;
+          refreshRepeatPreview();
+        };
         untilField.appendChild(inUntil);
+        untilField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatUntilHint));
 
-        repExtra.appendChild(intField);
-        repExtra.appendChild(untilField);
-        fRep.appendChild(repExtra);
+        repDetailBox.appendChild(intField);
+        repDetailBox.appendChild(untilField);
+
+        // 毎週の曜日複数選択（0=日..6=土）
+        const wkField = el('div', 'form-field');
+        wkField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatWeekdays));
+        const wkGrid = el('div', 'dow-toggle-grid');
+        wkGrid.setAttribute('role', 'group');
+        wkGrid.setAttribute('aria-label', STR.fieldRepeatWeekdays);
+        function renderWeekdayBtns() {
+          wkGrid.textContent = '';
+          STR.dow.forEach((lbl, dowIdx) => {
+            const isOn = form.repeatWeekdays.includes(dowIdx);
+            const cls = 'dow-btn' + (dowIdx === 0 ? ' sun' : dowIdx === 6 ? ' sat' : '') + (isOn ? ' on' : '');
+            const b = el('button', cls, lbl);
+            b.type = 'button';
+            b.dataset.dow = String(dowIdx);
+            b.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+            b.onclick = () => {
+              if (form.repeatWeekdays.includes(dowIdx)) {
+                if (form.repeatWeekdays.length <= 1) {
+                  note(STR.errRepeatNeedWeekday);
+                  return;
+                }
+                form.repeatWeekdays = form.repeatWeekdays.filter((x) => x !== dowIdx);
+              } else {
+                form.repeatWeekdays = form.repeatWeekdays.concat([dowIdx]).sort((a, b) => a - b);
+              }
+              renderWeekdayBtns();
+              refreshRepeatPreview();
+            };
+            wkGrid.appendChild(b);
+          });
+        }
+        wkField.appendChild(wkGrid);
+        repDetailBox.appendChild(wkField);
+
+        // 毎月の繰り返し方（◯日／第N◯曜日／最後の◯曜日）
+        const moField = el('label', 'form-field');
+        moField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatMonthlyBy));
+        const selMo = el('select', 'kit-select');
+        selMo.setAttribute('aria-label', STR.fieldRepeatMonthlyBy);
+        selMo.onchange = () => {
+          form.repeatMonthlyMode = selMo.value;
+          refreshRepeatPreview();
+        };
+        moField.appendChild(selMo);
+        repDetailBox.appendChild(moField);
+
+        const repPreview = el('div', 'repeat-summary-preview');
+        repPreview.setAttribute('aria-live', 'polite');
+        repDetailBox.appendChild(repPreview);
+        fRep.appendChild(repDetailBox);
+
+        function refreshIntervalOptions() {
+          if (!form.repeatFreq) return;
+          selInt.textContent = '';
+          for (let n = 1; n <= 99; n++) {
+            const op = document.createElement('option');
+            op.value = String(n);
+            op.textContent = STR.repeatIntervalOption(form.repeatFreq, n);
+            if (form.repeatInterval === n) op.selected = true;
+            selInt.appendChild(op);
+          }
+        }
+
+        function refreshMonthlyOptions() {
+          const mc = monthlyCandidates();
+          selMo.textContent = '';
+          [
+            ['date', STR.repeatMonthlyDate(mc.dayNum)],
+            ['nth', STR.repeatMonthlyNth(mc.nthVal, mc.dowName)],
+            ['last', STR.repeatMonthlyLast(mc.dowName)],
+          ].forEach(([val, lbl]) => {
+            const op = document.createElement('option');
+            op.value = val;
+            op.textContent = lbl;
+            if (form.repeatMonthlyMode === val) op.selected = true;
+            selMo.appendChild(op);
+          });
+        }
+
+        function refreshRepeatPreview() {
+          const hasFreq = !!form.repeatFreq;
+          repDetailBox.hidden = !hasFreq;
+          wkField.hidden = form.repeatFreq !== 'weekly';
+          moField.hidden = form.repeatFreq !== 'monthly';
+          if (!hasFreq) {
+            repPreview.textContent = '';
+            return;
+          }
+          const rep = buildRepeatPayload();
+          repPreview.textContent = repeatSummary(rep, form.startDate, form.startDate);
+        }
+
         selRep.onchange = () => {
           form.repeatFreq = selRep.value;
-          repExtra.hidden = !form.repeatFreq;
+          refreshIntervalOptions();
+          refreshMonthlyOptions();
+          renderWeekdayBtns();
+          refreshRepeatPreview();
         };
+        refreshIntervalOptions();
+        refreshMonthlyOptions();
+        renderWeekdayBtns();
+        refreshRepeatPreview();
         stackEl.appendChild(fRep);
 
-        // 通知
+        // リマインダー（版5: 最大5つ・分/時間前 + 日と時刻）
         const fRem = el('div', 'form-field');
-        fRem.appendChild(el('span', 'form-label', STR.fieldReminders));
+        const remLabel = el('span', 'form-label', '');
+        fRem.appendChild(remLabel);
         const remGroup = el('div', 'chip-group');
-        STR.reminderOptions.forEach((opt) => {
-          const b = el('button', 'chip-btn' + (form.reminders.includes(opt.min) ? ' on' : ''), opt.label);
-          b.type = 'button';
-          b.onclick = () => {
-            if (form.reminders.includes(opt.min)) form.reminders = form.reminders.filter((x) => x !== opt.min);
-            else form.reminders.push(opt.min);
-            b.classList.toggle('on', form.reminders.includes(opt.min));
-          };
-          remGroup.appendChild(b);
-        });
         fRem.appendChild(remGroup);
+
+        const customRow = el('div', 'remind-custom-row');
+        const inRemNum = el('input', 'kit-input remind-num-inp');
+        inRemNum.type = 'number';
+        inRemNum.min = '0';
+        inRemNum.max = '40320';
+        inRemNum.placeholder = STR.reminderCustomNumberPlaceholder;
+        inRemNum.setAttribute('aria-label', STR.reminderCustomLabel);
+
+        const selRemUnit = el('select', 'kit-select remind-unit-sel');
+        selRemUnit.setAttribute('aria-label', STR.reminderCustomLabel);
+        [
+          ['m', STR.reminderUnitMin],
+          ['h', STR.reminderUnitHour],
+          ['d', STR.reminderUnitDay],
+        ].forEach(([val, lbl]) => {
+          const op = document.createElement('option');
+          op.value = val;
+          op.textContent = lbl;
+          if ((form.allDay && val === 'd') || (!form.allDay && val === 'm')) op.selected = true;
+          selRemUnit.appendChild(op);
+        });
+
+        const inRemTime = el('input', 'kit-input remind-time-inp');
+        inRemTime.type = 'time';
+        inRemTime.value = '09:00';
+        inRemTime.hidden = selRemUnit.value !== 'd';
+        inRemTime.setAttribute('aria-label', STR.reminderUnitDay);
+        selRemUnit.onchange = () => {
+          inRemTime.hidden = selRemUnit.value !== 'd';
+        };
+
+        const addRemBtn = el('button', 'kit-btn remind-add-btn', STR.reminderAddBtn);
+        addRemBtn.type = 'button';
+
+        customRow.appendChild(inRemNum);
+        customRow.appendChild(selRemUnit);
+        customRow.appendChild(inRemTime);
+        customRow.appendChild(addRemBtn);
+        fRem.appendChild(customRow);
+
+        const remMaxNote = el('span', 'kit-row-sub', STR.reminderMaxNote);
+        remMaxNote.hidden = true;
+        fRem.appendChild(remMaxNote);
+
+        function renderReminders() {
+          form.reminders = dedupeAndSortReminders(form.reminders);
+          const count = form.reminders.length;
+          remLabel.textContent = STR.reminderCountLabel(count, STR.reminderMax);
+          remGroup.textContent = '';
+
+          const presets = form.allDay ? STR.reminderAlldayPresets : STR.reminderTimedPresets;
+          const activeKeys = new Set(form.reminders.map(reminderKey));
+          const presetKeys = new Set();
+
+          presets.forEach((p) => {
+            const val = p.type === 'min' ? p.min : { days: p.days, time: p.time };
+            const k = reminderKey(val);
+            presetKeys.add(k);
+            const isOn = activeKeys.has(k);
+            const b = el('button', 'chip-btn' + (isOn ? ' on' : ''), p.label);
+            b.type = 'button';
+            b.dataset.remKey = k;
+            b.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+            b.onclick = () => {
+              form.remindersTouched = true;
+              if (activeKeys.has(k)) {
+                form.reminders = form.reminders.filter((x) => reminderKey(x) !== k);
+                errEl.hidden = true;
+              } else {
+                if (form.reminders.length >= STR.reminderMax) {
+                  showErr(STR.errReminderMax);
+                  note(STR.errReminderMax);
+                  return;
+                }
+                form.reminders.push(val);
+                errEl.hidden = true;
+              }
+              renderReminders();
+            };
+            remGroup.appendChild(b);
+          });
+
+          // プリセット以外のカスタム済みリマインダーもチップとして表示（タップで外せる）
+          form.reminders.forEach((r) => {
+            const k = reminderKey(r);
+            if (presetKeys.has(k)) return;
+            const b = el('button', 'chip-btn on', `${reminderLabel(r)} ✕`);
+            b.type = 'button';
+            b.dataset.remKey = k;
+            b.setAttribute('aria-pressed', 'true');
+            b.onclick = () => {
+              form.remindersTouched = true;
+              form.reminders = form.reminders.filter((x) => reminderKey(x) !== k);
+              errEl.hidden = true;
+              renderReminders();
+            };
+            remGroup.appendChild(b);
+          });
+
+          const atMax = form.reminders.length >= STR.reminderMax;
+          customRow.hidden = atMax;
+          remMaxNote.hidden = !atMax;
+        }
+
+        addRemBtn.onclick = () => {
+          form.remindersTouched = true;
+          const raw = inRemNum.value.trim();
+          if (!raw || !/^\d+$/.test(raw)) {
+            showErr(STR.errReminderInvalid);
+            note(STR.errReminderInvalid);
+            return;
+          }
+          const n = Number(raw);
+          const unit = selRemUnit.value;
+          let candidate = null;
+          if (unit === 'm') {
+            if (!Number.isInteger(n) || n < 0 || n > 28 * 1440) {
+              showErr(STR.errReminderInvalid);
+              note(STR.errReminderInvalid);
+              return;
+            }
+            candidate = n;
+          } else if (unit === 'h') {
+            if (!Number.isInteger(n) || n < 0 || n * 60 > 28 * 1440) {
+              showErr(STR.errReminderInvalid);
+              note(STR.errReminderInvalid);
+              return;
+            }
+            candidate = n * 60;
+          } else {
+            const tm = String(inRemTime.value || '').trim();
+            if (!Number.isInteger(n) || n < 0 || n > 28 || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(tm)) {
+              showErr(STR.errReminderInvalid);
+              note(STR.errReminderInvalid);
+              return;
+            }
+            candidate = { days: n, time: tm };
+          }
+          const ck = reminderKey(candidate);
+          if (form.reminders.some((x) => reminderKey(x) === ck)) {
+            note(STR.toastReminderDup);
+            inRemNum.value = '';
+            return;
+          }
+          if (form.reminders.length >= STR.reminderMax) {
+            showErr(STR.errReminderMax);
+            note(STR.errReminderMax);
+            return;
+          }
+          form.reminders.push(candidate);
+          inRemNum.value = '';
+          errEl.hidden = true;
+          renderReminders();
+        };
+
+        renderReminders();
         stackEl.appendChild(fRem);
 
         // 自分だけ
@@ -718,6 +1182,25 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         footSave.type = 'button';
         footSave.onclick = doSave;
         stackEl.appendChild(footSave);
+
+        function syncScopeState() {
+          if (!canScope) return;
+          const isThisOnly = form.editScope === 'this';
+          Object.keys(scopeBtns).forEach((k) => {
+            const on = k === form.editScope;
+            scopeBtns[k].classList.toggle('on', on);
+            scopeBtns[k].setAttribute('aria-checked', on ? 'true' : 'false');
+          });
+          if (scopeHintEl) {
+            scopeHintEl.textContent = isThisOnly
+              ? STR.editScopeThisHint(formatDateJp(event.occurrence || form.startDate))
+              : (event.overridden ? `${STR.editScopeAllHint}（${STR.editScopeOverrideAllNote}）` : STR.editScopeAllHint);
+          }
+          fRep.hidden = isThisOnly;
+          privCard.hidden = isThisOnly;
+          footSave.textContent = isThisOnly ? STR.saveThisDay : STR.saveAllDays;
+        }
+        syncScopeState();
 
         body.appendChild(stackEl);
       },
@@ -782,6 +1265,12 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
             if (ev.private) tl.appendChild(iconEl('lock', 14));
             tl.appendChild(el('span', 'ev-title-text', ev.title));
             main.appendChild(tl);
+            if (ev.overridden) {
+              const ovTag = el('span', 'ev-override-tag');
+              ovTag.appendChild(iconEl('edit', 12));
+              ovTag.appendChild(document.createTextNode(STR.overriddenBadge));
+              main.appendChild(ovTag);
+            }
             if (ev.memo) main.appendChild(el('div', 'ev-memo-preview', String(ev.memo).split(/\r?\n/)[0]));
             card.appendChild(main);
             card.onclick = () => {
@@ -874,28 +1363,51 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         svRow.appendChild(svMain);
         lookCard.appendChild(svRow);
 
-        // 文字サイズ（小さめ｜標準｜大きめ）
-        const tsRow = el('div', 'kit-row');
-        const tsMain = el('div', 'kit-row-main');
-        tsMain.appendChild(el('span', 'kit-row-label', STR.set.textSize));
-        const tsSeg = el('div', 'kit-seg');
-        tsSeg.style.marginTop = '8px';
-        tsSeg.style.width = '100%';
-        const curTextSize = settings.textSize === 'small' ? 'small' : settings.textSize === 'large' ? 'large' : 'normal';
-        [['small', STR.set.textSmall], ['normal', STR.set.textNormal], ['large', STR.set.textLarge]].forEach(([val, lbl]) => {
-          const b = el('button', curTextSize === val ? 'on' : '', lbl);
-          b.type = 'button';
-          b.style.flex = '1';
-          b.onclick = async () => {
-            await store.setSettings({ textSize: val });
-            await refresh();
-            renderCurrent(null);
-          };
-          tsSeg.appendChild(b);
+        // 文字の大きさのスライダー3本（見出し・日付・予定・70〜140%・5%刻み・離した時に保存）
+        const scaleState = resolveTextScale(settings);
+        [
+          { key: 'head', label: STR.set.textScaleHead, sub: STR.set.textScaleHeadSub },
+          { key: 'date', label: STR.set.textScaleDate, sub: STR.set.textScaleDateSub },
+          { key: 'event', label: STR.set.textScaleEvent, sub: STR.set.textScaleEventSub },
+        ].forEach(({ key, label, sub }) => {
+          const row = el('div', 'kit-row kit-row-range');
+          const main = el('div', 'kit-row-main');
+          main.appendChild(el('span', 'kit-row-label', label));
+          main.appendChild(el('span', 'kit-row-sub', sub));
+          const valEl = el('span', 'kit-range-val', textScaleLabel(scaleState[key]));
+          valEl.dataset.scaleVal = key;
+
+          const slider = document.createElement('input');
+          slider.type = 'range';
+          slider.className = 'kit-range';
+          slider.min = String(TEXT_SCALE_MIN);
+          slider.max = String(TEXT_SCALE_MAX);
+          slider.step = String(TEXT_SCALE_STEP);
+          slider.value = String(scaleState[key]);
+          slider.dataset.scaleKey = key;
+          slider.setAttribute('aria-label', label);
+
+          slider.addEventListener('input', () => {
+            const nextVal = clampTextScale(slider.value, 100);
+            scaleState[key] = nextVal;
+            valEl.textContent = textScaleLabel(nextVal);
+            if (typeof onPreviewTextScale === 'function') {
+              onPreviewTextScale(Object.assign({}, scaleState));
+            }
+          });
+
+          slider.addEventListener('change', async () => {
+            const nextVal = clampTextScale(slider.value, 100);
+            scaleState[key] = nextVal;
+            valEl.textContent = textScaleLabel(nextVal);
+            await store.setSettings({ textScale: Object.assign({}, scaleState) });
+          });
+
+          row.appendChild(main);
+          row.appendChild(valEl);
+          row.appendChild(slider);
+          lookCard.appendChild(row);
         });
-        tsMain.appendChild(tsSeg);
-        tsRow.appendChild(tsMain);
-        lookCard.appendChild(tsRow);
 
         // 六曜・祝日・誕生日・月表示の時刻
         [
@@ -917,9 +1429,10 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
         wrap.appendChild(el('div', 'kit-sec', STR.set.secNotify));
         const notifCard = el('div', 'kit-card');
         const nf = settings.notify || {};
+        const isAndroid = /Android/i.test(navigator.userAgent || '');
         [
           ['familyChange', STR.set.notifyFamily, STR.set.notifyFamilySub],
-          ['beforeEvent', STR.set.notifyBefore, STR.set.notifyBeforeSub],
+          ['beforeEvent', STR.set.notifyBefore, isAndroid ? STR.set.notifyBeforeSubAndroid : STR.set.notifyBeforeSub],
           ['mine', STR.set.notifyMine, STR.set.notifyMineSub],
         ].forEach(([key, label, sub]) => {
           notifCard.appendChild(makeSwitchRow({

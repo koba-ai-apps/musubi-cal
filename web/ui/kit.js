@@ -14,6 +14,34 @@ export const THEME_PREVIEW = {
 
 export const VIEW_ORDER = ['list', 'family', 'week', 'month', 'year'];
 
+export const TEXT_SCALE_MIN = 70;
+export const TEXT_SCALE_MAX = 140;
+export const TEXT_SCALE_STEP = 5;
+
+export function clampTextScale(v, fallback = 100) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(TEXT_SCALE_MIN, Math.min(TEXT_SCALE_MAX, n));
+  return Math.round(clamped / TEXT_SCALE_STEP) * TEXT_SCALE_STEP;
+}
+
+export function resolveTextScale(settings) {
+  const s = settings || {};
+  const legacy = s.textSize === 'small' ? 85 : s.textSize === 'large' ? 120 : 100;
+  const ts = s.textScale && typeof s.textScale === 'object' ? s.textScale : null;
+  return {
+    head: ts && ts.head != null ? clampTextScale(ts.head, legacy) : legacy,
+    date: ts && ts.date != null ? clampTextScale(ts.date, legacy) : legacy,
+    event: ts && ts.event != null ? clampTextScale(ts.event, legacy) : legacy,
+  };
+}
+
+export function textScaleLabel(v) {
+  const n = clampTextScale(v, 100);
+  const tier = n < 95 ? STR.set.textSmall : n > 105 ? STR.set.textLarge : STR.set.textNormal;
+  return `${tier} ${n}%`;
+}
+
 export function pad(n) {
   return n < 10 ? '0' + n : String(n);
 }
@@ -69,20 +97,94 @@ export function formatRelativeTime(isoStr) {
   return STR.sync.daysAgo(Math.floor(hrs / 24));
 }
 
-export function reminderLabel(min) {
-  const hit = STR.reminderOptions.find((o) => o.min === Number(min));
+export function reminderKey(r) {
+  if (r && typeof r === 'object') {
+    return `d${Number(r.days)}@${String(r.time || '09:00')}`;
+  }
+  return `m${Number(r)}`;
+}
+
+export function normalizeReminderItem(r) {
+  if (typeof r === 'number' || (typeof r === 'string' && /^\d+$/.test(r))) {
+    const m = Number(r);
+    return Number.isInteger(m) && m >= 0 && m <= 28 * 1440 ? m : null;
+  }
+  if (r && typeof r === 'object') {
+    const d = Number(r.days);
+    const tm = typeof r.time === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(r.time) ? r.time : null;
+    if (Number.isInteger(d) && d >= 0 && d <= 28 && tm) return { days: d, time: tm };
+  }
+  return null;
+}
+
+export function dedupeAndSortReminders(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  list.forEach((x) => {
+    const norm = normalizeReminderItem(x);
+    if (norm === null) return;
+    const k = reminderKey(norm);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(norm);
+  });
+  out.sort((a, b) => {
+    const ta = typeof a === 'number' ? a : (a.days * 1440 + 100000);
+    const tb = typeof b === 'number' ? b : (b.days * 1440 + 100000);
+    if (ta !== tb) return ta - tb;
+    if (typeof a === 'object' && typeof b === 'object') return a.time.localeCompare(b.time);
+    return 0;
+  });
+  return out;
+}
+
+export function reminderLabel(r) {
+  if (r && typeof r === 'object') {
+    const days = Number(r.days) || 0;
+    const time = String(r.time || '09:00');
+    if (days === 0) return STR.reminderDayZero(time);
+    if (days === 1) return STR.reminderDayPrev(time);
+    return STR.reminderDaysBefore(days, time);
+  }
+  const min = Number(r);
+  const hit = STR.reminderOptions.find((o) => o.min === min);
   if (hit) return hit.label;
-  if (min >= 1440) return `${Math.round(min / 1440)}日前`;
+  if (min >= 1440 && min % 1440 === 0) return `${min / 1440}日前`;
   if (min >= 60 && min % 60 === 0) return `${min / 60}時間前`;
   return `${min}分前`;
 }
 
 export function repeatSummary(rep, startDateStr, refDateStr) {
   if (!rep || !rep.freq) return '';
-  let base = STR.repeatInterval(rep.freq, rep.interval);
-  if (rep.freq === 'weekly' && (!rep.interval || rep.interval === 1) && startDateStr) {
-    const d = parseIso(startDateStr);
-    base = `毎週${STR.dow[d.getDay()]}曜`;
+  const iv = Math.max(1, Number(rep.interval) || 1);
+  let base = STR.repeatInterval(rep.freq, iv);
+  if (rep.freq === 'weekly') {
+    if (Array.isArray(rep.weekdays) && rep.weekdays.length > 0) {
+      const names = [...new Set(rep.weekdays.map(Number))]
+        .filter((x) => Number.isInteger(x) && x >= 0 && x <= 6)
+        .sort((a, b) => a - b)
+        .map((w) => STR.dow[w]);
+      if (names.length === 1 && iv === 1) {
+        base = `毎週${names[0]}曜日`;
+      } else if (names.length > 0) {
+        base = `${base} ${STR.repeatWeeklyDays(names)}`;
+      }
+    } else if (iv === 1 && startDateStr) {
+      const d = parseIso(startDateStr);
+      base = `毎週${STR.dow[d.getDay()]}曜日`;
+    }
+  } else if (rep.freq === 'monthly') {
+    if (rep.nth != null && rep.weekday != null) {
+      const dowName = STR.dow[Number(rep.weekday)] || '';
+      const part = Number(rep.nth) === -1
+        ? STR.repeatMonthlyLast(dowName)
+        : STR.repeatMonthlyNth(Number(rep.nth), dowName);
+      base = `${base} ${part}`;
+    } else if (startDateStr) {
+      const d = parseIso(startDateStr);
+      base = iv === 1 ? STR.repeatMonthlyDate(d.getDate()) : `${base} ${d.getDate()}日`;
+    }
   }
   if (rep.until) {
     const u = parseIso(rep.until);

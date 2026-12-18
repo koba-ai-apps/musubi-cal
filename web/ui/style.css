@@ -46,14 +46,29 @@
   --bad-text: #9e1f2a;
   --warn: #9a5508;
   --shadow: 0 8px 24px rgba(34, 30, 20, 0.16);
-  --z-theme: 1;
-  --z-user: 1;
-  --z: calc(var(--z-theme) * var(--z-user));
+  --z-dev: 1;
+  --z-head-user: 1;
+  --z-date-user: 1;
+  --z-event-user: 1;
+  --z-head: calc(var(--z-dev) * var(--z-head-user));
+  --z-date: calc(var(--z-dev) * var(--z-date-user));
+  --z-event: calc(var(--z-dev) * var(--z-event-user));
+  --z: var(--z-event);
   --w-body: 400;
   --bar-h: 36px;
-  --hdh: 34px;
+  --hdh-base: 32px;
+  --hdh: calc(var(--hdh-base) * var(--z-head));
   --sidew: 390px;
   color-scheme: light;
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 900px) and (min-height: 540px) {
+  :root {
+    --z-dev: 1.2;
+    --bar-h: 40px;
+    --hdh-base: 32px;
+    --sidew: clamp(416px, calc(416px * var(--z-event-user)), 540px);
+  }
 }
 
 :root[data-theme="sumi"] {
@@ -152,14 +167,6 @@
   --bad-text: #9e1f2a;
   --warn: #9a5508;
   color-scheme: light;
-}
-
-:root[data-text="small"] {
-  --z-user: 0.88;
-}
-
-:root[data-text="large"] {
-  --z-user: 1.12;
 }
 
 *, *::before, *::after {
@@ -341,6 +348,34 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--muted);
 }
 
+.kit-row-range {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  align-items: center;
+}
+.kit-row-range .kit-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kit-range-val {
+  flex-shrink: 0;
+  font-size: calc(14px * var(--z));
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kit-range {
+  flex: 1 0 100%;
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  background: transparent;
+}
+
 /* ピル型トグルスイッチ（擬似要素の縦中央を translateY(-50%) で厳密保証） */
 .kit-switch {
   display: inline-flex;
@@ -470,7 +505,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 1.5px solid var(--control-line);
   background: var(--pad);
   color: var(--fg);
-  font-size: calc(16px * var(--z));
+  font-size: clamp(14px, calc(15px * var(--z)), 21px);
 }
 .kit-textarea {
   min-height: 88px;
@@ -567,17 +602,45 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-radius: 10px;
   background: transparent;
   color: var(--fg);
-  font-size: 15px;
+  font-size: calc(14.5px * var(--z-head));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0 4px;
   flex-shrink: 0;
+  line-height: 1.15;
+}
+.tb-period-text {
+  display: inline-block;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 900px) and (min-height: 540px) {
+  .tb-btn {
+    padding: 0 14px;
+    font-size: 15px;
+  }
+  .tb-period {
+    width: 158px;
+    font-size: calc(15px * var(--z-head));
+  }
+  .view-seg button {
+    font-size: 15px;
+    padding: 0 13px;
+  }
+  .mf-btn {
+    font-size: 14px;
+  }
+  .add-fab {
+    height: 46px;
+    padding: 0 20px;
+    font-size: 16px;
+  }
 }
 
 .view-seg {
@@ -806,9 +869,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow: hidden;
 }
 
-/* 縦長スマホ月表示: 升目は約6割、下に選んだ日の予定一覧 */
+/* 縦長スマホ月表示: 升目は約6割、下に選んだ日の予定一覧（大きい文字設定では少し余裕を取る） */
 .stage.is-portrait-month .cal-viewport {
-  flex: 0 0 58%;
+  flex: 0 0 clamp(58%, calc(58% + (max(var(--z-date-user), var(--z-event-user)) - 1) * 20%), 66%);
 }
 .month-agenda {
   flex: 1 1 0;
@@ -879,6 +942,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   transition: width 0.22s ease-out, flex-basis 0.22s ease-out, visibility 0s;
 }
 .side-panel.is-settings {
+  --z: var(--z-dev);
   background: var(--bg2);
 }
 
@@ -1092,7 +1156,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .month-dow span {
   text-align: center;
-  font-size: calc(13px * var(--z));
+  font-size: calc(13px * var(--z-head));
   font-weight: 700;
   color: var(--muted);
 }
@@ -1166,14 +1230,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   min-width: 0;
 }
 .day-num {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 4px;
-  border-radius: 12px;
+  min-width: calc(24px * var(--z-date));
+  height: calc(24px * var(--z-date));
+  max-width: 100%;
+  padding: 0 calc(4px * var(--z-date));
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(14px * var(--z));
+  font-size: calc(14px * var(--z-date));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -1186,7 +1251,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--on-accent);
 }
 .rokuyo {
-  font-size: calc(10.5px * var(--z));
+  font-size: calc(10.5px * var(--z-date));
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1194,7 +1259,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 .mcell-hol {
-  font-size: calc(10.5px * var(--z));
+  font-size: calc(10.5px * var(--z-date));
   line-height: 1.2;
   color: var(--sun);
   font-weight: 700;
@@ -1208,12 +1273,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 3px;
+  padding: 1px 4px;
   border: 0;
   border-radius: 3px;
   background: var(--ec, var(--accent));
   color: var(--ec-fg, #ffffff);
-  font-size: calc(9.5px * var(--z));
+  font-size: calc(10.5px * var(--z-event));
   line-height: 1.22;
   text-align: left;
   width: 100%;
@@ -1275,7 +1340,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: transparent;
   text-align: left;
   width: 100%;
-  font-size: calc(9.5px * var(--z));
+  font-size: calc(10px * var(--z-event));
   font-weight: 700;
   color: var(--muted);
   padding: 0 3px;
@@ -1324,20 +1389,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--card);
 }
 .strip-dow {
-  font-size: calc(12px * var(--z));
+  font-size: calc(12px * var(--z-head));
   font-weight: 700;
   color: var(--muted);
 }
 .strip-dow.sun { color: var(--sun); }
 .strip-dow.sat { color: var(--sat); }
 .strip-num {
-  min-width: 28px;
-  height: 28px;
-  border-radius: 14px;
+  min-width: calc(28px * var(--z-date));
+  height: calc(28px * var(--z-date));
+  max-width: 100%;
+  padding: 0 4px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(16px * var(--z));
+  font-size: calc(16px * var(--z-date));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -1387,14 +1454,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 4px 2px;
 }
 .list-day-title {
-  font-size: calc(16px * var(--z));
+  font-size: calc(16px * var(--z-date));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .list-day-title.sun, .list-day-title.hol { color: var(--sun); }
 .list-day-title.sat { color: var(--sat); }
 .today-pill {
-  font-size: calc(12px * var(--z));
+  font-size: calc(12px * var(--z-date));
   font-weight: 700;
   color: var(--on-accent);
   background: var(--accent);
@@ -1402,7 +1469,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 2px 8px;
 }
 .list-hol {
-  font-size: calc(14px * var(--z));
+  font-size: calc(14px * var(--z-date));
   font-weight: 700;
   color: var(--sun);
 }
@@ -1429,7 +1496,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   flex-shrink: 0;
 }
 .ev-time-col {
-  width: 58px;
+  width: clamp(54px, calc(58px * var(--z-event)), 96px);
   flex-shrink: 0;
   font-size: calc(14px * var(--z));
   font-weight: 700;
@@ -1490,6 +1557,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 1px solid var(--bad-text);
   align-self: flex-start;
 }
+.ev-override-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: calc(12px * var(--z));
+  font-weight: 700;
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border: 1px solid var(--accent);
+  align-self: flex-start;
+}
 
 /* ============================================================
    表示 E: 家族ごとの列（Family・4人までは画面幅に収め、5人以上は横スクロール）
@@ -1501,7 +1581,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  --fam-date-w: 74px;
+  --fam-date-w: clamp(60px, calc(74px * var(--z-date)), 126px);
 }
 .family-wrap {
   flex: 1 1 0;
@@ -1614,7 +1694,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   min-width: 0;
 }
 .family-mname {
-  font-size: calc(13px * var(--z));
+  font-size: calc(13px * var(--z-head));
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -1657,18 +1737,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-variant-numeric: tabular-nums;
 }
 .family-dline .day-num {
-  min-width: 26px;
-  height: 26px;
-  font-size: calc(15px * var(--z));
+  min-width: calc(26px * var(--z-date));
+  height: calc(26px * var(--z-date));
+  font-size: calc(15px * var(--z-date));
 }
 .family-dow {
-  font-size: calc(12px * var(--z));
+  font-size: calc(12px * var(--z-date));
   color: var(--muted);
 }
 .family-dow.sun, .family-dow.hol { color: var(--sun); }
 .family-dow.sat { color: var(--sat); }
 .family-hol {
-  font-size: calc(11px * var(--z));
+  font-size: calc(11px * var(--z-date));
   font-weight: 700;
   color: var(--sun);
   line-height: 1.25;
@@ -1763,10 +1843,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* ============================================================
    表示 C: 週表示（時間目盛り Week Timeline）
    ============================================================ */
+.week-head,
+.week-allday,
+.week-grid {
+  --wk-gut: clamp(46px, calc(46px * var(--z-event)), 84px);
+}
 .week-head {
   flex: none;
   display: grid;
-  grid-template-columns: var(--wk-gut, 46px) repeat(7, minmax(0, 1fr));
+  grid-template-columns: var(--wk-gut) repeat(7, minmax(0, 1fr));
   border-bottom: 1px solid var(--line);
   background: transparent;
 }
@@ -1786,33 +1871,33 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-radius: 8px 8px 0 0;
 }
 .wk-dow {
-  font-size: calc(12px * var(--z));
+  font-size: calc(12px * var(--z-head));
   font-weight: 700;
   color: var(--muted);
 }
 .wk-dow.sun, .wk-dow.hol { color: var(--sun); }
 .wk-dow.sat { color: var(--sat); }
 .wk-hol {
-  font-size: calc(10px * var(--z));
+  font-size: calc(10px * var(--z-date));
   font-weight: 700;
   color: var(--sun);
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-height: 13px;
+  min-height: calc(13px * var(--z-date));
 }
 
 .week-allday {
   flex: none;
   display: grid;
-  grid-template-columns: var(--wk-gut, 46px) repeat(7, minmax(0, 1fr));
+  grid-template-columns: var(--wk-gut) repeat(7, minmax(0, 1fr));
   row-gap: 2px;
   padding: 3px 0;
   border-bottom: 1px solid var(--line);
   background: var(--card);
-  min-height: 28px;
-  max-height: calc(5 * 22px + 12px);
+  min-height: calc(28px * var(--z-event));
+  max-height: calc(5 * 22px * var(--z-event) + 12px);
   overflow-y: auto;
   position: relative;
   --chip-mx: 2px;
@@ -1976,7 +2061,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(14px * var(--z));
+  font-size: calc(14px * var(--z-head));
   font-weight: 700;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
@@ -2010,7 +2095,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 0;
   border-radius: 8px;
   background: transparent;
-  font-size: calc(15px * var(--z));
+  font-size: calc(15px * var(--z-head));
   font-weight: 700;
   color: var(--fg);
 }
@@ -2024,7 +2109,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   row-gap: 1px;
 }
 .yw {
-  font-size: calc(11px * var(--z));
+  font-size: calc(11px * var(--z-head));
   color: var(--muted);
   font-weight: 700;
   padding-bottom: 2px;
@@ -2037,9 +2122,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-radius: 50%;
   background: transparent;
   color: var(--fg);
-  padding: 0;
-  height: 28px;
-  font-size: calc(12px * var(--z));
+  padding: 0 0 4px;
+  height: calc(28px * var(--z-date));
+  font-size: calc(12px * var(--z-date));
   font-variant-numeric: tabular-nums;
   display: flex;
   flex-direction: column;
@@ -2055,8 +2140,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--accent);
   color: var(--on-accent);
   font-weight: 700;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--z-date));
+  height: calc(26px * var(--z-date));
+  max-width: 100%;
   justify-self: center;
   align-self: center;
 }
@@ -2322,11 +2408,131 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   gap: 8px;
   margin-top: 16px;
 }
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.detail-delete-box {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bad-text);
+  background: color-mix(in srgb, var(--bad-text) 8%, var(--card));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.detail-delete-question {
+  margin: 0;
+  font-size: calc(15px * var(--z));
+  font-weight: 700;
+  color: var(--bad-text);
+  line-height: 1.4;
+}
+.detail-delete-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.detail-delete-choices .kit-btn {
+  width: 100%;
+}
 
 .form-stack {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.scope-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--pad);
+  border: 1.5px solid var(--control-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scope-seg {
+  width: 100%;
+}
+.scope-seg button {
+  flex: 1;
+  min-height: 40px;
+  font-size: calc(14px * var(--z));
+}
+.scope-hint {
+  margin: 0;
+  font-size: calc(13px * var(--z));
+  line-height: 1.45;
+  color: var(--muted);
+}
+.rep-detail-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 2px;
+}
+.dow-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.dow-btn {
+  min-height: 44px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1.5px solid var(--control-line);
+  background: var(--pad);
+  color: var(--fg);
+  font-size: calc(14px * var(--z));
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dow-btn.sun { color: var(--sun); }
+.dow-btn.sat { color: var(--sat); }
+.dow-btn.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.repeat-summary-preview {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--pad);
+  border: 1px solid var(--line);
+  font-size: calc(13.5px * var(--z));
+  font-weight: 700;
+  color: var(--fg);
+  line-height: 1.45;
+}
+.remind-custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+.remind-num-inp {
+  width: 82px;
+  min-width: 72px;
+  flex: 0 1 82px;
+}
+.remind-unit-sel {
+  width: auto;
+  flex: 1 1 96px;
+  min-width: 92px;
+}
+.remind-time-inp {
+  width: auto;
+  flex: 1 1 112px;
+  min-width: 106px;
+}
+.remind-add-btn {
+  flex: 0 0 auto;
 }
 .form-field {
   display: flex;
@@ -2340,7 +2546,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .form-row-2 {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
   gap: 8px;
 }
 .chip-group {
@@ -2387,6 +2593,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--bad-text);
   font-size: calc(14px * var(--z));
   font-weight: 700;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bad-text);
+  background: color-mix(in srgb, var(--bad-text) 10%, var(--card));
 }
 
 /* QR 表示・参加申し込み承認・重なり警告・待ち表示 */
@@ -3080,10 +3290,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .mcell-top { flex-direction: row; align-items: center; gap: 2px; padding: 1px 2px; }
   .mcell-head { gap: 2px; flex-shrink: 0; }
   .mcell-hol { min-width: 0; flex: 0 1 auto; }
-  .day-num { min-width: 17px; height: 17px; font-size: calc(11px * var(--z)); }
-  .rokuyo, .mcell-hol { font-size: calc(9.5px * var(--z)); line-height: 1.1; }
-  .mchip { font-size: calc(9px * var(--z)); line-height: 1.15; padding: 0 3px; }
-  .mchip-more { font-size: calc(9px * var(--z)); line-height: 1.05; }
+  .day-num { min-width: calc(17px * var(--z-date)); height: calc(17px * var(--z-date)); font-size: calc(11px * var(--z-date)); }
+  .rokuyo, .mcell-hol { font-size: calc(9px * var(--z-date)); line-height: 1.1; }
+  .mchip { font-size: calc(9px * var(--z-event)); line-height: 1.15; padding: 0 3px; }
+  .mchip-more { font-size: calc(9px * var(--z-event)); line-height: 1.05; }
   .week-allday { --chip-mx: 1px; }
   .year-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
   .side-panel.open ~ .stage .year-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3102,7 +3312,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (max-width: 560px), (max-width: 820px) and (min-height: 521px) {
   :root {
     --bar-h: 34px;
-    --hdh: 28px;
+    --hdh-base: 28px;
   }
   .topbar {
     flex-direction: column;
@@ -3185,19 +3395,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .month-grid .mweek { --chip-mx: 1px; }
   .month-grid .mcell-top { padding: 1px 1px 0; gap: 1px; }
   .stage.is-portrait-month .mcell-top { padding: 1px 1px 0; }
-  .month-grid .day-num { min-width: 20px; height: 20px; font-size: calc(12.5px * var(--z)); }
-  .stage.is-portrait-month .day-num { min-width: 18px; height: 18px; font-size: calc(11.5px * var(--z)); }
-  .month-grid .rokuyo { font-size: calc(9.5px * var(--z)); }
-  .month-grid .mcell-hol { font-size: calc(9.5px * var(--z)); }
-  .month-grid .mchip { font-size: calc(9.5px * var(--z)); line-height: 1.2; padding: 0.5px 2px; }
-  .month-grid .mchip-more { font-size: calc(9px * var(--z)); line-height: 1.15; padding: 0 2px; }
+  .month-grid .day-num { min-width: calc(20px * var(--z-date)); height: calc(20px * var(--z-date)); font-size: calc(12.5px * var(--z-date)); }
+  .stage.is-portrait-month .day-num { min-width: calc(18px * var(--z-date)); height: calc(18px * var(--z-date)); font-size: calc(11.5px * var(--z-date)); }
+  .month-grid .rokuyo { font-size: calc(9.5px * var(--z-date)); }
+  .month-grid .mcell-hol { font-size: calc(9.5px * var(--z-date)); }
+  .month-grid .mchip { font-size: calc(9.5px * var(--z-event)); line-height: 1.2; padding: 0.5px 2px; }
+  .month-grid .mchip-more { font-size: calc(9px * var(--z-event)); line-height: 1.15; padding: 0 2px; }
   .week-allday { --chip-mx: 1px; }
-  .week-head, .week-allday, .week-grid { --wk-gut: 40px; }
+  .week-head, .week-allday, .week-grid { --wk-gut: clamp(38px, calc(40px * var(--z-event)), 68px); }
   .wk-hour-label { right: 4px; font-size: calc(10.5px * var(--z)); }
   .wk-ev { padding: 2px 1px; line-height: 1.15; }
   .wk-ev-time { letter-spacing: -0.07em; gap: 1px; }
   .wk-ev-title { letter-spacing: -0.05em; }
-  .family-outer { --fam-date-w: 54px; }
+  .family-outer { --fam-date-w: clamp(46px, calc(54px * var(--z-date)), 84px); }
   .family-grid {
     column-gap: 3px;
     padding: 0 4px 0 0;
@@ -3209,11 +3419,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .family-row-bg { min-height: 68px; }
   .family-date-col { padding: 5px 2px 5px 4px; box-shadow: 3px 0 0 0 var(--card); }
   .family-date-col.today { box-shadow: 3px 0 0 0 var(--today); }
-  .family-dline .day-num { min-width: 22px; height: 22px; font-size: calc(13px * var(--z)); padding: 0 2px; }
-  .family-dow { font-size: calc(11px * var(--z)); letter-spacing: -0.06em; }
-  .family-hol { font-size: calc(10px * var(--z)); }
+  .family-dline .day-num { min-width: calc(22px * var(--z-date)); height: calc(22px * var(--z-date)); font-size: calc(13px * var(--z-date)); padding: 0 2px; }
+  .family-dow { font-size: calc(11px * var(--z-date)); letter-spacing: -0.06em; }
+  .family-hol { font-size: calc(10px * var(--z-date)); }
   .family-mhead .avatar { width: 24px; height: 24px; font-size: 12px; }
-  .family-mname { font-size: calc(12px * var(--z)); }
+  .family-mname { font-size: calc(12px * var(--z-head)); }
   .family-cell { padding: 5px 1px 5px calc(1px + var(--rail-lanes, 0) * var(--rail-step, 8px)); gap: 3px; }
   .family-span-rail { margin: 5px 0 5px calc(1px + var(--rail-lane, 0) * var(--rail-step, 8px)); }
   .family-ev { padding: 3px 4px; font-size: calc(11.5px * var(--z)); }
@@ -3222,8 +3432,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px 8px;
   }
-  .yd { height: 24px; font-size: calc(11px * var(--z)); }
-  .yd.today { width: 22px; height: 22px; }
+  :root[data-scale-date-lg="1"] .year-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .yd { height: calc(24px * var(--z-date)); font-size: calc(11px * var(--z-date)); }
+  .yd.today { width: calc(22px * var(--z-date)); height: calc(22px * var(--z-date)); max-width: 100%; }
 
   .sync-text,
   .sync-text.is-warn {
@@ -3272,9 +3485,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
   .ydays {
     flex: 1 0 auto;
-    grid-template-rows: auto repeat(6, minmax(22px, 1fr));
+    grid-template-rows: auto repeat(6, minmax(calc(24px * var(--z-date)), 1fr));
   }
-  .yd { height: auto; min-height: 24px; }
+  .yd { height: auto; min-height: calc(24px * var(--z-date)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
