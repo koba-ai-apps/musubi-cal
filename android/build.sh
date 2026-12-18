@@ -5,6 +5,7 @@
 #                                                           ... 道具のある台（ssh で入れる所）へ写して組み、apk を持ち帰る
 # 起動の住所（頁の origin）を替える: TSUNAGU_URL=https://example.com/ bash android/build.sh
 #   （Gradle の -Ptsunagu.url になる。Manifest の intent-filter の host と asset_statements も同じ値から作る）
+# アプリの更新の道（GitHub の Releases）: UPDATE_RELEASE_REPO=owner/repo UPDATE_RELEASE_APP=<apk の名前の頭>（無ければ gradle.properties・空＝切）
 # 道具: JAVA_HOME（既定 ~/opt/jdk・JDK 17 以上）・ANDROID_SDK（既定 ~/android-sdk・platforms/android-35）・
 #       GRADLE（既定 ~/opt/gradle-8.9/bin/gradle）。初回は部品を Google と Maven Central から取る（通信が要る）。
 # 署名は Android の標準の debug 鍵（DEBUG_KEYSTORE・既定 ~/.android/debug.keystore・無ければ Gradle が初回に作る）。
@@ -20,7 +21,13 @@ if [ "${1:-}" = "--remote" ]; then
     ssh "$host" "rm -rf '$rdir' && mkdir -p '$rdir/build'"
     tar -C "$here" --exclude=./build --exclude=./.gradle --exclude=./app/build --exclude=./local.properties -cf - . \
         | ssh "$host" "tar -C '$rdir' -xf -"
-    ssh "$host" "TSUNAGU_URL='${TSUNAGU_URL:-}' SIGN_KEYSTORE='${SIGN_KEYSTORE:-}' SIGN_ALIAS='${SIGN_ALIAS:-}' SIGN_PASS_FILE='${SIGN_PASS_FILE:-}' bash '$rdir/build.sh'"
+    # 更新の部品（app/build.gradle が update-src を先に見る）。写しには update-src がある・リポジトリでは android-common から写す
+    if [ ! -d "$here/update-src" ]; then
+        common="$here/../../android-common/update/src"
+        [ -d "$common" ] || { echo "見つからない: $common（更新の部品）" >&2; exit 1; }
+        tar -C "$common" -cf - . | ssh "$host" "mkdir -p '$rdir/update-src' && tar -C '$rdir/update-src' -xf -"
+    fi
+    ssh "$host" "UPDATE_RELEASE_REPO='${UPDATE_RELEASE_REPO:-}' UPDATE_RELEASE_APP='${UPDATE_RELEASE_APP:-}' TSUNAGU_URL='${TSUNAGU_URL:-}' SIGN_KEYSTORE='${SIGN_KEYSTORE:-}' SIGN_ALIAS='${SIGN_ALIAS:-}' SIGN_PASS_FILE='${SIGN_PASS_FILE:-}' bash '$rdir/build.sh'"
     mkdir -p "$here/build"
     scp -q "$host:$rdir/build/tsunagu-debug.apk" "$host:$rdir/build/fingerprint.txt" "$here/build/"
     echo "持ち帰り: $here/build/tsunagu-debug.apk"

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Android 12 以上のシステムのスプラッシュ: 地は和紙（アイコンの地と同じ・暗い設定でも変えない）、アイコンはアプリのアイコンの前景。
-         Main の窓は透明なので、見えるのはこのスプラッシュ → 頁（Chrome の TWA）の一段だけ -->
+         1.0.3: Main の窓は不透明で、地と絵をこれと同じにしてある（drawable/launch_bg・アイコンは 288dp で真ん中）＝スプラッシュ → Main の窓 → 頁 が
+         同じ絵のまま頁へ替わって見える（前は Main の窓が透明で、透明の Activity にはこのスプラッシュが出なかった） -->
     <style name="AppTheme" parent="AppTheme.Base">
         <item name="android:windowSplashScreenBackground">@color/ic_bg</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>

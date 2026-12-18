@@ -18,6 +18,23 @@ def startHost = startUri.host.toLowerCase(Locale.ROOT)
 def assetStatements = '[{"relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.use_as_origin"], ' +
         '"target": {"namespace": "web", "site": "https://' + startHost + '"}}]'
 
+// 2026-12-18: アプリの更新（共通の部品 android-common/update・GitHub の Releases の道）。
+// 部品の置き場: android/update-src（--remote の組み場と公開用の写しはここへ写す）か、リポジトリの android-common/update/src。
+// 更新の道の設定: update.repo（owner/repo）と update.app（apk の名前の頭＝<app>-<版>.apk）。-P か環境変数 UPDATE_RELEASE_REPO・UPDATE_RELEASE_APP か
+// gradle.properties。私たちの組みは空＝切（更新を確かめない）・公開の写しは export.sh が gradle.properties に公開の値を入れる。
+def updateSrc = [file("$rootDir/update-src"), file("$rootDir/../../android-common/update/src")].find { it.isDirectory() }
+if (updateSrc == null) {
+    throw new GradleException("更新の部品が見つかりません（android/update-src か ../../android-common/update/src）")
+}
+def updateRepo = (System.getenv("UPDATE_RELEASE_REPO") ?: project.findProperty("update.repo") ?: "").toString().trim()
+def updateApp = (System.getenv("UPDATE_RELEASE_APP") ?: project.findProperty("update.app") ?: "").toString().trim()
+if (updateRepo.isEmpty() != updateApp.isEmpty()) {
+    throw new GradleException("update.repo と update.app は両方入れるか、両方空にしてください: repo=" + updateRepo + " app=" + updateApp)
+}
+if (!updateRepo.isEmpty() && !(updateRepo ==~ /[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}/ && updateApp ==~ /[a-z0-9][a-z0-9-]{0,62}/)) {
+    throw new GradleException("update.repo（owner/repo）か update.app（英小文字と数字と -）の形が違います: repo=" + updateRepo + " app=" + updateApp)
+}
+
 // debug の版だけ。release の鍵は作らない・使わない（署名は Android の標準の debug 鍵＝~/.android/debug.keystore）。
 android {
     namespace "io.github.kobaaiapps.musubi"
@@ -27,11 +44,21 @@ android {
         applicationId "io.github.kobaaiapps.musubi"
         minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
         targetSdk 34       // android-cal・明かり・アンプと同じ
-        versionCode 3
-        versionName "1.0.2"
+        versionCode 4
+        versionName "1.0.3"
         manifestPlaceholders = [tsunaguHost: startHost]
         resValue "string", "start_url", startUri.toString()
         resValue "string", "asset_statements", assetStatements.replace('"', '\\"')
+        buildConfigField "String", "UPDATE_RELEASE_REPO", '"' + updateRepo + '"'
+        buildConfigField "String", "UPDATE_RELEASE_APP", '"' + updateApp + '"'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    sourceSets {
+        main.java.srcDirs += updateSrc
     }
 
     compileOptions {

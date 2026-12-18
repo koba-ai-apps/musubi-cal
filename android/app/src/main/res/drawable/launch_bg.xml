@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 入口 Main の窓の地（2026-12-18・1.0.3）: 和紙の地の真ん中にアプリのアイコン（前景）。頁（TWA）が前に出るまで見える。
+     Android 11 にはシステムの起動画面が無い＝これが起動画面の代わり。
+     Android 12 以上は、システムの起動画面（values-v31: 地 ic_bg・アイコン ic_launcher_foreground）と同じ絵・同じ大きさ・同じ位置にそろえ、
+     起動画面が消えて Main の窓に替わる所で絵が動かないようにする: システムは地の板の無いアイコンを 288dp の四角で描く
+     （見える所は真ん中の直径 192dp の円＝前景の 108dp の板のうち 72dp）。ここも前景を 288dp で真ん中に置く。
+     地は暗い設定でも和紙のまま（アイコンの地と同じ・values-night に ic_bg は無い） -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/ic_bg" />
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>

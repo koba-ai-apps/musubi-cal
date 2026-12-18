@@ -21,8 +21,9 @@ import java.util.List;
 
 /**
  * 入口。起動すると TWA で起動 URL の頁（家族の予定表の画面）を開く。画面の中身は頁が持つ。
- * この画面は透明（テーマ AppTheme が windowIsTranslucent）で、起動を「システムのスプラッシュ → 頁」の一段に見せる。
- * 自前の画面が見えるのは、頁を開けない時の案内（Chrome が無い・ネットにつながっていない・開くのに失敗した）と、
+ * 1.0.3: この画面の窓は不透明で、地は和紙・真ん中にアプリのアイコン（テーマ AppTheme の windowBackground＝drawable/launch_bg）＝
+ * 頁が前に出るまでの起動画面（Android 12 以上はシステムの起動画面と同じ絵）。前は透明で、開くと透明の画面だけが見えていた。
+ * 自前の文とボタンが見えるのは、頁を開けない時の案内（Chrome が無い・ネットにつながっていない・開くのに失敗した）と、
  * 開く頼みを出して 1 秒たっても頁（TWA）が前に出ない時の「開いています…」だけ。
  * 頁から戻る（戻るボタン）とこの画面も閉じる（アプリを終える）。ウィジェットを押すと、また頁を開く。
  */
@@ -85,6 +86,13 @@ public class Main extends Activity {
     /** task を片付けて開き直した印（二度は片付けない）。 */
     private static final String EXTRA_CLEAN = "io.github.kobaaiapps.musubi.clean-task";
 
+    static {
+        // 2026-12-18: アプリの更新（共通の部品）。道は組む時の設定（BuildConfig＝app/build.gradle の update.repo・update.app）から。
+        // 空＝切（私たちの組み）。配り口の道（Update.HOSTS）は、むす日では使わない＝読む先を空にして聞きに行かない。
+        io.github.kobaaiapps.update.Update.useHosts(new String[0]);
+        io.github.kobaaiapps.update.Release.use(BuildConfig.UPDATE_RELEASE_REPO, BuildConfig.UPDATE_RELEASE_APP);
+    }
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -107,6 +115,8 @@ public class Main extends Activity {
                 Bridge.note("task の片付けに失敗 " + e.getClass().getSimpleName() + "・そのまま開く");
             }
         }
+        // 2026-12-18: 公開の組み（更新の道あり）の時だけ: 1日1回の予約・開いた時の確かめ・「更新があります」の通知。切なら何もしない
+        io.github.kobaaiapps.update.Updater.atOpen(this);
         float d = getResources().getDisplayMetrics().density;
         int pad = (int) (24 * d);
         root = new LinearLayout(this);
@@ -114,7 +124,7 @@ public class Main extends Activity {
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(pad, pad * 3, pad, pad);
         root.setBackgroundColor(getColor(R.color.widget_bg));
-        root.setVisibility(android.view.View.INVISIBLE);   // 案内が要るまで透明（show で出す）
+        root.setVisibility(android.view.View.INVISIBLE);   // 案内が要るまで出さない＝窓の地（起動画面のアイコン）が見える（show で出す）
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
@@ -249,6 +259,18 @@ public class Main extends Activity {
 
     private void show(int text, boolean retry) {
         errorShown = text != R.string.opening;   // 案内（開けない）が出ている間は見張りが文を上書きしない
+        if (root.getVisibility() != android.view.View.VISIBLE) {
+            // 1.0.3: 上下のバーは起動画面の和紙の色（テーマ）＝案内の地（暗い設定では暗い）に合わせ直す
+            int bg = getColor(R.color.widget_bg);
+            getWindow().setStatusBarColor(bg);
+            getWindow().setNavigationBarColor(bg);
+            boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            android.view.WindowInsetsController wic = getWindow().getInsetsController();
+            if (wic != null) wic.setSystemBarsAppearance(night ? 0 : light, light);
+        }
         root.setVisibility(android.view.View.VISIBLE);
         message.setText(text);
         open.setVisibility(retry ? android.view.View.VISIBLE : android.view.View.GONE);

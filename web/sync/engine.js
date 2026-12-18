@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.0.3';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;

@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 入口 Main の窓は透明（起動を「システムのスプラッシュ → 頁」の一段に見せる＝自前の画面は頁を開けない時の案内だけ）。
-         案内の画面の和紙の地は Main が画面の部品に付ける（明るい／暗いは端末に従う）。ボタンなどの部品の色は端末の既定 -->
+    <!-- 入口 Main の窓（1.0.3 から不透明）: 地は和紙・真ん中にアプリのアイコン（drawable/launch_bg）＝頁（TWA）が前に出るまでの起動画面。
+         前は透明だった＝開くと透明の画面が見えるだけでアイコンが出ず、Android 12 以上でも透明の Activity にはシステムの起動画面が出なかった（2026-12-18）。
+         頁から戻った時は Main が onRestart で終わる（画面に出る前＝この地は見えない）。
+         案内の画面（頁を開けない時）は Main が画面の部品に地を付ける（明るい／暗いは端末に従う）。ボタンなどの部品の色は端末の既定。
+         上下のバーは起動画面と同じ和紙の色（暗い設定でも・アイコンは濃い色） -->
     <style name="AppTheme.Base" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowBackground">@drawable/launch_bg</item>
+        <item name="android:statusBarColor">@color/ic_bg</item>
+        <item name="android:navigationBarColor">@color/ic_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowContentOverlay">@null</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>

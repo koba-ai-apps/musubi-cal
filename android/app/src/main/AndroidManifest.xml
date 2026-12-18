@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- アプリの更新（共通の部品 io.github.kobaaiapps.update・GitHub の Releases の道）: 取ってきた apk のインストールの画面を出す。
+         通知（POST_NOTIFICATIONS）・ネットの有無（ACCESS_NETWORK_STATE）・再起動の後の予約（RECEIVE_BOOT_COMPLETED）は上と同じ物を使う -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- CustomTabsService（Chrome）を見つけるのに要る（Android 11 以上の他アプリの見え方） -->
     <queries>
@@ -94,6 +97,20 @@
         </service>
         <activity
             android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity"
+            android:exported="false" />
+
+        <!-- アプリの更新（共通の部品）: 1日1回の確かめ（JobScheduler）・「更新があります」の通知を押した先の画面・インストールの答え。
+             更新の道が切（私たちの組み）の時は、どれも動かない -->
+        <service
+            android:name="io.github.kobaaiapps.update.Daily"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity
+            android:name="io.github.kobaaiapps.update.Fetch"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog" />
+        <receiver
+            android:name="io.github.kobaaiapps.update.Done"
             android:exported="false" />
     </application>
 </manifest>
