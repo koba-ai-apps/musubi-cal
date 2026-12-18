@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.1', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.1', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.2', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.2', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2620,6 +2620,71 @@ await t('61 続き: アプリが一時的に遅いだけで返事を落として
   assert.equal(transport.state(), 'twa', '返事が来て生き返った');
   assert.equal((await a.page.events(dayStr(12), dayStr(13))).length, 2, '送り待ちが届く（新しい port が来なくても）');
   assert.notEqual((await st(b)).state, 'offline');
+});
+
+await t('62 リマインダーの一覧を死んだ port（前のプロセスの橋）へ渡しても、受け取りの返事が無ければ早く見切り、新しい port が来たら必ず渡し直す', async () => {
+  // アプリの代わりの port: alive なら alarms・widget に受け取りの返事（alarms-ok・widget-ok）を返す（Bridge.java と同じ）
+  const mkPort = (alive) => {
+    const p = { onmessage: null, got: [] };
+    p.postMessage = (s) => {
+      const m = JSON.parse(s);
+      p.got.push(m);
+      if (!alive) return;
+      const ok = m.type === 'alarms' ? 'alarms-ok' : m.type === 'widget' ? 'widget-ok' : null;
+      if (ok) setTimeout(() => p.onmessage && p.onmessage({ data: JSON.stringify({ type: ok }) }), 5);
+    };
+    return p;
+  };
+  const dead = mkPort(false);
+  const bridge = { port: dead, cbs: [], getPort: () => bridge.port, onPort: (cb) => bridge.cbs.push(cb) };
+  const give = (p) => { bridge.port = p; bridge.cbs.slice().forEach((cb) => cb(p)); };
+  const transport = createPageTransport({ bridge, fetchImpl: async () => { throw new Error('送る係は無い'); }, appTimeoutMs: 400, ackTimeoutMs: 100, deadRecheckMs: 10000 });
+  const items = [{ key: 'k1', at: Date.now() + 120000, title: '試しのリマインダー', text: '14:23' }];
+  transport.postAlarms(items);
+  assert.equal(dead.got.filter((m) => m.type === 'alarms').length, 1, '最初は今の port へ渡す');
+  assert.equal(transport.state(), 'twa', '返事を待つ間はまだ生きている扱い');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(transport.state(), 'none', '受け取りの返事が来ないので死んだ port と見切る（送る物が無くても）');
+  assert.equal(transport.postAlarms(items), false, '死んだ port へは渡さない');
+  assert.equal(transport.postWidget([]), false, 'ウィジェットも死んだ port へは渡さない');
+  assert.equal(dead.got.length, 1, '死んだ port へ渡したのは最初の1回だけ');
+  // アプリの橋が開き直した（新しい port）→ 頁の呼び手が何もしなくても、返事の来ていない一覧を渡し直す
+  const live = mkPort(true);
+  give(live);
+  const sent = live.got.filter((m) => m.type === 'alarms');
+  assert.equal(sent.length, 1, '新しい port へ一覧を渡し直す');
+  assert.deepEqual(sent[0].items, items);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(transport.state(), 'twa', '受け取りの返事が来たので生きている');
+  // 受け取り済みなら、次に橋がつなぎ直っても同じ一覧を二重には渡さない
+  const live2 = mkPort(true);
+  give(live2);
+  assert.equal(live2.got.filter((m) => m.type === 'alarms').length, 0, '受け取り済みの一覧は渡し直さない');
+  transport.postWidget([]);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(transport.state(), 'twa', 'ウィジェットの受け取りの返事が来れば死んだ扱いにしない');
+});
+
+await t('62 続き: 死んだと見切った port が後で返事をした（生き返った）時も、返事の来ていないリマインダーの一覧を渡し直す', async () => {
+  let alive = false;
+  const port = { onmessage: null, got: [] };
+  port.postMessage = (s) => {
+    const m = JSON.parse(s);
+    port.got.push(m);
+    if (alive && m.type === 'alarms') setTimeout(() => port.onmessage && port.onmessage({ data: JSON.stringify({ type: 'alarms-ok' }) }), 5);
+  };
+  const bridge = { port, cbs: [], getPort: () => bridge.port, onPort: (cb) => bridge.cbs.push(cb) };
+  const transport = createPageTransport({ bridge, fetchImpl: async () => { throw new Error('送る係は無い'); }, appTimeoutMs: 400, ackTimeoutMs: 50, deadRecheckMs: 10000 });
+  transport.postAlarms([{ key: 'k1', at: Date.now() + 60000, title: 'A', text: 't' }]);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(transport.state(), 'none');
+  transport.postAlarms([{ key: 'k2', at: Date.now() + 60000, title: 'B', text: 't' }]); // 死んでいる間に一覧が変わった（覚えるだけ）
+  alive = true;
+  port.onmessage({ data: JSON.stringify({ type: 'ready' }) }); // アプリから何か届いた＝生きている
+  const last = port.got.filter((m) => m.type === 'alarms').pop();
+  assert.equal(last.items[0].key, 'k2', '生き返った時に最新の一覧を渡し直す');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(transport.state(), 'twa');
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

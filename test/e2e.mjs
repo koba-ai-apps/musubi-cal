@@ -144,7 +144,14 @@ try {
     await page.evaluate(() => {
       window.__w = [];
       const ch = new MessageChannel();
-      ch.port1.onmessage = (e) => { try { window.__w.push(JSON.parse(e.data)); } catch (_) { /* 無視 */ } };
+      // アプリ（Bridge.java）と同じく、受け取ったら widget-ok・alarms-ok を返す（返さないと頁が死んだ橋と見切る）
+      ch.port1.onmessage = (e) => {
+        try {
+          const m = JSON.parse(e.data);
+          window.__w.push(m);
+          if (m && (m.type === 'widget' || m.type === 'alarms')) ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
+        } catch (_) { /* 無視 */ }
+      };
       window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
     });
     const widgets = () => page.evaluate(() => window.__w.filter((m) => m && m.type === 'widget'));

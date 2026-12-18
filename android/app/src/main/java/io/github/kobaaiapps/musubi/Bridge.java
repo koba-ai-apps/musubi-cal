@@ -39,7 +39,8 @@ import java.util.concurrent.Executors;
  *    それでも開かなければ、住所に読み込み直しの印を足して新しい session で一度だけ起こし直す（頁を読み込み直させる）。
  *    アプリを入れ直した後に Chrome が前の頁を使い回し、頁が死んだ port を持ったまま橋が開かなかった（2026-12-18）
  *  - 頁の読み込みが一度も終わらない（Chrome だけ止まった症状・2026-12-16 d9211479）→ TWA を一度だけ起こし直す
- *  起こし直しは、どちらの理由でも1回の起動につき一度だけ（試行=2 で止める）。
+ *  起こし直しは、どちらの理由でも1回の起動につき一度だけ（試行=2 で止める）。入口の画面（Main）が閉じていても
+ *  Application の Context から NEW_TASK で起こし直す（reload-3）。
  * 記録は logcat のタグ TsunaguBridge。起動1回ごとに「起動した」「頁の読み込みが終わった」「橋が開いた」
  * 「橋の結果（開いた/開かず・ms・頼んだ回数・起こし直し）」の行が出る。
  */
@@ -93,9 +94,20 @@ final class Bridge {
     private static final int MAX_RETRIES_FIRST = 2;
     private static final int MAX_RETRIES = 3;
     /** 橋の直し方の版（「橋の結果」の行に出す＝実機の記録が、どの直しまで入った apk の物かを見分ける）。 */
-    private static final String REV = "reload-2";
+    private static final String REV = "session-4";
+    /** このプロセスの間だけ使う session id（プロセスの番号と起動の時刻から作る・TwaLauncher の既定 96375 は避ける） */
+    private static final int PROCESS_SESSION_ID;
+    static {
+        int id = (int) ((System.currentTimeMillis() / 1000L) ^ ((long) android.os.Process.myPid() << 16)) & 0x7fffffff;
+        PROCESS_SESSION_ID = (id == 0 || id == 96375) ? id + 1 : id;
+    }
 
     private Bridge() {}
+
+    /** このプロセスでまだ一度も TWA を開いていない（アプリが起きたばかり）。Main が前のプロセスの頁の残りを片付けるか決めるのに使う。 */
+    boolean isFresh() {
+        return launchAt == 0;
+    }
 
     /** TWA を開いている途中か（開く頼みを出してから、Chrome が頁を出す所まで進むまで）。Main が開き直しを無視するのに使う。 */
     boolean isLaunching() {
@@ -152,6 +164,14 @@ final class Bridge {
      * TwaLauncher の起動は通るが NAVIGATION_FINISHED が来ず橋が開かなかった（アプリも止めて開き直せば開く）。
      */
     private void launch(Activity a, Uri startUri, Runnable onLaunched, int attemptNo, String reason) {
+        launch(a, a.getApplicationContext(), startUri, onLaunched, attemptNo, reason);
+    }
+
+    /**
+     * a が null の時（入口の画面 Main がもう無い）は、Application の Context から TWA を NEW_TASK で開く（AppBindContext）。
+     * 2026-12-18 試験機: Main が起動の 0.8 秒後に閉じ、頼み直しを使い切っても頁を読み込み直せず橋が開かないままだった。
+     */
+    private void launch(@Nullable Activity a, Context app, Uri startUri, Runnable onLaunched, int attemptNo, String reason) {
         release(attemptNo == 1 ? "開き直し（新しい起動）" : "TWA の起こし直し");   // 古い接続を外し、予約済みの待ち（世代違い）も無効にする
         final int g = gen;
         navSinceLaunch = false;
@@ -173,12 +193,18 @@ final class Bridge {
         }, FINAL_MS);
         // requestPostMessageChannel は Chrome の warmup の後でないと false で断られる（12/16 実機・Chrome を止めた直後）。
         // TwaLauncher は新しい Chrome では warmup を省くので、先に自分で温めておく。
-        String provider = androidx.browser.customtabs.CustomTabsClient.getPackageName(a, null);
-        if (provider != null) androidx.browser.customtabs.CustomTabsClient.connectAndInitialize(a.getApplicationContext(), provider);
+        String provider = androidx.browser.customtabs.CustomTabsClient.getPackageName(app, null);
+        if (provider != null) androidx.browser.customtabs.CustomTabsClient.connectAndInitialize(app, provider);
         final TwaLauncher l;
         try {
             // Activity ではなく、Chrome への接続（bind）を Application の Context で持つ Context を渡す（AppBindContext）
-            l = new TwaLauncher(new AppBindContext(a));
+            // session id はプロセスごとに変える（2026-12-18 実機と Chromium の ClientManager で確かめた）。
+            // TwaLauncher(Context) は固定の id 96375 を使う。id 付きの session は、アプリのプロセスが死んでも Chrome の中に残り、
+            // 入れ直し・強制終了の後のアプリは古い session に「つなぎ直し」になる＝橋の部品（PostMessageServiceConnection）が
+            // 前のプロセスの受け手を持ったまま（DeadObjectException・橋が開かない・Chrome を止めると直る）。固定の id に戻さない事
+            AppBindContext bc = new AppBindContext(app, a);
+            l = new TwaLauncher(bc, null, PROCESS_SESSION_ID,
+                    new com.google.androidbrowserhelper.trusted.SharedPreferencesTokenStore(bc));
         } catch (RuntimeException e) {
             launching = false;
             throw e;
@@ -225,15 +251,18 @@ final class Bridge {
     /** 頁の読み込みが一度も終わらない時の起こし直し（一度だけ）。TwaLauncher を作り直し、Chrome を温め直して開く。 */
     private void relaunch(Uri startUri, String reason) {
         Activity a = owner == null ? null : owner.get();
-        if (a == null || a.isFinishing() || a.isDestroyed()) {
-            Log.line("橋が開かない・画面（Main）が無いので起こし直さない 理由=" + reason);
+        if (a != null && (a.isFinishing() || a.isDestroyed())) a = null;
+        if (a == null && appContext == null) {
+            Log.line("橋が開かない・画面（Main）もアプリの Context も無いので起こし直せない 理由=" + reason);
             logResult(false);
             return;
         }
-        Log.line("TWA を起こし直す 理由=" + reason);
+        // 画面（Main）が閉じていても起こし直す（Application の Context から NEW_TASK で開く）。
+        // 2026-12-18 試験機: Main が閉じていたので起こし直さず、頁が前のプロセスの死んだ port を持ったまま同期もリマインダーも止まった
+        Log.line("TWA を起こし直す 理由=" + reason + " 画面（Main）=" + (a != null ? "有" : "無（アプリの Context から開く）"));
         logResult(false);
         try {
-            launch(a, startUri, null, 2, reason);
+            launch(a, a != null ? a.getApplicationContext() : appContext, startUri, null, 2, reason);
         } catch (RuntimeException e) {
             Log.line("起こし直しに失敗 " + e.getClass().getSimpleName());
         }
@@ -359,8 +388,9 @@ final class Bridge {
     private static final class AppBindContext extends android.content.ContextWrapper {
         private final WeakReference<Activity> activity;
 
-        AppBindContext(Activity a) {
-            super(a.getApplicationContext());
+        /** a は無くてよい（null＝画面が無い・NEW_TASK で出す）。 */
+        AppBindContext(Context app, @Nullable Activity a) {
+            super(app);
             activity = new WeakReference<>(a);
         }
 

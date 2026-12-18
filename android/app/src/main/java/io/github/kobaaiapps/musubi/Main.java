@@ -82,9 +82,31 @@ public class Main extends Activity {
         handler.postDelayed(hint, HINT_DELAY_MS);
     }
 
+    /** task を片付けて開き直した印（二度は片付けない）。 */
+    private static final String EXTRA_CLEAN = "io.github.kobaaiapps.musubi.clean-task";
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // アプリのプロセスが止まった（強制終了・入れ直し・メモリ不足）のに、task には前のプロセスで開いた頁（Chrome の TWA の画面）が
+        // 残っていると、Main はその上に作られる（isTaskRoot=false）。そのまま TWA を開くと Chrome が残った頁を前に出して Main を閉じ
+        // （onDestroy isFinishing=true・finish() は呼ばれず）、頁は前のプロセスの死んだ port を持ったまま橋が開かなかった（2026-12-18 試験機）。
+        // このプロセスでまだ頁を開いていない時だけ、task ごと片付けて Main を開き直す（頁は新しく読み込まれる）。
+        if (b == null && !isTaskRoot() && Bridge.I.isFresh() && !getIntent().getBooleanExtra(EXTRA_CLEAN, false)) {
+            Bridge.note("Main の onCreate isTaskRoot=false taskId=" + getTaskId()
+                    + "・前のプロセスの頁が task に残っている・task を片付けて開き直す");
+            Intent i = new Intent(getIntent());
+            i.setClass(this, Main.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            i.putExtra(EXTRA_CLEAN, true);
+            try {
+                startActivity(i);
+                finish();
+                return;
+            } catch (RuntimeException e) {
+                Bridge.note("task の片付けに失敗 " + e.getClass().getSimpleName() + "・そのまま開く");
+            }
+        }
         float d = getResources().getDisplayMetrics().density;
         int pad = (int) (24 * d);
         root = new LinearLayout(this);

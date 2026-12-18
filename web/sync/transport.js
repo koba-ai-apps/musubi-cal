@@ -8,13 +8,17 @@
 //   新しい port が来たら（アプリの橋が開き直した）、古い port の待ちを止め、onReady の呼び手（engine）が送り待ちをすぐ送る。
 //   死んだと覚えた port から遅れて返事が来たら、生きていた（また使う）。アプリが一時的に遅いだけの時のため、死んだ port にも
 //   deadRecheckMs（既定 60 秒）ごとに1通だけ通して確かめる（返事が来れば生き返り、onReady で送り待ちを送る）。
+//   ウィジェット・リマインダーの一覧も、アプリの受け取りの返事（widget-ok・alarms-ok）が ackTimeoutMs（既定 10 秒）来なければ
+//   その port を死んだと覚える（送る物が無くても早く見切る・2026-12-18 試験機 で一覧が死んだ port へ渡って届かず通知が出なかった）。
+//   受け取りの返事が来ていないリマインダーの一覧は覚えておき、橋が戻った時（新しい port・死んだ port の生き返り）に必ず渡し直す。
 export const HELPER_URL = 'http://127.0.0.1:8793';
 const APP_TIMEOUT_MS = 30000;
 const HELPER_TIMEOUT_MS = 60000; // ブラウザが「ローカルネットワークへのアクセス」の許可を聞く間も待つ
 const HELPER_RECHECK_MS = 60000;
 const DEAD_RECHECK_MS = 60000;
+const ACK_TIMEOUT_MS = 10000;
 
-export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL, appTimeoutMs = APP_TIMEOUT_MS, deadRecheckMs = DEAD_RECHECK_MS } = {}) {
+export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL, appTimeoutMs = APP_TIMEOUT_MS, deadRecheckMs = DEAD_RECHECK_MS, ackTimeoutMs = ACK_TIMEOUT_MS } = {}) {
   const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
   let seq = 0;
   const pending = new Map();
@@ -22,7 +26,38 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
   let deadPort = null; // 返事が来ないまま待ち切った port（アプリの前の版の橋）
   let deadAt = 0;      // 死んだと覚えた時刻・最後に確かめの1通を通した時刻
   const readyCbs = [];
-  const ready = () => readyCbs.slice().forEach((cb) => { try { cb(); } catch (_) { /* 呼び手の例外で止めない */ } });
+  let alarmsMsg = null;     // 受け取りの返事（alarms-ok）がまだ来ていないリマインダーの一覧（橋が戻ったら渡し直す）
+  const acks = new Map();   // port へ渡して受け取りの返事を待っている物: type（'widget-ok'|'alarms-ok'）→ { port, timer }
+  const ready = () => {
+    resendAlarms();
+    readyCbs.slice().forEach((cb) => { try { cb(); } catch (_) { /* 呼び手の例外で止めない */ } });
+  };
+  function markDead(port) {
+    if (bridge.getPort() === port && deadPort !== port) { deadPort = port; deadAt = Date.now(); }
+  }
+  // 受け取りの返事を待つ（来なければ port を死んだと覚える）。同じ種類は最後の1つだけ待つ
+  function expectAck(port, type) {
+    const old = acks.get(type);
+    if (old && old.port === port) return; // 前の分の待ちがまだ動いている（それで見切れる）
+    if (old) clearTimeout(old.timer);
+    acks.set(type, { port, timer: setTimeout(() => { acks.delete(type); markDead(port); }, ackTimeoutMs) });
+  }
+  function gotAck(type) {
+    const a = acks.get(type);
+    if (a) { clearTimeout(a.timer); acks.delete(type); }
+  }
+  // 返事の来ていないリマインダーの一覧を、今の port へ渡し直す（死んだ port へは渡さない）
+  function resendAlarms() {
+    const port = bridge && bridge.getPort();
+    if (!alarmsMsg || !port || port === deadPort) return;
+    postTo(port, alarmsMsg, 'alarms-ok');
+  }
+  function postTo(port, msg, ackType) {
+    hook(port);
+    try { port.postMessage(msg); } catch (_) { return false; }
+    expectAck(port, ackType);
+    return true;
+  }
   let helperState = 'unknown'; // 'unknown' | 'ok' | 'none'
   let helperAt = 0;
   let probing = null;
@@ -36,6 +71,7 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
         clearTimeout(p.timer);
         p.reject(new Error('アプリとの橋がつなぎ直されました'));
       }
+      for (const [type, a] of [...acks]) if (a.port !== port) { clearTimeout(a.timer); acks.delete(type); }
       if (deadPort !== port) deadPort = null;
       ready();
     });
@@ -49,6 +85,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       try { msg = JSON.parse(e.data); } catch (_) { return; }
       const revived = deadPort === port;
       if (revived) deadPort = null; // 返事が来た＝生きている
+      if (msg && msg.type === 'alarms-ok') { gotAck('alarms-ok'); alarmsMsg = null; }
+      if (msg && msg.type === 'widget-ok') gotAck('widget-ok');
       if (msg && msg.type === 'result' && pending.has(msg.reqId)) {
         const p = pending.get(msg.reqId);
         pending.delete(msg.reqId);
@@ -65,7 +103,7 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       const reqId = 'r' + (++seq);
       const timer = setTimeout(() => {
         pending.delete(reqId);
-        if (bridge.getPort() === port) { deadPort = port; deadAt = Date.now(); }
+        markDead(port);
         reject(new Error('アプリから返事がありません'));
       }, appTimeoutMs);
       pending.set(reqId, { resolve, reject, timer, port });
@@ -127,14 +165,23 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
     /** ウィジェットへ渡す（橋がある時だけ） */
     postWidget(items) {
       const port = bridge && bridge.getPort();
-      if (!port) return false;
-      try { port.postMessage(JSON.stringify({ type: 'widget', items, at: new Date().toISOString() })); return true; } catch (_) { return false; }
+      if (!port || port === deadPort) return false;
+      return postTo(port, JSON.stringify({ type: 'widget', items, at: new Date().toISOString() }), 'widget-ok');
     },
-    /** アプリへリマインダーの一覧を渡す（橋がある時だけ・版5）。items = [{key, at（ミリ秒）, title, text}]。アプリが AlarmManager で予約する */
+    /**
+     * アプリへリマインダーの一覧を渡す（橋がある時だけ・版5）。items = [{key, at（ミリ秒）, title, text}]。アプリが AlarmManager で予約する。
+     * 受け取りの返事（alarms-ok）が来るまで覚えておき、橋が死んでいれば戻った時に渡し直す（false＝今は渡せていない）
+     */
     postAlarms(items) {
+      alarmsMsg = JSON.stringify({ type: 'alarms', items, at: new Date().toISOString() });
       const port = bridge && bridge.getPort();
       if (!port) return false;
-      try { port.postMessage(JSON.stringify({ type: 'alarms', items, at: new Date().toISOString() })); return true; } catch (_) { return false; }
+      if (port === deadPort) {
+        // 死んだ port へは渡さない。ただし送る時と同じく deadRecheckMs ごとに1通だけ通して確かめる（返事が来れば生き返る）
+        if (Date.now() - deadAt < deadRecheckMs) return false;
+        deadAt = Date.now();
+      }
+      return postTo(port, alarmsMsg, 'alarms-ok');
     },
     /** アプリの橋が（開き直して）使えるようになった時に呼ぶ（engine が送り待ちをすぐ送る） */
     onReady(cb) { readyCbs.push(cb); },

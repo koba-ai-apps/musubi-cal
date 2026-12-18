@@ -20,7 +20,7 @@ if [ "${1:-}" = "--remote" ]; then
     ssh "$host" "rm -rf '$rdir' && mkdir -p '$rdir/build'"
     tar -C "$here" --exclude=./build --exclude=./.gradle --exclude=./app/build --exclude=./local.properties -cf - . \
         | ssh "$host" "tar -C '$rdir' -xf -"
-    ssh "$host" "TSUNAGU_URL='${TSUNAGU_URL:-}' bash '$rdir/build.sh'"
+    ssh "$host" "TSUNAGU_URL='${TSUNAGU_URL:-}' SIGN_KEYSTORE='${SIGN_KEYSTORE:-}' SIGN_ALIAS='${SIGN_ALIAS:-}' SIGN_PASS_FILE='${SIGN_PASS_FILE:-}' bash '$rdir/build.sh'"
     mkdir -p "$here/build"
     scp -q "$host:$rdir/build/tsunagu-debug.apk" "$host:$rdir/build/fingerprint.txt" "$here/build/"
     echo "持ち帰り: $here/build/tsunagu-debug.apk"
@@ -42,10 +42,22 @@ args=()
 mkdir -p "$here/build"
 cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/build/tsunagu-debug.apk"
 
+if [ -n "${SIGN_KEYSTORE:-}" ]; then
+    # 公開用の鍵で署名し直す（SIGN_KEYSTORE・SIGN_ALIAS・SIGN_PASS_FILE＝合言葉を1行で書いたファイル。どれも組む台の道・リポジトリの外に置く）
+    [ -f "$SIGN_KEYSTORE" ] && [ -f "${SIGN_PASS_FILE:?SIGN_PASS_FILE を入れてください}" ] || { echo "署名の鍵か合言葉のファイルが見つかりません" >&2; exit 1; }
+    bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+    export PATH="$JAVA_HOME/bin:$PATH"   # apksigner は PATH の java を使う
+    "$bt/apksigner" sign --ks "$SIGN_KEYSTORE" --ks-key-alias "${SIGN_ALIAS:?SIGN_ALIAS を入れてください}" \
+        --ks-pass "file:$SIGN_PASS_FILE" "$here/build/tsunagu-debug.apk"   # 鍵の合言葉は保管庫と同じ（--key-pass に同じファイルを渡すと2行目を読みに行って落ちる）
+    "$bt/apksigner" verify "$here/build/tsunagu-debug.apk"
+    "$JAVA_HOME/bin/keytool" -list -v -keystore "$SIGN_KEYSTORE" -storepass "$(cat "$SIGN_PASS_FILE")" -alias "$SIGN_ALIAS" \
+        | sed -n 's/^.*SHA256: *//p' > "$here/build/fingerprint.txt"
+else
 # debug 鍵の指紋（標準の合言葉 android は Android の決まりの公開の値）。Gradle が鍵を作るのは初回の組みの時なので組んだ後に読む
 [ -f "$DEBUG_KEYSTORE" ] || { echo "debug の鍵が見つかりません: $DEBUG_KEYSTORE" >&2; exit 1; }
 "$JAVA_HOME/bin/keytool" -list -v -keystore "$DEBUG_KEYSTORE" -storepass android -alias androiddebugkey \
     | sed -n 's/^.*SHA256: *//p' > "$here/build/fingerprint.txt"
+fi
 [ -s "$here/build/fingerprint.txt" ] || { echo "指紋を読めませんでした" >&2; exit 1; }
 echo "指紋（assetlinks.json へ）: $(cat "$here/build/fingerprint.txt")"
 ls -l "$here/build/tsunagu-debug.apk"
