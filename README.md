@@ -5,6 +5,13 @@
 - Web 版: https://koba-ai-apps.github.io/musubi-cal/
 - ライセンス: MIT（[LICENSE](LICENSE)）。書体 BIZ UDPGothic は SIL Open Font License（[web/fonts/OFL.txt](web/fonts/OFL.txt)）
 
+### 名前の由来
+「むす日（むすび）」は、人と人をつなぐ「結び（むすび）」と、暦の「日」を重ねた名前です。家族それぞれの予定の日を、ひとつに結んで分かち合う予定表、という意味を込めました。「結日」と書く案もありましたが、誰でも読めるように「むす日」にしました。
+アイコンは「ひとつ屋根の暦窓」です。藍の三角の屋根の下に暦のマスを並べ、その一つを朱の「日」にしました。同じ屋根の下で、家族が予定を分かち合う様子を表しています。地は和紙の色です。
+
+### About the name
+"Musubi" (むす日) combines *musubi* (結び), "to tie together" — as in bonds between people — with *hi* (日), "day". It is a calendar that ties each family member's days together into one shared schedule. The icon, "a calendar window under one roof", places calendar cells beneath an indigo gable roof, with one cell marked as the vermilion "day": a family sharing its plans under the same roof, on a washi-paper background.
+
 ## 特徴
 
 - **サーバー無し**: 作り手のサーバーはありません。予定は、ブラウザの通知の仕組み（Web Push）を使って、家族の端末から端末へ直接送ります。届けるのはブラウザ各社の通知の配達（Google の FCM など）だけで、予定はどこかのサーバーに貯まりません。

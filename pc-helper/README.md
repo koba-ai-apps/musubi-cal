@@ -54,6 +54,18 @@ powershell -ExecutionPolicy Bypass -File pc-helper\uninstall.ps1
 
 止めて、タスクを外す。設定ファイルは残す（消す時は `-RemoveConfig`）。登録が無くても何もしないで終わる。
 
+## Linux（systemd の user の service・管理者は要らない）
+
+```
+sh pc-helper/install-linux.sh --origin https://頁のホスト
+```
+
+- `~/.config/systemd/user/tsunagu-helper.service` を作り、起こす（`--no-start` で入れるだけ）。node は PATH から探す（18 以上）。**置き場所を替えた・Node を入れ直した時は打ち直す**（何度打っても同じ）。
+- `--origin` は、設定ファイル（`~/.config/tsunagu/helper.json`）が**無い時だけ**その origin で作る（ある時は書き換えない＝直す時は手で）。
+- ログインしていない間も動かすには、1回だけ `sudo loginctl enable-linger <利用者>`。
+- 動いているか: `systemctl --user status tsunagu-helper.service`。記録は `journalctl --user -u tsunagu-helper.service`。
+- 外す: `systemctl --user disable --now tsunagu-helper.service` の後、`~/.config/systemd/user/tsunagu-helper.service` を消して `systemctl --user daemon-reload`（設定ファイルは残る）。
+
 ## 試験
 
 ```

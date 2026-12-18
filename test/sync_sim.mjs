@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.3', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.3', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.4', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.4', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2685,6 +2685,205 @@ await t('62 続き: 死んだと見切った port が後で返事をした（生
   assert.equal(last.items[0].key, 'k2', '生き返った時に最新の一覧を渡し直す');
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(transport.state(), 'twa');
+});
+
+// ---------- 1.0.4: 写しの橋（mirrorImport） ----------
+const mirrorFile = (evs, members = []) => JSON.stringify({ app: 'tsunagu-cal', version: 1, members, events: evs });
+const pi5ev = (i, extra = {}) => ({ id: 'pi5-' + i, title: '前の予定 ' + i, allDay: true, start: dayStr(300 + i), end: dayStr(300 + i), members: [], memo: '', reminders: [], ...extra });
+const fromTo = (n, since, from, to) => n.log.slice(since).filter((l) => l.from === from && l.to === to).map((l) => l.kind);
+
+await t('63 mirrorImport: 見るだけ（dryRun）は数えるだけ。本番は足す・直す・消すを写し1本で静かに送り、変わり無しは何も送らない。prefix の無い予定・自分だけの予定は触らない', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const evs = Array.from({ length: 30 }, (_, i) => pi5ev(i));
+  evs.push(pi5ev(30, { allDay: false, start: `${dayStr(330)}T09:00`, end: `${dayStr(330)}T10:00`, repeat: { freq: 'weekly', interval: 1, until: null } }));
+  evs.push({ ...pi5ev(30, { allDay: false, start: `${dayStr(337)}T09:00`, end: `${dayStr(337)}T10:00` }), id: 'pi5-30~' + dayStr(337), of: 'pi5-30', occ: dayStr(337), cancel: true });
+  evs.push({ ...pi5ev(99), private: true }); // 写しの中の自分だけの予定は写さない
+  evs.push({ ...pi5ev(98), id: 'other-1' }); // prefix の無い物は写さない
+  const members = [{ id: 'pi5m-1', name: '前のパパ', color: '#123456' }];
+  // 家族が手で入れた二重（題と始まりが同じ・prefix 無し）・家族の普通の予定・A の自分だけの予定
+  const dup = await b.page.saveEvent({ title: '前の予定 3', allDay: true, start: dayStr(303), end: dayStr(303), members: [], reminders: [] });
+  const fam = await c.page.saveEvent(ev('家族の予定', 2));
+  const priv = await a.page.saveEvent({ ...ev('自分だけ', 3), private: true });
+  await settle(n);
+  T.ms += 11 * 60000;
+  // 見るだけ
+  const dry = await a.page.mirrorImport(mirrorFile(evs, members), { prefix: 'pi5-', dryRun: true });
+  assert.equal(dry.state, null);
+  assert.equal(dry.fileEvents, 32); assert.equal(dry.added, 32); assert.equal(dry.updated, 0); assert.equal(dry.deleted, 0);
+  assert.equal(dry.skipped, 2, '自分だけ・prefix 無し'); assert.equal(dry.membersAdded, 1); assert.equal(dry.sent, false);
+  assert.deepEqual(dry.dupes, [{ id: dup.id, title: '前の予定 3', start: dayStr(303), mirrorId: 'pi5-3' }]);
+  assert.equal((await a.storage.getAll('events')).filter((r) => r.id.startsWith('pi5-')).length, 0, '見るだけは何も書かない');
+  assert.equal(await a.storage.get('meta', 'mirror'), undefined, '見るだけは橋の端末と覚えない');
+  // 本番
+  let since = n.log.length;
+  b.results = [];
+  const r1 = await a.page.mirrorImport(mirrorFile(evs, members), { prefix: 'pi5-' });
+  await settle(n);
+  assert.equal(r1.added, 32); assert.equal(r1.sent, true);
+  const toB = fromTo(n, since, 'A', 'B');
+  assert.ok(!toB.includes('ev') && !toB.includes('mem'), `1件ずつは送らない（${toB.join(',')}）`);
+  assert.equal(b.results.filter((r) => r.kind === 'snap').length, 1, 'B が当てた写しは1本');
+  for (const r of b.results) { assert.ok(!r.notice, '予定の通知の中身は付かない'); assert.equal(r.notification.silent, true, `鳴らない（${r.kind}）`); }
+  assert.equal((await b.page.events(dayStr(300), dayStr(329))).filter((e) => e.id.startsWith('pi5-')).length, 30);
+  assert.ok(!(await b.page.events(dayStr(337), dayStr(337))).some((e) => e.id === 'pi5-30'), 'この日だけ消した回も届く');
+  assert.ok((await b.page.members()).some((m) => m.id === 'pi5m-1'), '家族も届く');
+  assert.ok(!(await b.storage.get('events', 'other-1')), 'prefix の無い物は写さない');
+  // A には自分だけの予定がある＝それを除いて比べる
+  const pubSnap = async (d) => JSON.stringify((await d.page.events('2026-01-01', '2028-12-31')).filter((e) => !e.private).map(({ conflict, updatedAt, ...r }) => r));
+  const same3 = async () => { await sameState([b, c]); assert.equal(await pubSnap(a), await pubSnap(b), 'A と B が同じ中身（自分だけを除く）'); };
+  await same3();
+  // 変わり無し: 何も書かず・送らない
+  T.ms += 11 * 60000;
+  since = n.log.length;
+  const ob = (await a.storage.getAll('outbox')).length;
+  const r2 = await a.page.mirrorImport(mirrorFile(evs, members), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r2.firstRun, r2.added, r2.updated, r2.deleted, r2.kept, r2.sent], [false, 0, 0, 0, 32, false]);
+  assert.equal(n.log.length, since, '変わり無しは何も送らない');
+  assert.equal((await a.storage.getAll('outbox')).length, ob, '控えも増えない');
+  // 家族がむす日で pi5 の予定を直す・消す・この日だけ直す・家族の名前を直す（元は変わらない）
+  await b.page.saveEvent({ ...(await b.page.events(dayStr(305), dayStr(305))).find((e) => e.id === 'pi5-5'), title: 'むす日で直した' });
+  await b.page.deleteEvent('pi5-6');
+  await b.page.saveEvent({ ...(await b.page.events(dayStr(344), dayStr(344))).find((e) => e.id === 'pi5-30'), title: 'この日だけ' }, { occurrence: dayStr(344) });
+  await b.page.saveMember({ id: 'pi5m-1', name: 'パパ（直した）' });
+  await settle(n);
+  T.ms += 11 * 60000;
+  // 前の予定表で 1 件直し・1 件消した → 元が変わった物だけ写す（むす日で直した・消した・この日だけは、元が同じなので残す）
+  const evs2 = evs.filter((e) => e.id !== 'pi5-7').map((e) => (e.id === 'pi5-8' ? { ...e, memo: '前の予定表で直した' } : e));
+  b.results = [];
+  const r3 = await a.page.mirrorImport(mirrorFile(evs2, members), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r3.updated, r3.added, r3.kept, r3.deleted, r3.deleteCandidates, r3.deleteLimit, r3.deleteBlocked, r3.membersAdded],
+    [1, 0, 30, 1, 1, 3, false, 0], JSON.stringify(r3));
+  for (const r of b.results) { assert.ok(!r.notice); assert.equal(r.notification.silent, true); }
+  for (const d of [a, b, c]) {
+    const list = await d.page.events(dayStr(300), dayStr(345));
+    assert.equal(list.find((e) => e.id === 'pi5-5').title, 'むす日で直した', `${d.name}: 元が変わらなければむす日で直した物は残る`);
+    assert.ok(!list.some((e) => e.id === 'pi5-6'), `${d.name}: 元が変わらなければむす日で消した物は消えたまま`);
+    assert.ok(!list.some((e) => e.id === 'pi5-7'), `${d.name}: 前の予定表で消した物は消える`);
+    assert.equal(list.find((e) => e.id === 'pi5-8').memo, '前の予定表で直した');
+    assert.ok(list.some((e) => e.overridden && e.title === 'この日だけ'), `${d.name}: むす日のこの日だけは残る`);
+    assert.ok(list.some((e) => e.id === dup.id), `${d.name}: prefix の無い二重は残す`);
+    assert.ok((await d.page.events(dayStr(2), dayStr(2))).some((e) => e.id === fam.id), `${d.name}: 家族の普通の予定は残す`);
+    assert.equal((await d.page.members()).find((m) => m.id === 'pi5m-1').name, 'パパ（直した）', '家族の名前の変更は戻さない');
+  }
+  assert.ok(!Object.hasOwn((await a.storage.get('meta', 'mirrorMarks')).marks, 'pi5-7'), '元で消えた物は印から外す');
+  assert.ok((await a.page.events(dayStr(3), dayStr(3))).some((e) => e.id === priv.id), '自分だけの予定は残す');
+  await same3();
+  // 元が変わったら上書き（むす日で直した物）・生き返る（むす日で消した物）
+  T.ms += 11 * 60000;
+  const evs3 = evs2.map((e) => (e.id === 'pi5-5' ? { ...e, title: '前の予定表で直した 5' } : e.id === 'pi5-6' ? { ...e, memo: '前の予定表で直した 6' } : e));
+  const r4 = await a.page.mirrorImport(mirrorFile(evs3, members), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r4.updated, r4.added, r4.deleted, r4.sent], [1, 1, 0, true], JSON.stringify(r4));
+  for (const d of [a, b, c]) {
+    const list = await d.page.events(dayStr(300), dayStr(345));
+    assert.equal(list.find((e) => e.id === 'pi5-5').title, '前の予定表で直した 5', `${d.name}: 元が変わったら上書き`);
+    assert.equal(list.find((e) => e.id === 'pi5-6').memo, '前の予定表で直した 6', `${d.name}: 元が変わったら生き返る`);
+    assert.ok(list.some((e) => e.overridden && e.title === 'この日だけ'), `${d.name}: 元が変わらない回のこの日だけは残る`);
+  }
+  await same3();
+});
+
+await t('63 続き3: 初回（印が無い）は、今の中身と同じ物は印だけ付けて送らず、違う物・無い物は書き、prefix の付く今の予定で元に無い物は消す（上限つき）', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const evs = Array.from({ length: 30 }, (_, i) => pi5ev(i));
+  await a.page.importFile(mirrorFile(evs)); // 前に読み込んだ物（印は無い）
+  await settle(n);
+  T.ms += 11 * 60000;
+  const src = evs.filter((e) => e.id !== 'pi5-9').map((e) => (e.id === 'pi5-2' ? { ...e, title: '直した 2' } : e)).concat([pi5ev(40)]);
+  const dry = await a.page.mirrorImport(mirrorFile(src), { prefix: 'pi5-', dryRun: true });
+  assert.deepEqual([dry.firstRun, dry.unchanged, dry.updated, dry.added, dry.deleted], [true, 28, 1, 1, 1], JSON.stringify(dry));
+  assert.equal(await a.storage.get('meta', 'mirrorMarks'), undefined, '見るだけは印を覚えない');
+  const since = n.log.length;
+  b.results = [];
+  const r1 = await a.page.mirrorImport(mirrorFile(src), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r1.firstRun, r1.unchanged, r1.updated, r1.added, r1.deleted, r1.deleteLimit, r1.sent], [true, 28, 1, 1, 1, 3, true], JSON.stringify(r1));
+  assert.equal(b.results.filter((r) => r.kind === 'snap').length, 1, '写しは1本');
+  assert.ok(!fromTo(n, since, 'A', 'B').includes('ev'), '1件ずつは送らない');
+  const list = await b.page.events(dayStr(300), dayStr(340));
+  assert.equal(list.find((e) => e.id === 'pi5-2').title, '直した 2');
+  assert.ok(list.some((e) => e.id === 'pi5-40') && !list.some((e) => e.id === 'pi5-9'));
+  assert.equal(Object.keys((await a.storage.get('meta', 'mirrorMarks')).marks).length, 30, '同じ物にも印が付く');
+  // 印が付いた後は、むす日で直した物が（元が変わらなければ）残る
+  await b.page.saveEvent({ ...list.find((e) => e.id === 'pi5-1'), title: 'むす日で直した 1' });
+  await settle(n);
+  T.ms += 11 * 60000;
+  const r2 = await a.page.mirrorImport(mirrorFile(src), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r2.kept, r2.updated, r2.sent], [30, 0, false]);
+  assert.equal((await b.page.events(dayStr(301), dayStr(301)))[0].title, 'むす日で直した 1');
+});
+
+await t('63 続き: 消す上限（10件まで かつ 1割まで）を超えたら消すのだけ止め、足す・直すは行う。allowDelete で通す。prefix・家族の状態を確かめる', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const evs = Array.from({ length: 200 }, (_, i) => pi5ev(i));
+  await a.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-' });
+  await settle(n);
+  T.ms += 11 * 60000;
+  // 12 件減った（10件を超える）＋1件直した: 消すのは止め、直すは行う
+  const few = evs.slice(12).map((e) => (e.id === 'pi5-50' ? { ...e, title: '直した' } : e));
+  const r1 = await a.page.mirrorImport(mirrorFile(few), { prefix: 'pi5-' });
+  await settle(n);
+  assert.deepEqual([r1.deleteCandidates, r1.deleteLimit, r1.deleteBlocked, r1.deleted, r1.updated], [12, 10, true, 0, 1]);
+  assert.equal((await b.page.events(dayStr(300), dayStr(311))).length, 12, '消すのは止まった');
+  assert.equal((await b.page.events(dayStr(350), dayStr(350)))[0].title, '直した', '直すは届いた');
+  // 1割: 20 件しか無い時は 2 件まで
+  const { A: a2 } = await threeFamily();
+  await a2.page.mirrorImport(mirrorFile(evs.slice(0, 20)), { prefix: 'pi5-' });
+  const r2 = await a2.page.mirrorImport(mirrorFile(evs.slice(0, 17)), { prefix: 'pi5-' });
+  assert.deepEqual([r2.deleteLimit, r2.deleteBlocked, r2.deleted], [2, true, 0]);
+  // 写しが空でも同じく止まる（前の予定表が一時的に読めないだけで消さない）
+  const r3 = await a.page.mirrorImport(mirrorFile([]), { prefix: 'pi5-' });
+  assert.deepEqual([r3.deleteBlocked, r3.deleted], [true, 0]);
+  // 見るだけでも止まる数を出す
+  const dry = await a.page.mirrorImport(mirrorFile(few), { prefix: 'pi5-', dryRun: true, allowDelete: true });
+  assert.equal(dry.deleted, 12);
+  assert.equal((await a.page.events(dayStr(300), dayStr(311))).length, 12, '見るだけは消さない');
+  // 手で許す
+  T.ms += 11 * 60000;
+  const r4 = await a.page.mirrorImport(mirrorFile(few), { prefix: 'pi5-', allowDelete: true });
+  await settle(n);
+  assert.deepEqual([r4.deleteBlocked, r4.deleted], [false, 12]);
+  assert.equal((await b.page.events(dayStr(300), dayStr(311))).length, 0);
+  // prefix の形
+  for (const p of ['PI5-', 'pi5', '', '../', 'pi5-x-', 'pi_5-']) await assert.rejects(a.page.mirrorImport(mirrorFile(few), { prefix: p }), /prefix/, p);
+  await assert.rejects(a.page.mirrorImport(mirrorFile(few), {}), /prefix/);
+  await assert.rejects(a.page.mirrorImport('{"x":1}', { prefix: 'pi5-' }), /書き出しファイル/);
+  // 家族の状態: 組が無い端末は本番は Error・見るだけは state に訳を出して動く
+  const lone = new Device(new Net(), 'ひとり');
+  await assert.rejects(lone.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-' }), /写せません: 家族の組がありません/);
+  const ld = await lone.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-', dryRun: true });
+  assert.equal(ld.state, '家族の組がありません'); assert.equal(ld.added, 200);
+  assert.equal((await lone.storage.getAll('events')).length, 0);
+  for (const [k, v, msg] of [['familyClosed', { at: T.ms, by: [] }, /家族が作り直されました/], ['removedSelf', true, /外されています/],
+    ['join', { state: 'waiting' }, /加わる途中/], ['famReset', { mode: 'recreating', step: 'reset' }, /作り直し・入り直しの途中/]]) {
+    const { A: x } = await threeFamily();
+    await x.storage.put('meta', k, v);
+    await assert.rejects(x.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-' }), msg, k);
+  }
+});
+
+await t('63 続き2: 橋の端末だけ確かめ合い（ping）の間が 12 時間に延びる（ほかの端末は今まで通り 5 分を超えたら送る）', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  await a.page.mirrorImport(mirrorFile([pi5ev(1)]), { prefix: 'pi5-' });
+  await settle(n);
+  assert.equal((await a.storage.get('meta', 'mirror')).pingEvery, 12 * 3600 * 1000);
+  await a.page.sync({ force: true }); await b.page.sync({ force: true }); await settle(n);
+  const pings = (from, since) => n.log.slice(since).filter((l) => l.from === from && l.kind === 'ping').length;
+  T.ms += 2 * 3600 * 1000;
+  let since = n.log.length;
+  await a.page.sync(); await b.page.sync(); await settle(n);
+  assert.equal(pings('A', since), 0, '橋は 2 時間では送らない');
+  assert.equal(pings('B', since), 2, 'ほかの端末は今まで通り');
+  T.ms += 11 * 3600 * 1000;
+  since = n.log.length;
+  await a.page.sync(); await settle(n);
+  assert.equal(pings('A', since), 2, '12 時間を超えたら送る');
+  await assert.rejects(a.page.mirrorImport(mirrorFile([pi5ev(1)]), { prefix: 'pi5-', pingEveryHours: 0 }), /pingEveryHours/);
+  await a.page.mirrorImport(mirrorFile([pi5ev(1)]), { prefix: 'pi5-', pingEveryHours: 24 });
+  assert.equal((await a.storage.get('meta', 'mirror')).pingEvery, 24 * 3600 * 1000);
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

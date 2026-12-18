@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.0.4';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -653,9 +653,12 @@ export function createEngine(env) {
     await finalizeInvites();
     if (await releaseHeld()) fire('change', { type: 'sync' }); // 先の時刻で保留していた記録の時刻が追いついた
     const peers = await getPeers();
+    // 写しの橋の端末（mirrorImport を使う端末）だけ、確かめ合いの間を長くする（家族のスマホを1時間ごとに起こさない）。ほかの端末は今まで通り
+    const mirror = await metaGet('mirror');
+    const pingEvery = mirror && Number.isFinite(mirror.pingEvery) ? Math.max(PING_INTERVAL, mirror.pingEvery) : PING_INTERVAL;
     for (const d of await sendTargets()) {
       const pe = peers[d.id] || {};
-      if (force || !pe.lastPing || now() - pe.lastPing > PING_INTERVAL) await sendPing(d);
+      if (force || !pe.lastPing || now() - pe.lastPing > pingEvery) await sendPing(d);
       await resendTo(d, { explicit: false });
       await relayFor(d); // 相手が宛先を知らない端末の記録を回す（頁が閉じている間に届いた lost も）
     }
@@ -2458,6 +2461,144 @@ export function createEngine(env) {
     return true;
   }
 
+  /** 写しの橋（mirrorImport）が動けない家族の状態の文言。動けるなら null */
+  async function mirrorBlocked() {
+    if (await metaGet('famReset')) return '家族の作り直し・入り直しの途中です';
+    if (await metaGet('removedSelf')) return 'この端末は家族から外されています';
+    if (await metaGet('familyClosed')) return '家族が作り直されました';
+    const j = await metaGet('join');
+    if (j && j.state !== 'welcomed') return '家族に加わる途中です';
+    if (!(await getGroup())) return '家族の組がありません';
+    return null;
+  }
+
+  /** 写しの橋の印: 文字の短い hash（cyrb53・16 進）。元の中身が前回と同じかだけを見る（暗号の強さは要らない） */
+  function mirrorHash(s) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+
+  /**
+   * 写しの橋（前の予定表 → むす日の一方向・ui-contract.md の「写しの橋」）。file は importFile と同じ形。
+   * opt = { prefix（必須・/^[a-z0-9]+-$/）, maxDelete（既定 10）, allowDelete, dryRun, pingEveryHours（既定 12・1〜48） }
+   * 上書きの決まりは前の予定表の Google への写し（cal_gsync.py）と同じ: 「元が変わった物だけ写す」。
+   *  ・橋の端末に、前回写した元の中身の印（sanitizeEvent を通した形の hash・予定の id ごと・「この日だけ」の記録も）を覚える（meta mirrorMarks）。
+   *  ・元の印が前回と同じ予定は、むす日の側で直した・消した・この日だけを作っても何もしない。
+   *  ・元が変わった（足した・直した）予定だけ書く（むす日で消してあれば生き返る）。今の中身がもう同じなら印だけ付けて書かない。
+   *  ・元で消えた予定（前回の印にあって今回の元に無い）は、むす日でも消して印から外す。
+   *  ・初回（印が無い）: 今の中身と同じ物は印だけ。違う・無い物は書く。prefix の付く今の予定で元に無い物は、元で消えた物として扱う。
+   *  ・消すのは1回で「maxDelete 件まで かつ 今の prefix の件数の1割まで」。超えたら消すのだけ止め（deleteBlocked・印は残して次も候補）、allowDelete で通す。
+   *  ・prefix の無い予定・自分だけの予定は触らない。家族（メンバー）は無い人だけ足す（直さない・消さない）。
+   *  ・書いた物は写し（snap）1本で静かに送る（通知は鳴らない）。書く物が無ければ送らない。
+   *  ・家族に入っていて、外された・作り直された・加わる途中・作り直しの途中のどれでもない時だけ動く（それ以外は Error）。dryRun は何も書かずに数えるだけ（家族の状態は state に出す）。
+   *  ・この端末を写しの橋の端末と覚え、確かめ合い（ping）の間を pingEveryHours に延ばす（dryRun では印も間も覚えない）。
+   */
+  async function mirrorImport(file, opt = {}) {
+    const prefix = opt && opt.prefix;
+    if (typeof prefix !== 'string' || !/^[a-z0-9]+-$/.test(prefix)) throw new Error('prefix は英小文字・数字の後に - を付けた形にしてください（例 pi5-）');
+    const dryRun = !!opt.dryRun;
+    const maxDelete = opt.maxDelete === undefined ? 10 : Number(opt.maxDelete);
+    if (!Number.isInteger(maxDelete) || maxDelete < 0) throw new Error('maxDelete は 0 以上の整数にしてください');
+    const pingHours = opt.pingEveryHours === undefined ? 12 : Number(opt.pingEveryHours);
+    if (!(pingHours >= 1 && pingHours <= 48)) throw new Error('pingEveryHours は 1〜48 にしてください');
+    if (!file) throw new Error('ファイルがありません');
+    const text = typeof file === 'string' ? file : await file.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { throw new Error('読み込めないファイルです'); }
+    if (!data || !Array.isArray(data.events)) throw new Error('予定表の書き出しファイルではありません');
+    const state = await mirrorBlocked();
+    if (state && !dryRun) throw new Error('写せません: ' + state);
+    const meId = await getMeId();
+    const KEYS = ['title', 'allDay', 'start', 'end', 'members', 'color', 'memo', 'repeat', 'reminders', 'exclude', 'of', 'occ', 'cancel'];
+    const sig = (r) => JSON.stringify(KEYS.map((k) => (r[k] === undefined ? null : r[k])));
+    const saved = await metaGet('mirrorMarks');
+    const prev = saved && saved.prefix === prefix && saved.marks && typeof saved.marks === 'object' ? saved.marks : null; // null＝初回
+    const marks = {};
+    const out = {
+      dryRun, prefix, state, firstRun: !prev, fileEvents: 0, added: 0, updated: 0, unchanged: 0, kept: 0, skipped: 0, membersAdded: 0,
+      deleted: 0, deleteCandidates: 0, deleteLimit: 0, deleteBlocked: false, sent: false, dupes: [],
+    };
+    const keys = [];
+    // 家族: 無い人だけ足す（消した人・名前や色を直した人は戻さない）
+    for (const m of Array.isArray(data.members) ? data.members : []) {
+      if (!m || typeof m.id !== 'string' || !m.id || m.id === meId) continue;
+      if (await st.get('members', m.id)) continue;
+      out.membersAdded++;
+      if (dryRun) continue;
+      await writeOwn('members', { id: m.id, name: String(m.name || ''), color: m.color || '#2f6db5', birthday: m.birthday || null, deleted: false });
+      keys.push('members:' + m.id);
+    }
+    // 予定: 元（写し）の印を前回と比べ、変わった物だけ今の記録と比べて書く
+    const all = await st.getAll('events');
+    const byId = new Map(all.map((r) => [r.id, r]));
+    const seen = new Set();
+    const fileSigs = new Map(); // 題と始まり → 写しの予定（手で入れた二重を探す）
+    for (const e of data.events) {
+      if (!e || typeof e.id !== 'string' || !e.id.startsWith(prefix) || e.private || seen.has(e.id)) { out.skipped++; continue; }
+      const rec = sanitizeEvent({ ...e, deleted: false, updatedBy: meId || '', hlc: H.format(1, 0, 'x') });
+      if (!rec) { out.skipped++; continue; }
+      seen.add(rec.id);
+      out.fileEvents++;
+      fileSigs.set(rec.title + '\u0000' + rec.start, rec);
+      const s = sig(rec);
+      const h = mirrorHash(s);
+      const cur = byId.get(rec.id);
+      if (cur && cur.private) { out.skipped++; continue; } // この端末の自分だけの予定（橋では作らない）は触らない
+      marks[rec.id] = h;
+      if (prev && prev[rec.id] === h) { out.kept++; continue; } // 元が前回と同じ: むす日の側がどうでも触らない
+      const curClean = cur ? sanitizeEvent(cur) : null;
+      if (curClean && !curClean.deleted && sig(curClean) === s) { out.unchanged++; continue; } // もう同じ: 印だけ
+      if (curClean && !curClean.deleted) out.updated++; else out.added++;
+      if (dryRun) continue;
+      await writeOwn('events', rec);
+      keys.push('events:' + rec.id);
+    }
+    // 元で消えた予定: 前回の印にあって今回の元に無い物（初回は、prefix の付く今の予定で元に無い物）
+    const live = all.filter((r) => r.id.startsWith(prefix) && !r.deleted && !r.private);
+    const goneIds = prev ? Object.keys(prev).filter((id) => !seen.has(id)) : live.filter((r) => !seen.has(r.id)).map((r) => r.id);
+    const gone = goneIds.map((id) => byId.get(id)).filter((r) => r && r.id.startsWith(prefix) && !r.deleted && !r.private); // 今も生きている物だけ消す
+    out.deleteCandidates = gone.length;
+    out.deleteLimit = Math.min(maxDelete, Math.floor(live.length / 10));
+    if (gone.length > out.deleteLimit && !opt.allowDelete) {
+      out.deleteBlocked = true;
+      if (prev) for (const r of gone) marks[r.id] = prev[r.id]; // 印は残す（次の回もまた候補になる）
+    } else {
+      for (const r of gone) {
+        out.deleted++;
+        if (dryRun) continue;
+        const { conflict, lw, gc, hlc, dev, ...rest } = r;
+        await writeOwn('events', { ...rest, deleted: true, updatedBy: meId || '' });
+        keys.push('events:' + r.id);
+      }
+    }
+    // 題と始まりが写しと同じで prefix の無い予定（家族が手で入れた二重の見込み）
+    for (const r of all) {
+      if (r.deleted || r.private || r.id.startsWith(prefix)) continue;
+      const f = fileSigs.get(String(r.title ?? '') + '\u0000' + String(r.start ?? ''));
+      if (f && out.dupes.length < 100) out.dupes.push({ id: r.id, title: r.title, start: r.start, mirrorId: f.id });
+    }
+    if (dryRun) return out;
+    await metaUpd('mirror', (cur) => {
+      const next = { prefix, pingEvery: pingHours * 3600 * 1000 };
+      return cur && cur.prefix === next.prefix && cur.pingEvery === next.pingEvery ? undefined : next;
+    });
+    // 書いた物を手元に入れた後に印を覚える（送るのは控えから＝落ちても送り直す）
+    if (keys.length) {
+      await commitBulk(keys);
+      out.sent = true;
+      fire('change', { type: 'import' });
+    }
+    const next = { prefix, marks };
+    if (!saved || JSON.stringify(saved) !== JSON.stringify(next)) await metaSet('mirrorMarks', next);
+    return out;
+  }
+
   /** opt.occurrence を付けると、この日だけ直した回の「上書きされました」の印を消す（版5） */
   async function dismissConflict(eventId, opt) {
     const rid = opt && opt.occurrence ? overrideId(eventId, opt.occurrence) : eventId;
@@ -2493,7 +2634,7 @@ export function createEngine(env) {
   return {
     // Store の形
     isSetupDone, getSettings, setSettings, members, saveMember, events, saveEvent, deleteEvent, days,
-    syncStatus, devices, createInvite, joinWithQr, confirmJoin, removeDevice, exportFile, importFile,
+    syncStatus, devices, createInvite, joinWithQr, confirmJoin, removeDevice, exportFile, importFile, mirrorImport,
     completeSetup, removeMember, setMe, dismissConflict, pendingJoins, acceptJoin, rejectJoin,
     recreateFamily, rejoinWithQr, // 版4
     alarms, // 版5: リマインダーの時刻の一覧
