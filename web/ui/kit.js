@@ -1,0 +1,477 @@
+// 共通ユーティリティ（トースト・2回押し確認・日付計算・コントラスト判定・本物 QR SVG 生成）
+import { STR } from './strings.js';
+import { iconEl } from './icons.js';
+import { qrToSvg } from './qr.js';
+
+export const THEME_ORDER = ['washi', 'sumi', 'shiro', 'ai', 'sakura'];
+export const THEME_PREVIEW = {
+  washi: { card: '#fbf8f2', fg: '#222226', accent: '#b4472f', line: '#d8d0c0' },
+  sumi: { card: '#1e2025', fg: '#f3f1ed', accent: '#ee8a6f', line: '#3a3d45' },
+  shiro: { card: '#ffffff', fg: '#1f1f1f', accent: '#0b57d0', line: '#dadce0' },
+  ai: { card: '#fffdf8', fg: '#1a1a1e', accent: '#2f5d8c', line: '#cfc6b4' },
+  sakura: { card: '#ffffff', fg: '#2a2224', accent: '#a3354f', line: '#ead3d7' },
+};
+
+export const VIEW_ORDER = ['list', 'family', 'week', 'month', 'year'];
+
+export function pad(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
+export function iso(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function parseIso(s) {
+  const p = String(s || '').slice(0, 10).split('-').map(Number);
+  return new Date(p[0], (p[1] || 1) - 1, p[2] || 1);
+}
+
+export function todayDate() {
+  if (window.__MOCK_TODAY) return parseIso(window.__MOCK_TODAY);
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+}
+
+export function addDays(d, n) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+
+export function startOfWeek(d) {
+  return addDays(d, -d.getDay());
+}
+
+export function formatTime(isoStr) {
+  if (!isoStr || isoStr.length < 16) return '';
+  return isoStr.slice(11, 16);
+}
+
+export function formatDateJp(ds) {
+  const d = parseIso(ds);
+  return `${d.getMonth() + 1}月${d.getDate()}日（${STR.dow[d.getDay()]}）`;
+}
+
+export function formatDateFullJp(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+export function formatRelativeTime(isoStr) {
+  if (!isoStr) return '';
+  const diffMs = Math.max(0, Date.now() - new Date(isoStr).getTime());
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return STR.sync.justNow;
+  if (mins < 60) return STR.sync.minsAgo(mins);
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return STR.sync.hoursAgo(hrs);
+  return STR.sync.daysAgo(Math.floor(hrs / 24));
+}
+
+export function reminderLabel(min) {
+  const hit = STR.reminderOptions.find((o) => o.min === Number(min));
+  if (hit) return hit.label;
+  if (min >= 1440) return `${Math.round(min / 1440)}日前`;
+  if (min >= 60 && min % 60 === 0) return `${min / 60}時間前`;
+  return `${min}分前`;
+}
+
+export function repeatSummary(rep, startDateStr, refDateStr) {
+  if (!rep || !rep.freq) return '';
+  let base = STR.repeatInterval(rep.freq, rep.interval);
+  if (rep.freq === 'weekly' && (!rep.interval || rep.interval === 1) && startDateStr) {
+    const d = parseIso(startDateStr);
+    base = `毎週${STR.dow[d.getDay()]}曜`;
+  }
+  if (rep.until) {
+    const u = parseIso(rep.until);
+    const refYear = refDateStr
+      ? parseIso(refDateStr).getFullYear()
+      : (startDateStr ? parseIso(startDateStr).getFullYear() : todayDate().getFullYear());
+    const datePart = u.getFullYear() !== refYear
+      ? `${u.getFullYear()}年${u.getMonth() + 1}月${u.getDate()}日`
+      : `${u.getMonth() + 1}月${u.getDate()}日`;
+    return STR.repeatJoin(base, STR.repeatUntil(datePart));
+  }
+  return base;
+}
+
+// 背景色に対する文字色（白とのコントラスト比 3.0 未満の明るい色だけ濃い字）
+export function contrastFg(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#ffffff';
+  const v = parseInt(m[1], 16);
+  const toLin = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * toLin((v >> 16) & 255) + 0.7152 * toLin((v >> 8) & 255) + 0.0722 * toLin(v & 255);
+  const ratioWhite = (1.0 + 0.05) / (lum + 0.05);
+  return ratioWhite < 3.0 ? '#1a1a1e' : '#ffffff';
+}
+
+export function memberShort(name) {
+  const s = String(name || '?').trim();
+  return s ? Array.from(s)[0] : '?';
+}
+
+export function eventColor(ev, byId) {
+  if (ev.color) return ev.color;
+  if (Array.isArray(ev.members) && ev.members.length > 0) {
+    const m = byId[ev.members[0]];
+    if (m && m.color) return m.color;
+  }
+  return '#8a5a12';
+}
+
+export function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  return node;
+}
+
+// ピル型スイッチ行（行全体のどこを押しても切り替わる）
+export function makeSwitchRow({ label, sub, checked, onChange }) {
+  const row = document.createElement('label');
+  row.className = 'kit-row clickable';
+  const main = el('span', 'kit-row-main');
+  main.appendChild(el('span', 'kit-row-label', label));
+  if (sub) main.appendChild(el('span', 'kit-row-sub', sub));
+  const sw = el('span', 'kit-switch');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = !!checked;
+  input.addEventListener('change', () => onChange(input.checked));
+  sw.appendChild(input);
+  sw.appendChild(document.createElement('i'));
+  row.appendChild(main);
+  row.appendChild(sw);
+  return { row, input };
+}
+
+// トースト通知（画面下部に重ねて3秒表示）
+let noteEl = null;
+let noteTimer = 0;
+export function note(msg) {
+  if (!msg) return;
+  if (!noteEl || !noteEl.isConnected) {
+    noteEl = el('div', 'kit-note');
+    noteEl.setAttribute('role', 'status');
+    noteEl.setAttribute('aria-live', 'polite');
+    document.body.appendChild(noteEl);
+  }
+  noteEl.textContent = msg;
+  void noteEl.offsetWidth;
+  noteEl.classList.add('on');
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => noteEl.classList.remove('on'), 3000);
+}
+
+// 2回押し確認（0.4秒未満の連打は無視・3秒で解除）
+export function twoPress(btn, armedText, fn, ms = 3000) {
+  let orig = null;
+  let timer = 0;
+  let armed = false;
+  let armedAt = 0;
+
+  function reset() {
+    armed = false;
+    clearTimeout(timer);
+    btn.classList.remove('kit-armed');
+    if (orig !== null) btn.textContent = orig;
+  }
+
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (armed && Date.now() - armedAt < 400) return;
+    if (armed) {
+      reset();
+      fn(e);
+      return;
+    }
+    orig = btn.textContent;
+    armed = true;
+    armedAt = Date.now();
+    btn.textContent = armedText;
+    btn.classList.add('kit-armed');
+    timer = setTimeout(reset, ms);
+  });
+
+  return { reset };
+}
+
+// 本物の QR コード SVG 生成（ISO/IEC 18004・誤り訂正レベル M・クワイエットゾーン 4 モジュール）
+export function renderQrSvg(qrText, sizePx = 240) {
+  const s = String(qrText || '');
+  const { svg, version, size } = qrToSvg(s, {
+    sizePx,
+    quietZone: 4,
+    ariaLabel: STR.setup.inviteQrAria,
+  });
+  const box = el('div', 'qr-box');
+  box.dataset.qrText = s;
+  box.dataset.qrVersion = String(version);
+  box.dataset.qrSize = String(size);
+  box.innerHTML = svg;
+  return box;
+}
+
+// SyncStatus の表示用ドット種別とテキスト
+export function syncStatusPresentation(s) {
+  const st = s || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
+  if (st.joining === 'rejected') {
+    return { dotClass: 'sync-dot offline', text: STR.sync.joiningRejected, isWarn: false, action: null };
+  }
+  if (st.joining === 'expired') {
+    return { dotClass: 'sync-dot offline', text: STR.sync.joiningExpired, isWarn: false, action: null };
+  }
+  if (st.joining === 'waiting') {
+    return { dotClass: 'sync-dot sending', text: STR.sync.joiningWaiting, isWarn: false, action: null };
+  }
+  if (st.familyClosed) {
+    return {
+      dotClass: 'sync-dot offline',
+      text: STR.sync.familyClosedBar(st.familyClosed.byName),
+      isWarn: true,
+      action: 'rejoin',
+    };
+  }
+  if (st.maybeStranded) {
+    return {
+      dotClass: 'sync-dot sending',
+      text: STR.sync.maybeStrandedBar,
+      isWarn: false,
+      action: 'rejoin',
+    };
+  }
+  if (st.state === 'sending') {
+    return { dotClass: 'sync-dot sending', text: STR.sync.sending(st.pendingCount || 0), isWarn: false, action: null };
+  }
+  if (st.state === 'offline') {
+    return { dotClass: 'sync-dot offline', text: STR.sync.offline(st.pendingCount || 0), isWarn: false, action: null };
+  }
+  return {
+    dotClass: 'sync-dot',
+    text: STR.sync.ok(formatRelativeTime(st.lastReceivedAt)),
+    isWarn: false,
+    action: null,
+  };
+}
+
+// 招く側: QR・申し込み承認・重なり・作成失敗・受入後非表示・作り直し警告の共通描画（初期設定／設定／作り直しで使用）
+export function renderInviteContent({
+  container,
+  invite,
+  pendingJoins,
+  joinCollided,
+  acceptedName,
+  inviteErr,
+  inviteClosed,
+  familyClosed,
+  maybeStranded,
+  recreateWarning,
+  busy,
+  qrSize = 220,
+  onReissue,
+  onAccept,
+  onReject,
+  onOpenRejoin,
+}) {
+  container.textContent = '';
+
+  // ほかの端末で家族が作り直された時は招待不可
+  if (familyClosed) {
+    const warnCard = el('div', 'join-warn-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', STR.sync.familyClosedInviteErr));
+    warnCard.appendChild(head);
+    if (onOpenRejoin) {
+      const rejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+      rejoinBtn.type = 'button';
+      rejoinBtn.onclick = onOpenRejoin;
+      warnCard.appendChild(rejoinBtn);
+    }
+    container.appendChild(warnCard);
+    return;
+  }
+
+  // 取り残され疑いの間に招待を作る時も注意を出す
+  if (maybeStranded) {
+    const strCard = el('div', 'stranded-inline-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 18));
+    head.appendChild(el('span', '', STR.sync.maybeStranded));
+    strCard.appendChild(head);
+    if (onOpenRejoin) {
+      const rejoinBtn = el('button', 'kit-btn', STR.sync.rejoinBtn);
+      rejoinBtn.type = 'button';
+      rejoinBtn.onclick = onOpenRejoin;
+      strCard.appendChild(rejoinBtn);
+    }
+    container.appendChild(strCard);
+  }
+
+  // 作り直し後の QR 画面では「チャットやメールで送らない」を目立たせる
+  if (recreateWarning) {
+    const warnBox = el('div', 'recreate-qr-warning');
+    warnBox.appendChild(iconEl('warn', 20));
+    const txt = el('div', 'recreate-qr-warning-text');
+    txt.appendChild(document.createTextNode(STR.set.recreateQrWarnLead));
+    txt.appendChild(el('strong', '', STR.set.recreateQrWarnStrong));
+    txt.appendChild(document.createTextNode(STR.set.recreateQrWarnTail));
+    warnBox.appendChild(txt);
+    container.appendChild(warnBox);
+  }
+
+  // 申し込みが重なった時は安全のため古い QR を隠し、作り直しを案内
+  if (joinCollided) {
+    const warnCard = el('div', 'join-warn-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', STR.setup.inviteCollidedMsg));
+    warnCard.appendChild(head);
+    const reissueBtn = el('button', 'kit-btn primary', STR.setup.inviteReissue);
+    reissueBtn.type = 'button';
+    reissueBtn.disabled = !!busy;
+    reissueBtn.onclick = onReissue;
+    warnCard.appendChild(reissueBtn);
+    container.appendChild(warnCard);
+    return;
+  }
+
+  // 参加申し込みが届いていたら最上部に確認コードと「受け入れる」「断る」を出す
+  if (Array.isArray(pendingJoins) && pendingJoins.length > 0) {
+    pendingJoins.forEach((req) => {
+      const card = el('div', 'join-req-card');
+      card.appendChild(el('div', 'join-req-title', STR.setup.inviteReqTitle(req.memberName, req.deviceName)));
+      const codeBox = el('div', 'join-req-code-box');
+      codeBox.appendChild(el('span', 'join-req-code-label', STR.setup.inviteCodeLabel));
+      codeBox.appendChild(el('div', 'qr-code-num', req.code));
+      codeBox.appendChild(el('span', 'kit-row-sub', STR.setup.inviteCodeCaption));
+      card.appendChild(codeBox);
+
+      const acts = el('div', 'join-req-actions');
+      const acceptBtn = el('button', 'kit-btn primary', STR.setup.inviteAcceptBtn);
+      acceptBtn.type = 'button';
+      acceptBtn.disabled = !!busy;
+      acceptBtn.onclick = () => onAccept(req);
+
+      const rejectBtn = el('button', 'kit-btn danger-sm', STR.setup.inviteRejectBtn);
+      rejectBtn.type = 'button';
+      rejectBtn.disabled = !!busy;
+      rejectBtn.onclick = () => onReject(req);
+
+      acts.appendChild(acceptBtn);
+      acts.appendChild(rejectBtn);
+      card.appendChild(acts);
+      container.appendChild(card);
+    });
+  } else if (acceptedName !== null) {
+    const doneCard = el('div', 'join-done-card');
+    doneCard.appendChild(iconEl('check', 18));
+    doneCard.appendChild(el('span', '', STR.setup.inviteAcceptedDone(acceptedName)));
+    container.appendChild(doneCard);
+  }
+
+  // QR コードと操作ボタン（版3: 確認コードは申し込みが来てから上に出す）
+  if (invite) {
+    const qrWrap = el('div', 'invite-qr-block');
+    qrWrap.appendChild(renderQrSvg(invite.qrText, qrSize));
+    const mins = Math.max(1, Math.round((new Date(invite.expiresAt).getTime() - Date.now()) / 60000));
+    qrWrap.appendChild(el('span', 'kit-row-sub invite-expire', STR.setup.inviteExpire(mins)));
+
+    const rowActs = el('div', 'chip-group invite-qr-actions');
+    const copyBtn = el('button', 'kit-btn', STR.copy);
+    copyBtn.type = 'button';
+    copyBtn.onclick = () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(invite.qrText).catch(() => {});
+      note(STR.copied);
+    };
+    const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
+    reissueBtn.type = 'button';
+    reissueBtn.disabled = !!busy;
+    reissueBtn.onclick = onReissue;
+    rowActs.appendChild(copyBtn);
+    rowActs.appendChild(reissueBtn);
+    qrWrap.appendChild(rowActs);
+    container.appendChild(qrWrap);
+  } else if (inviteErr) {
+    const errCard = el('div', 'join-warn-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', inviteErr));
+    errCard.appendChild(head);
+    const retryBtn = el('button', 'kit-btn primary', STR.setup.inviteRetryCreate);
+    retryBtn.type = 'button';
+    retryBtn.disabled = !!busy;
+    retryBtn.onclick = onReissue;
+    errCard.appendChild(retryBtn);
+    container.appendChild(errCard);
+  } else if (inviteClosed) {
+    const closedCard = el('div', 'kit-card invite-closed-card');
+    const row = el('div', 'kit-row');
+    row.appendChild(el('span', 'kit-row-sub', STR.setup.inviteClosedHint));
+    closedCard.appendChild(row);
+    const actRow = el('div', 'kit-row');
+    const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
+    reissueBtn.type = 'button';
+    reissueBtn.disabled = !!busy;
+    reissueBtn.onclick = onReissue;
+    actRow.appendChild(reissueBtn);
+    closedCard.appendChild(actRow);
+    container.appendChild(closedCard);
+  }
+
+  // 申し込みも完了もエラーも閉鎖も無い時は待ち状態カードを表示
+  if ((!pendingJoins || pendingJoins.length === 0) && acceptedName === null && !inviteErr && !inviteClosed) {
+    const statusCard = el('div', 'kit-card invite-wait-card');
+    const statusRow = el('div', 'kit-row');
+    statusRow.appendChild(el('span', 'sync-dot'));
+    statusRow.appendChild(el('span', 'kit-row-main', STR.setup.inviteWaiting));
+    statusCard.appendChild(statusRow);
+    container.appendChild(statusCard);
+  }
+}
+
+// 加わる側: 確認コード待ち・断られた・期限切れカード（初期設定と設定の両方で使用）
+export function buildJoinStatusCard({ joinCode, joining, onRetry, onConfirmLater, showConfirmLater }) {
+  if (joining === 'rejected' || joining === 'expired') {
+    const warnCard = el('div', 'join-warn-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', joining === 'rejected' ? STR.setup.joinRejectedMsg : STR.setup.joinExpiredMsg));
+    warnCard.appendChild(head);
+    if (onRetry) {
+      const retryBtn = el('button', 'kit-btn primary', STR.setup.joinRetryBtn);
+      retryBtn.type = 'button';
+      retryBtn.onclick = onRetry;
+      warnCard.appendChild(retryBtn);
+    }
+    return warnCard;
+  }
+
+  if (joinCode || joining === 'waiting') {
+    const card = el('div', 'join-wait-card');
+    if (joinCode) {
+      card.appendChild(el('span', 'join-req-code-label', STR.setup.joinVerifyTitle));
+      const codeEl = el('div', 'qr-code-num', joinCode);
+      card.appendChild(codeEl);
+    }
+    const waitRow = el('div', 'join-wait-row');
+    waitRow.appendChild(el('span', 'sync-dot sending'));
+    waitRow.appendChild(el('span', 'join-wait-text', STR.setup.joinWaitingDesc));
+    card.appendChild(waitRow);
+    if (showConfirmLater && onConfirmLater) {
+      const laterBtn = el('button', 'kit-btn', STR.setup.joinConfirmLaterBtn);
+      laterBtn.type = 'button';
+      laterBtn.onclick = onConfirmLater;
+      card.appendChild(laterBtn);
+    }
+    return card;
+  }
+
+  return null;
+}

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- アダプティブアイコンの前景（108dp の板）。決まった絵 design/icons/gemini-01.svg（160 角）を 0.6 倍して中央に置く。
+     大事な形は中心から約 29dp 以内（安全域の直径 66dp の円の中）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="6"
+        android:translateY="6"
+        android:scaleX="0.6"
+        android:scaleY="0.6">
+        <!-- 屋根 -->
+        <path
+            android:pathData="M38,71 L80,39 L122,71"
+            android:strokeColor="#FF2F5D8C"
+            android:strokeWidth="11"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 暦のマス（左上・左下・右下） -->
+        <path
+            android:fillColor="#FF2F5D8C"
+            android:pathData="M54.5,75h17a4.5,4.5 0 0 1 4.5,4.5v9a4.5,4.5 0 0 1 -4.5,4.5h-17a4.5,4.5 0 0 1 -4.5,-4.5v-9a4.5,4.5 0 0 1 4.5,-4.5z
+                M54.5,99h17a4.5,4.5 0 0 1 4.5,4.5v9a4.5,4.5 0 0 1 -4.5,4.5h-17a4.5,4.5 0 0 1 -4.5,-4.5v-9a4.5,4.5 0 0 1 4.5,-4.5z
+                M88.5,99h17a4.5,4.5 0 0 1 4.5,4.5v9a4.5,4.5 0 0 1 -4.5,4.5h-17a4.5,4.5 0 0 1 -4.5,-4.5v-9a4.5,4.5 0 0 1 4.5,-4.5z" />
+        <!-- 日（朱の丸） -->
+        <path
+            android:fillColor="#FFB4472F"
+            android:pathData="M87.5,84a9.5,9.5 0 1 0 19,0a9.5,9.5 0 1 0 -19,0z" />
+    </group>
+</vector>

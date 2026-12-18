@@ -1,0 +1,52 @@
+plugins {
+    id "com.android.application"
+}
+
+// 頁の起動の住所（origin）はここ1か所。組む時に -Ptsunagu.url=https://... で替えられる（build.sh は環境変数 TSUNAGU_URL でも渡せる）。
+// この値から3つを作る: 起動の URL（string start_url）・Manifest の https の VIEW+BROWSABLE の intent-filter の host（manifestPlaceholders）・
+// asset_statements（string asset_statements）。通知の委任はこの intent-filter が無いと効かない（README）。
+// 既定の住所は無い（決め打ちしない）。-Ptsunagu.url か環境変数 TSUNAGU_URL が無ければ、組む時に止まる。
+def startUrl = (project.findProperty("tsunagu.url") ?: System.getenv("TSUNAGU_URL") ?: "").toString().trim()
+if (startUrl.isEmpty()) {
+    throw new GradleException("起動の住所が決まっていません。-Ptsunagu.url=https://ホスト名/ か環境変数 TSUNAGU_URL で渡してください（例: TSUNAGU_URL=https://example.com/ bash android/build.sh）")
+}
+def startUri = new URI(startUrl)
+if (startUri.scheme != "https" || !startUri.host || startUri.port != -1 || startUri.userInfo) {
+    throw new GradleException("tsunagu.url は https://ホスト名/（ポート・ユーザー名なし）の形にしてください: " + startUrl)
+}
+def startHost = startUri.host.toLowerCase(Locale.ROOT)
+def assetStatements = '[{"relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.use_as_origin"], ' +
+        '"target": {"namespace": "web", "site": "https://' + startHost + '"}}]'
+
+// debug の版だけ。release の鍵は作らない・使わない（署名は Android の標準の debug 鍵＝~/.android/debug.keystore）。
+android {
+    namespace "io.github.kobaaiapps.musubi"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "io.github.kobaaiapps.musubi"
+        minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
+        targetSdk 34       // android-cal・明かり・アンプと同じ
+        versionCode 1
+        versionName "1.0.0"
+        manifestPlaceholders = [tsunaguHost: startHost]
+        resValue "string", "start_url", startUri.toString()
+        resValue "string", "asset_statements", assetStatements.replace('"', '\\"')
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // 通知の委任（DelegationService）・TwaLauncher。android-cal と同じ版
+    implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.5.0"
+    // postMessage の3引数の requestPostMessageChannel は androidx.browser 1.6.0 から。androidbrowserhelper が連れてくる版より新しく指名する
+    implementation "androidx.browser:browser:1.8.0"
+}

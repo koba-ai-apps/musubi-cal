@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 以上のシステムのスプラッシュ: 地は和紙（アイコンの地と同じ・暗い設定でも変えない）、アイコンはアプリのアイコンの前景。
+         Main の窓は透明なので、見えるのはこのスプラッシュ → 頁（Chrome の TWA）の一段だけ -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowSplashScreenBackground">@color/ic_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

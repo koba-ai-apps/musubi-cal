@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- つなぐ予定表。中は TWA（Chrome で頁を開く）＋頁との postMessage の橋。
+     頁が暗号化と署名まで済ませた「送る POST」を受け取り、許可したホストへだけ送って、状態コードを頁へ返す。
+     intent-filter の host（プレースホルダ tsunaguHost）は app/build.gradle が -Ptsunagu.url から入れる。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 予定のリマインダー（Alarms）: 再起動の後に予約し直す・正確な時刻で鳴らす。
+         Android 12・12L は SCHEDULE_EXACT_ALARM（入れた時に許可済み）・13 以上は USE_EXACT_ALARM（予定表のアプリの許可・入れた時に許可済み）。
+         11 は許可なしで正確に予約できる。許可が無い時は Alarms が正確でない予約に落とす -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- CustomTabsService（Chrome）を見つけるのに要る（Android 11 以上の他アプリの見え方） -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="false"
+        android:theme="@style/AppTheme">
+
+        <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+
+        <activity
+            android:name=".Main"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 通知の委任の条件（Chromium PermissionUpdater.appHandlesBrowsableIntent）: 頁の origin の https を開ける事。
+                 無いと Chrome がこのアプリを委任先に登録せず、通知が Chrome の名前で出る（試作2・2026-12-16 実機で確認）。
+                 host は起動の住所（-Ptsunagu.url）と同じ値 -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${tsunaguHost}" />
+            </intent-filter>
+        </activity>
+
+        <!-- ホーム画面のウィジェット「次の予定」（頁が橋で送った予定を描く・押すと Main を開く） -->
+        <receiver
+            android:name=".NextWidget"
+            android:exported="false"
+            android:label="次の予定">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/next_widget_info" />
+        </receiver>
+
+        <!-- 予定のリマインダー: 予約の時刻が来た（アプリの中だけの宛先）・再起動やアプリの入れ替えの後に予約し直す（システムから） -->
+        <receiver
+            android:name=".AlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- postMessage の受け口（androidx.browser の部品・公式の資料のとおり） -->
+        <service
+            android:name="androidx.browser.customtabs.PostMessageService"
+            android:exported="true" />
+
+        <!-- 通知の委任（Web の通知をこのアプリの名前で出す・Android 13 以上の通知の許可）。android-cal と同じ -->
+        <service
+            android:name=".FamilyDelegation"
+            android:enabled="true"
+            android:exported="true">
+            <meta-data android:name="android.support.customtabs.trusted.SMALL_ICON" android:resource="@drawable/ic_notify" />
+            <intent-filter>
+                <action android:name="android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity"
+            android:exported="false" />
+    </application>
+</manifest>

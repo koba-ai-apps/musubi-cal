@@ -1,0 +1,2352 @@
+// 右パネル（PC・横画面） / 全面スライド（スマホ縦画面）
+// 1枚だけ表示（開いたまま別のパネルを開くと重ねずに入れ替え・Esc で1段戻る／閉じる）
+import { STR } from './strings.js';
+import { iconEl } from './icons.js';
+import {
+  addDays,
+  buildJoinStatusCard,
+  el,
+  eventColor,
+  formatDateFullJp,
+  formatDateJp,
+  formatRelativeTime,
+  formatTime,
+  iso,
+  makeSwitchRow,
+  memberShort,
+  note,
+  reminderLabel,
+  renderInviteContent,
+  repeatSummary,
+  syncStatusPresentation,
+  THEME_ORDER,
+  THEME_PREVIEW,
+  todayDate,
+  twoPress,
+  VIEW_ORDER,
+} from './kit.js';
+import { appendDayEventCards } from './views.js';
+
+const AUTO_UPDATE_KEY = 'tsunagu.autoCheckUpdate';
+
+export function createPanelController({ panelEl, onClose, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange }) {
+  const headEl = panelEl.querySelector('.panel-head');
+  const closeBtn = panelEl.querySelector('.panel-close');
+  const titleEl = panelEl.querySelector('.panel-title');
+  const actionsEl = panelEl.querySelector('.panel-head-actions');
+  const bodyEl = panelEl.querySelector('.panel-body');
+
+  let stack = [];
+  let activeStream = null;
+  let activeCleanups = [];
+
+  function runCleanups() {
+    activeCleanups.splice(0).forEach((fn) => {
+      try { if (typeof fn === 'function') fn(); } catch (_) {}
+    });
+  }
+
+  function addCleanup(fn) {
+    if (typeof fn === 'function') activeCleanups.push(fn);
+  }
+
+  function stopCamera() {
+    if (activeStream) {
+      activeStream.getTracks().forEach((tr) => tr.stop());
+      activeStream = null;
+    }
+  }
+
+  function isOpen() {
+    return panelEl.classList.contains('open');
+  }
+
+  function renderCurrent(turnClass) {
+    runCleanups();
+    stopCamera();
+    if (!stack.length) {
+      panelEl.classList.remove('open', 'is-settings');
+      if (onClose) onClose();
+      return;
+    }
+    const top = stack[stack.length - 1];
+    const isSettings = top.kind === 'settings' || top.kind === 'settings-sub';
+    panelEl.classList.toggle('is-settings', isSettings);
+
+    if (stack.length > 1) {
+      closeBtn.textContent = `‹ ${stack[stack.length - 2].title}`;
+      closeBtn.setAttribute('aria-label', `${stack[stack.length - 2].title}へ戻る`);
+    } else if (isSettings) {
+      closeBtn.textContent = `‹ ${STR.back}`;
+      closeBtn.setAttribute('aria-label', STR.back);
+    } else {
+      closeBtn.textContent = '✕';
+      closeBtn.setAttribute('aria-label', STR.close);
+    }
+
+    titleEl.textContent = top.title;
+    actionsEl.textContent = '';
+    bodyEl.textContent = '';
+
+    if (turnClass) {
+      bodyEl.classList.remove('turn', 'turn-back');
+      void bodyEl.offsetWidth;
+      bodyEl.classList.add(turnClass);
+    }
+
+    top.render(bodyEl, actionsEl);
+    bodyEl.scrollTop = 0;
+    panelEl.classList.add('open');
+  }
+
+  function openRoot(page) {
+    const prevLen = stack.length;
+    stack = [page];
+    renderCurrent(null);
+    if (layerBridge && typeof layerBridge.onRootOpen === 'function') {
+      layerBridge.onRootOpen(prevLen);
+    }
+  }
+
+  function push(page) {
+    stack.push(page);
+    renderCurrent('turn');
+    if (layerBridge && typeof layerBridge.onPush === 'function') {
+      layerBridge.onPush();
+    }
+  }
+
+  function closeUiOnly() {
+    runCleanups();
+    stopCamera();
+    if (!isOpen()) {
+      stack = [];
+      return 0;
+    }
+    const closedCount = stack.length;
+    stack = [];
+    panelEl.classList.remove('open', 'is-settings');
+    if (onClose) onClose();
+    return closedCount;
+  }
+
+  function popOneFromHistory() {
+    if (stack.length <= 1) {
+      closeUiOnly();
+      return;
+    }
+    stack.pop();
+    renderCurrent('turn-back');
+  }
+
+  function back() {
+    if (stack.length <= 1) {
+      const closedCount = closeUiOnly();
+      if (closedCount > 0 && layerBridge && typeof layerBridge.onPopDirect === 'function') {
+        layerBridge.onPopDirect(closedCount);
+      }
+      return;
+    }
+    stack.pop();
+    renderCurrent('turn-back');
+    if (layerBridge && typeof layerBridge.onPopDirect === 'function') {
+      layerBridge.onPopDirect(1);
+    }
+  }
+
+  function close() {
+    const closedCount = closeUiOnly();
+    if (closedCount > 0 && layerBridge && typeof layerBridge.onPopDirect === 'function') {
+      layerBridge.onPopDirect(closedCount);
+    }
+  }
+
+  closeBtn.addEventListener('click', () => {
+    if (layerBridge && typeof layerBridge.onRequestBack === 'function') {
+      layerBridge.onRequestBack();
+    } else {
+      back();
+    }
+  });
+
+  // ============================================================
+  // 1. その日の予定一覧パネル（月・年の日付クリック時）
+  // ============================================================
+  function openDay(ds) {
+    openRoot({
+      kind: 'day',
+      title: STR.dayEventsTitle(formatDateJp(ds)),
+      render(body, acts) {
+        const { events, dayMap, byId, selectedMembers, settings } = getState();
+        const addBtn = el('button', 'tb-btn', `＋ ${STR.addEventShort}`);
+        addBtn.type = 'button';
+        addBtn.onclick = () => openEditor({ date: ds });
+        acts.appendChild(addBtn);
+
+        const info = dayMap[ds] || {};
+        const metaRow = el('div', 'list-day-head');
+        if (settings.showRokuyo && info.rokuyo) {
+          metaRow.appendChild(el('span', 'rokuyo', info.rokuyo));
+        }
+        if (settings.showHolidays && info.holiday) {
+          metaRow.appendChild(el('span', 'list-hol', info.holiday));
+        }
+        if (metaRow.childNodes.length) {
+          metaRow.style.marginBottom = '10px';
+          body.appendChild(metaRow);
+        }
+
+        const stackEl = el('div', 'list-day-group');
+        appendDayEventCards(stackEl, {
+          ds,
+          events,
+          dayMap,
+          byId,
+          selectedMembers,
+          settings,
+          onOpenEvent: openDetail,
+        });
+        body.appendChild(stackEl);
+      },
+    });
+  }
+
+  // ============================================================
+  // 2. 予定の詳細パネル
+  // ============================================================
+  function openDetail(ev) {
+    openRoot({
+      kind: 'detail',
+      title: STR.detailTitle,
+      render(body, acts) {
+        const { byId } = getState();
+        const editBtn = el('button', 'tb-btn', STR.edit);
+        editBtn.type = 'button';
+        editBtn.onclick = () => openEditor({ event: ev });
+        acts.appendChild(editBtn);
+
+        const col = eventColor(ev, byId);
+        const band = el('div', 'detail-band');
+        band.style.setProperty('--ec', col);
+        body.appendChild(band);
+
+        // 競合（同時編集で上書きされた時）
+        if (ev.conflict) {
+          const who = (byId[ev.conflict.by] && byId[ev.conflict.by].name) || '家族';
+          const when = formatRelativeTime(ev.conflict.at);
+          const box = el('div', 'conflict-box');
+          const msg = el('div', 'conflict-msg');
+          msg.appendChild(iconEl('warn', 15));
+          msg.appendChild(document.createTextNode(STR.conflictBanner(who, when)));
+          box.appendChild(msg);
+          if (typeof store.dismissConflict === 'function') {
+            const okBtn = el('button', 'kit-btn conflict-dismiss-btn', STR.conflictDismiss);
+            okBtn.type = 'button';
+            okBtn.onclick = async () => {
+              await store.dismissConflict(ev.id);
+              ev.conflict = null;
+              note(STR.conflictDismissed);
+              await refresh();
+              openDetail(ev);
+            };
+            box.appendChild(okBtn);
+          }
+          body.appendChild(box);
+        }
+
+        const h = el('h2', 'detail-title');
+        if (ev.private) h.appendChild(iconEl('lock', 18));
+        h.appendChild(document.createTextNode(ev.title));
+        body.appendChild(h);
+
+        const dl = el('dl', 'detail-dl');
+        function addRow(k, nodeOrText) {
+          const box = el('div', 'detail-item');
+          box.appendChild(el('dt', '', k));
+          const dd = document.createElement('dd');
+          if (typeof nodeOrText === 'string') dd.textContent = nodeOrText;
+          else dd.appendChild(nodeOrText);
+          box.appendChild(dd);
+          dl.appendChild(box);
+        }
+
+        // 日時
+        const sDate = String(ev.start).slice(0, 10);
+        const eDate = String(ev.end || ev.start).slice(0, 10);
+        let whenText = '';
+        if (ev.allDay) {
+          whenText = sDate === eDate ? `${formatDateJp(sDate)}（${STR.allDay}）` : `${formatDateJp(sDate)} 〜 ${formatDateJp(eDate)}（${STR.allDay}）`;
+        } else {
+          whenText = sDate === eDate
+            ? `${formatDateJp(sDate)} ${formatTime(ev.start)}〜${formatTime(ev.end)}`
+            : `${formatDateJp(sDate)} ${formatTime(ev.start)} 〜 ${formatDateJp(eDate)} ${formatTime(ev.end)}`;
+        }
+        addRow(STR.detailWhen, whenText);
+
+        // 参加者
+        const pills = el('div', 'member-pill-list');
+        if (ev.members && ev.members.length) {
+          ev.members.forEach((id) => {
+            const m = byId[id];
+            if (!m) return;
+            const p = el('span', 'member-pill');
+            const av = el('span', 'avatar sm', memberShort(m.name));
+            av.style.setProperty('--mc', m.color);
+            p.appendChild(av);
+            p.appendChild(document.createTextNode(m.name));
+            pills.appendChild(p);
+          });
+        } else {
+          pills.appendChild(el('span', 'kit-row-sub', STR.detailMembersAll));
+        }
+        addRow(STR.detailMembers, pills);
+
+        // 繰り返し
+        if (ev.repeat && ev.repeat.freq) {
+          const rBox = el('span', 'ev-meta-item');
+          rBox.appendChild(iconEl('repeat', 14));
+          rBox.appendChild(document.createTextNode(repeatSummary(ev.repeat, ev.start, ev.date)));
+          addRow(STR.detailRepeat, rBox);
+        }
+
+        // 通知
+        const remBox = el('span', 'ev-meta-item');
+        remBox.appendChild(iconEl('bell', 14));
+        remBox.appendChild(document.createTextNode(ev.reminders && ev.reminders.length ? ev.reminders.map(reminderLabel).join('・') : STR.reminderNone));
+        addRow(STR.detailNotify, remBox);
+
+        // 公開範囲
+        addRow(STR.detailVisibility, ev.private ? STR.privateDesc : STR.publicDesc);
+
+        // コメント・写真（モック/任意サーバー連携時）
+        if (ev.commentCount > 0 || ev.hasPhoto) {
+          const ex = el('div', 'ev-meta');
+          if (ev.commentCount > 0) {
+            const cm = el('span', 'ev-meta-item');
+            cm.appendChild(iconEl('comment', 14));
+            cm.appendChild(document.createTextNode(STR.commentCount(ev.commentCount)));
+            ex.appendChild(cm);
+          }
+          if (ev.hasPhoto) {
+            const ph = el('span', 'ev-meta-item');
+            ph.appendChild(iconEl('photo', 14));
+            ph.appendChild(document.createTextNode(STR.hasPhoto));
+            ex.appendChild(ph);
+          }
+          addRow(STR.detailExtras, ex);
+        }
+
+        // メモ
+        if (ev.memo) {
+          const memoEl = el('div', '', ev.memo);
+          memoEl.style.whiteSpace = 'pre-wrap';
+          addRow(STR.detailMemo, memoEl);
+        }
+
+        // 最終更新
+        if (ev.updatedBy || ev.updatedAt) {
+          const who = (byId[ev.updatedBy] && byId[ev.updatedBy].name) || '';
+          const rel = formatRelativeTime(ev.updatedAt);
+          addRow(STR.detailUpdated, [who, rel].filter(Boolean).join(' ・ '));
+        }
+
+        body.appendChild(dl);
+
+        // 任意サーバー利用時のコメント・写真（Settings.serverUrl が空でない時のみ）
+        const { settings: curSettings } = getState();
+        if (curSettings && curSettings.serverUrl && typeof store.comments === 'function') {
+          const sec = el('div', 'detail-comments');
+          sec.appendChild(el('div', 'kit-sec', STR.detailComments));
+          const listBox = el('div', 'kit-card');
+          sec.appendChild(listBox);
+
+          const loadComments = async () => {
+            const items = (await store.comments(ev.id)) || [];
+            listBox.textContent = '';
+            items.forEach((cm) => {
+              const row = el('div', 'kit-row');
+              const m = el('div', 'kit-row-main');
+              const author = (byId[cm.memberId] && byId[cm.memberId].name) || '';
+              m.appendChild(el('span', 'kit-row-sub', [author, formatRelativeTime(cm.createdAt)].filter(Boolean).join(' ・ ')));
+              m.appendChild(el('span', 'kit-row-label', cm.body));
+              row.appendChild(m);
+              listBox.appendChild(row);
+            });
+            if (typeof store.addComment === 'function') {
+              const formRow = el('div', 'kit-row');
+              const inp = el('input', 'kit-input');
+              inp.type = 'text';
+              inp.placeholder = STR.commentPlaceholder;
+              const sendBtn = el('button', 'kit-btn', STR.commentSend);
+              sendBtn.type = 'button';
+              sendBtn.onclick = async () => {
+                if (!inp.value.trim()) return;
+                await store.addComment(ev.id, inp.value.trim());
+                inp.value = '';
+                await loadComments();
+              };
+              formRow.appendChild(inp);
+              formRow.appendChild(sendBtn);
+              listBox.appendChild(formRow);
+            }
+          };
+          loadComments();
+          body.appendChild(sec);
+        }
+
+        // 削除（控えめに・2回押し確認）
+        const dActs = el('div', 'detail-actions');
+        if (ev.repeat && ev.repeat.freq) {
+          const delOne = el('button', 'kit-btn danger-sm', STR.deleteSingleDay);
+          delOne.type = 'button';
+          twoPress(delOne, STR.deleteSingleDayArmed, async () => {
+            await store.deleteEvent(ev.id, { date: ev.date });
+            note(STR.toastDeleted);
+            close();
+            await refresh();
+          });
+          dActs.appendChild(delOne);
+
+          const delAll = el('button', 'kit-btn danger-sm', STR.deleteAllRepeat);
+          delAll.type = 'button';
+          twoPress(delAll, STR.deleteAllRepeatArmed, async () => {
+            await store.deleteEvent(ev.id);
+            note(STR.toastDeleted);
+            close();
+            await refresh();
+          });
+          dActs.appendChild(delAll);
+        } else {
+          const delBtn = el('button', 'kit-btn danger-sm', STR.delete);
+          delBtn.type = 'button';
+          twoPress(delBtn, STR.deleteArmed, async () => {
+            await store.deleteEvent(ev.id);
+            note(STR.toastDeleted);
+            close();
+            await refresh();
+          });
+          dActs.appendChild(delBtn);
+        }
+        body.appendChild(dActs);
+      },
+    });
+  }
+
+  // ============================================================
+  // 3. 予定の作成・編集パネル
+  // ============================================================
+  function openEditor({ event, date, memberId, startTime } = {}) {
+    const isEdit = !!(event && event.id);
+    const { members } = getState();
+    const defDate = date || (event ? String(event.start).slice(0, 10) : iso(todayDate()));
+    const me = members.find((m) => m.isMe) || members[0];
+
+    const form = {
+      id: isEdit ? event.id : undefined,
+      title: event ? event.title : '',
+      allDay: event ? !!event.allDay : false,
+      startDate: event ? String(event.start).slice(0, 10) : defDate,
+      startTime: event && !event.allDay ? (formatTime(event.start) || '09:00') : (startTime || '09:00'),
+      endDate: event ? String(event.end || event.start).slice(0, 10) : defDate,
+      endTime: event && !event.allDay ? (formatTime(event.end) || '10:00') : (startTime ? `${String(Math.min(23, Number(startTime.slice(0, 2)) + 1)).padStart(2, '0')}:00` : '10:00'),
+      members: event ? (event.members || []).slice() : (memberId ? [memberId] : (me ? [me.id] : [])),
+      color: event ? (event.color || null) : null,
+      repeatFreq: event && event.repeat ? event.repeat.freq : '',
+      repeatInterval: event && event.repeat ? (event.repeat.interval || 1) : 1,
+      repeatUntil: event && event.repeat ? (event.repeat.until || '') : '',
+      reminders: event && Array.isArray(event.reminders) ? event.reminders.slice() : [30],
+      private: event ? !!event.private : false,
+      memo: event ? (event.memo || '') : '',
+    };
+
+    openRoot({
+      kind: 'editor',
+      title: isEdit ? STR.editEventTitle : STR.newEventTitle,
+      render(body, acts) {
+        const saveBtn = el('button', 'tb-btn', STR.save);
+        saveBtn.type = 'button';
+        saveBtn.style.background = 'var(--accent)';
+        saveBtn.style.color = 'var(--on-accent)';
+        saveBtn.style.borderColor = 'transparent';
+        acts.appendChild(saveBtn);
+
+        const errEl = el('div', 'form-err');
+        errEl.hidden = true;
+
+        async function doSave() {
+          if (!form.title.trim()) {
+            errEl.textContent = STR.errTitleRequired;
+            errEl.hidden = false;
+            return;
+          }
+          const startVal = form.allDay ? form.startDate : `${form.startDate}T${form.startTime}`;
+          const endVal = form.allDay ? form.endDate : `${form.endDate}T${form.endTime}`;
+          if (endVal < startVal) {
+            errEl.textContent = STR.errDateRange;
+            errEl.hidden = false;
+            return;
+          }
+          errEl.hidden = true;
+          const payload = {
+            title: form.title.trim(),
+            allDay: form.allDay,
+            start: startVal,
+            end: endVal,
+            members: form.members.slice(),
+            color: form.color,
+            memo: form.memo,
+            repeat: form.repeatFreq ? {
+              freq: form.repeatFreq,
+              interval: Math.max(1, Number(form.repeatInterval) || 1),
+              until: form.repeatUntil || null,
+            } : null,
+            reminders: form.reminders.slice().sort((a, b) => a - b),
+            private: form.private,
+          };
+          if (form.id) payload.id = form.id;
+          const saved = await store.saveEvent(payload);
+          note(STR.toastSaved);
+          await refresh();
+          openDetail(saved);
+        }
+        saveBtn.onclick = doSave;
+
+        const stackEl = el('div', 'form-stack');
+        stackEl.appendChild(errEl);
+
+        // タイトル
+        const fTitle = el('label', 'form-field');
+        fTitle.appendChild(el('span', 'form-label', STR.fieldTitle));
+        const inTitle = el('input', 'kit-input');
+        inTitle.type = 'text';
+        inTitle.value = form.title;
+        inTitle.placeholder = STR.fieldTitlePlaceholder;
+        inTitle.oninput = () => { form.title = inTitle.value; };
+        fTitle.appendChild(inTitle);
+        stackEl.appendChild(fTitle);
+
+        // 終日スイッチ
+        const swCard = el('div', 'kit-card');
+        const { row: allDayRow } = makeSwitchRow({
+          label: STR.fieldAllDay,
+          checked: form.allDay,
+          onChange: (v) => {
+            form.allDay = v;
+            inStartTime.hidden = v;
+            inEndTime.hidden = v;
+          },
+        });
+        swCard.appendChild(allDayRow);
+        stackEl.appendChild(swCard);
+
+        // 開始・終了
+        const fStart = el('div', 'form-field');
+        fStart.appendChild(el('span', 'form-label', STR.fieldStart));
+        const rStart = el('div', 'form-row-2');
+        const inStartDate = el('input', 'kit-input');
+        inStartDate.type = 'date';
+        inStartDate.value = form.startDate;
+        inStartDate.onchange = () => {
+          form.startDate = inStartDate.value;
+          if (form.endDate < form.startDate) {
+            form.endDate = form.startDate;
+            inEndDate.value = form.endDate;
+          }
+        };
+        const inStartTime = el('input', 'kit-input');
+        inStartTime.type = 'time';
+        inStartTime.value = form.startTime;
+        inStartTime.hidden = form.allDay;
+        inStartTime.onchange = () => { form.startTime = inStartTime.value; };
+        rStart.appendChild(inStartDate);
+        rStart.appendChild(inStartTime);
+        fStart.appendChild(rStart);
+        stackEl.appendChild(fStart);
+
+        const fEnd = el('div', 'form-field');
+        fEnd.appendChild(el('span', 'form-label', STR.fieldEnd));
+        const rEnd = el('div', 'form-row-2');
+        const inEndDate = el('input', 'kit-input');
+        inEndDate.type = 'date';
+        inEndDate.value = form.endDate;
+        inEndDate.onchange = () => { form.endDate = inEndDate.value; };
+        const inEndTime = el('input', 'kit-input');
+        inEndTime.type = 'time';
+        inEndTime.value = form.endTime;
+        inEndTime.hidden = form.allDay;
+        inEndTime.onchange = () => { form.endTime = inEndTime.value; };
+        rEnd.appendChild(inEndDate);
+        rEnd.appendChild(inEndTime);
+        fEnd.appendChild(rEnd);
+        stackEl.appendChild(fEnd);
+
+        // 参加する人
+        const fMem = el('div', 'form-field');
+        fMem.appendChild(el('span', 'form-label', STR.fieldMembers));
+        const mGroup = el('div', 'chip-group');
+        members.forEach((m) => {
+          const b = el('button', 'chip-btn' + (form.members.includes(m.id) ? ' on' : ''));
+          b.type = 'button';
+          const av = el('span', 'avatar sm', memberShort(m.name));
+          av.style.setProperty('--mc', m.color);
+          b.appendChild(av);
+          b.appendChild(document.createTextNode(m.name));
+          b.onclick = () => {
+            if (form.members.includes(m.id)) form.members = form.members.filter((x) => x !== m.id);
+            else form.members.push(m.id);
+            b.classList.toggle('on', form.members.includes(m.id));
+          };
+          mGroup.appendChild(b);
+        });
+        fMem.appendChild(mGroup);
+        fMem.appendChild(el('span', 'kit-row-sub', STR.fieldMembersHint));
+        stackEl.appendChild(fMem);
+
+        // 色
+        const fCol = el('div', 'form-field');
+        fCol.appendChild(el('span', 'form-label', STR.fieldColor));
+        const autoBtn = el('button', 'chip-btn' + (form.color === null ? ' on' : ''), STR.fieldColorAuto);
+        autoBtn.type = 'button';
+        const cGrid = el('div', 'color-grid');
+        function refreshColorBtns() {
+          autoBtn.classList.toggle('on', form.color === null);
+          cGrid.querySelectorAll('button').forEach((b) => {
+            b.classList.toggle('on', b.dataset.hex === form.color);
+          });
+        }
+        autoBtn.onclick = () => { form.color = null; refreshColorBtns(); };
+        STR.palette.forEach((p) => {
+          const b = el('button', 'color-swatch-btn' + (form.color === p.hex ? ' on' : ''), p.name);
+          b.type = 'button';
+          b.dataset.hex = p.hex;
+          b.style.background = p.hex;
+          b.onclick = () => { form.color = p.hex; refreshColorBtns(); };
+          cGrid.appendChild(b);
+        });
+        fCol.appendChild(autoBtn);
+        fCol.appendChild(cGrid);
+        stackEl.appendChild(fCol);
+
+        // 繰り返し
+        const fRep = el('div', 'form-field');
+        fRep.appendChild(el('span', 'form-label', STR.fieldRepeat));
+        const selRep = el('select', 'kit-select');
+        [
+          ['', STR.repeatNone],
+          ['daily', STR.repeatFreqs.daily],
+          ['weekly', STR.repeatFreqs.weekly],
+          ['monthly', STR.repeatFreqs.monthly],
+          ['yearly', STR.repeatFreqs.yearly],
+        ].forEach(([val, lbl]) => {
+          const op = document.createElement('option');
+          op.value = val;
+          op.textContent = lbl;
+          if (form.repeatFreq === val) op.selected = true;
+          selRep.appendChild(op);
+        });
+        fRep.appendChild(selRep);
+
+        const repExtra = el('div', 'form-row-2');
+        repExtra.hidden = !form.repeatFreq;
+        const intField = el('label', 'form-field');
+        intField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatInterval));
+        const inInt = el('input', 'kit-input');
+        inInt.type = 'number';
+        inInt.min = '1';
+        inInt.max = '99';
+        inInt.value = String(form.repeatInterval);
+        inInt.oninput = () => { form.repeatInterval = Number(inInt.value) || 1; };
+        intField.appendChild(inInt);
+
+        const untilField = el('label', 'form-field');
+        untilField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatUntil));
+        const inUntil = el('input', 'kit-input');
+        inUntil.type = 'date';
+        inUntil.value = form.repeatUntil;
+        inUntil.onchange = () => { form.repeatUntil = inUntil.value; };
+        untilField.appendChild(inUntil);
+
+        repExtra.appendChild(intField);
+        repExtra.appendChild(untilField);
+        fRep.appendChild(repExtra);
+        selRep.onchange = () => {
+          form.repeatFreq = selRep.value;
+          repExtra.hidden = !form.repeatFreq;
+        };
+        stackEl.appendChild(fRep);
+
+        // 通知
+        const fRem = el('div', 'form-field');
+        fRem.appendChild(el('span', 'form-label', STR.fieldReminders));
+        const remGroup = el('div', 'chip-group');
+        STR.reminderOptions.forEach((opt) => {
+          const b = el('button', 'chip-btn' + (form.reminders.includes(opt.min) ? ' on' : ''), opt.label);
+          b.type = 'button';
+          b.onclick = () => {
+            if (form.reminders.includes(opt.min)) form.reminders = form.reminders.filter((x) => x !== opt.min);
+            else form.reminders.push(opt.min);
+            b.classList.toggle('on', form.reminders.includes(opt.min));
+          };
+          remGroup.appendChild(b);
+        });
+        fRem.appendChild(remGroup);
+        stackEl.appendChild(fRem);
+
+        // 自分だけ
+        const privCard = el('div', 'kit-card');
+        const { row: privRow } = makeSwitchRow({
+          label: STR.fieldPrivate,
+          sub: STR.fieldPrivateHint,
+          checked: form.private,
+          onChange: (v) => { form.private = v; },
+        });
+        privCard.appendChild(privRow);
+        stackEl.appendChild(privCard);
+
+        // メモ
+        const fMemo = el('label', 'form-field');
+        fMemo.appendChild(el('span', 'form-label', STR.fieldMemo));
+        const ta = el('textarea', 'kit-textarea');
+        ta.value = form.memo;
+        ta.placeholder = STR.fieldMemoPlaceholder;
+        ta.oninput = () => { form.memo = ta.value; };
+        fMemo.appendChild(ta);
+        stackEl.appendChild(fMemo);
+
+        // 下部保存ボタン
+        const footSave = el('button', 'kit-btn primary', STR.save);
+        footSave.type = 'button';
+        footSave.onclick = doSave;
+        stackEl.appendChild(footSave);
+
+        body.appendChild(stackEl);
+      },
+    });
+  }
+
+  // ============================================================
+  // 4. 検索パネル
+  // ============================================================
+  function openSearch(initialQuery = '') {
+    let q = initialQuery;
+    openRoot({
+      kind: 'search',
+      title: STR.searchTitle,
+      render(body) {
+        const inp = el('input', 'kit-input');
+        inp.type = 'search';
+        inp.value = q;
+        inp.placeholder = STR.searchPlaceholder;
+        body.appendChild(inp);
+
+        const countEl = el('div', 'kit-sec', '');
+        body.appendChild(countEl);
+        const listEl = el('div', 'list-day-group');
+        body.appendChild(listEl);
+
+        async function runSearch() {
+          const kw = inp.value.trim().toLowerCase();
+          listEl.textContent = '';
+          if (!kw) {
+            countEl.textContent = STR.searchEmpty;
+            return;
+          }
+          const t = todayDate();
+          const all = await store.events(iso(addDays(t, -365)), iso(addDays(t, 730)));
+          const { byId, selectedMembers } = getState();
+          const filterOn = selectedMembers.size > 0;
+          const hits = all.filter((ev) => {
+            if (filterOn && ev.members && ev.members.length && !ev.members.some((id) => selectedMembers.has(id))) return false;
+            const hay = `${ev.title || ''} ${ev.memo || ''}`.toLowerCase();
+            return hay.includes(kw);
+          });
+
+          // 同じ繰り返しは先頭の最大3件まで見やすくまとめる
+          const seen = {};
+          const trimmed = hits.filter((ev) => {
+            seen[ev.id] = (seen[ev.id] || 0) + 1;
+            return seen[ev.id] <= 3;
+          });
+
+          countEl.textContent = trimmed.length ? STR.searchCount(trimmed.length) : STR.searchNoHit;
+          trimmed.slice(0, 60).forEach((ev) => {
+            const c = eventColor(ev, byId);
+            const card = el('button', 'ev-card');
+            card.type = 'button';
+            const bar = el('div', 'ev-bar');
+            bar.style.setProperty('--ec', c);
+            card.appendChild(bar);
+            card.appendChild(el('div', 'ev-time-col', `${ev.date.slice(5).replace('-', '/')}\n${ev.allDay ? STR.allDay : formatTime(ev.start)}`));
+            const main = el('div', 'ev-main-col');
+            const tl = el('div', 'ev-title-line');
+            if (ev.private) tl.appendChild(iconEl('lock', 14));
+            tl.appendChild(el('span', 'ev-title-text', ev.title));
+            main.appendChild(tl);
+            if (ev.memo) main.appendChild(el('div', 'ev-memo-preview', String(ev.memo).split(/\r?\n/)[0]));
+            card.appendChild(main);
+            card.onclick = () => {
+              jumpToDate(ev.date);
+              openDetail(ev);
+            };
+            listEl.appendChild(card);
+          });
+        }
+
+        inp.addEventListener('input', runSearch);
+        runSearch();
+      },
+    });
+  }
+
+  // ============================================================
+  // 5. 設定パネル（画面の決まり 7本柱 + 子ページ）
+  // ============================================================
+  function openSettings() {
+    openRoot({
+      kind: 'settings',
+      title: STR.set.title,
+      render(body) {
+        const { settings, members, devices, syncStatus } = getState();
+        const wrap = el('div', 'kit-set-wrap');
+
+        // ---- セクション1: 見た目と表示 ----
+        wrap.appendChild(el('div', 'kit-sec', STR.set.secLook));
+        const lookCard = el('div', 'kit-card');
+
+        // テーマ5種（折り返しグリッド）
+        const themeRow = el('div', 'kit-row');
+        const tMain = el('div', 'kit-row-main');
+        tMain.appendChild(el('span', 'kit-row-label', STR.set.theme));
+        const tGrid = el('div', 'theme-grid');
+        tGrid.style.marginTop = '8px';
+        THEME_ORDER.forEach((k) => {
+          const p = THEME_PREVIEW[k];
+          const b = el('button', 'theme-chip' + (settings.theme === k ? ' on' : ''));
+          b.type = 'button';
+          b.title = STR.themes[k].desc;
+          b.style.background = p.card;
+          b.style.color = p.fg;
+          const sw = el('span', 'theme-swatch');
+          sw.style.background = p.accent;
+          b.appendChild(sw);
+          b.appendChild(document.createTextNode(STR.themes[k].name));
+          b.onclick = async () => {
+            await store.setSettings({ theme: k });
+            await refresh();
+            renderCurrent(null);
+          };
+          tGrid.appendChild(b);
+        });
+        tMain.appendChild(tGrid);
+        const themeDesc = (STR.themes[settings.theme || 'washi'] || STR.themes.washi).desc;
+        tMain.appendChild(el('span', 'kit-row-sub theme-desc', themeDesc));
+        themeRow.appendChild(tMain);
+        lookCard.appendChild(themeRow);
+
+        // 端末の明暗に合わせる
+        lookCard.appendChild(makeSwitchRow({
+          label: STR.set.themeAuto,
+          sub: STR.set.themeAutoSub,
+          checked: settings.themeAuto,
+          onChange: async (v) => { await store.setSettings({ themeAuto: v }); await refresh(); },
+        }).row);
+
+        // 最初に開く表示（窪み枠セグメント）
+        const svRow = el('div', 'kit-row');
+        const svMain = el('div', 'kit-row-main');
+        svMain.appendChild(el('span', 'kit-row-label', STR.set.startView));
+        const svSeg = el('div', 'kit-seg');
+        svSeg.style.marginTop = '8px';
+        svSeg.style.width = '100%';
+        VIEW_ORDER.forEach((vk) => {
+          const b = el('button', settings.startView === vk ? 'on' : '', STR.views[vk]);
+          b.type = 'button';
+          b.style.flex = '1';
+          b.onclick = async () => {
+            await store.setSettings({ startView: vk });
+            if (typeof onStartViewChange === 'function') onStartViewChange(vk);
+            await refresh();
+            renderCurrent(null);
+          };
+          svSeg.appendChild(b);
+        });
+        svMain.appendChild(svSeg);
+        svRow.appendChild(svMain);
+        lookCard.appendChild(svRow);
+
+        // 文字サイズ（小さめ｜標準｜大きめ）
+        const tsRow = el('div', 'kit-row');
+        const tsMain = el('div', 'kit-row-main');
+        tsMain.appendChild(el('span', 'kit-row-label', STR.set.textSize));
+        const tsSeg = el('div', 'kit-seg');
+        tsSeg.style.marginTop = '8px';
+        tsSeg.style.width = '100%';
+        const curTextSize = settings.textSize === 'small' ? 'small' : settings.textSize === 'large' ? 'large' : 'normal';
+        [['small', STR.set.textSmall], ['normal', STR.set.textNormal], ['large', STR.set.textLarge]].forEach(([val, lbl]) => {
+          const b = el('button', curTextSize === val ? 'on' : '', lbl);
+          b.type = 'button';
+          b.style.flex = '1';
+          b.onclick = async () => {
+            await store.setSettings({ textSize: val });
+            await refresh();
+            renderCurrent(null);
+          };
+          tsSeg.appendChild(b);
+        });
+        tsMain.appendChild(tsSeg);
+        tsRow.appendChild(tsMain);
+        lookCard.appendChild(tsRow);
+
+        // 六曜・祝日・誕生日・月表示の時刻
+        [
+          ['showRokuyo', STR.set.showRokuyo, STR.set.showRokuyoSub],
+          ['showHolidays', STR.set.showHolidays, STR.set.showHolidaysSub],
+          ['showBirthdays', STR.set.showBirthdays, STR.set.showBirthdaysSub],
+          ['showTimeInMonth', STR.set.showTimeInMonth, STR.set.showTimeInMonthSub],
+        ].forEach(([key, label, sub]) => {
+          lookCard.appendChild(makeSwitchRow({
+            label,
+            sub,
+            checked: !!settings[key],
+            onChange: async (v) => { await store.setSettings({ [key]: v }); await refresh(); },
+          }).row);
+        });
+        wrap.appendChild(lookCard);
+
+        // ---- セクション2: 通知 ----
+        wrap.appendChild(el('div', 'kit-sec', STR.set.secNotify));
+        const notifCard = el('div', 'kit-card');
+        const nf = settings.notify || {};
+        [
+          ['familyChange', STR.set.notifyFamily, STR.set.notifyFamilySub],
+          ['beforeEvent', STR.set.notifyBefore, STR.set.notifyBeforeSub],
+          ['mine', STR.set.notifyMine, STR.set.notifyMineSub],
+        ].forEach(([key, label, sub]) => {
+          notifCard.appendChild(makeSwitchRow({
+            label,
+            sub,
+            checked: !!nf[key],
+            onChange: async (v) => {
+              await store.setSettings({ notify: Object.assign({}, nf, { [key]: v }) });
+              await refresh();
+            },
+          }).row);
+        });
+        wrap.appendChild(notifCard);
+
+        // ---- セクション3: 家族と端末（子ページへ） ----
+        wrap.appendChild(el('div', 'kit-sec', STR.set.secFamily));
+        const famCard = el('div', 'kit-card');
+
+        function addNavRow(card, label, sub, onClick) {
+          const btn = el('button', 'kit-row clickable');
+          btn.type = 'button';
+          const m = el('span', 'kit-row-main');
+          m.appendChild(el('span', 'kit-row-label', label));
+          const subEl = sub ? el('span', 'kit-row-sub', sub) : null;
+          if (subEl) m.appendChild(subEl);
+          btn.appendChild(m);
+          btn.appendChild(el('span', 'kit-chev', '›'));
+          btn.onclick = onClick;
+          card.appendChild(btn);
+          return { btn, subEl };
+        }
+
+        addNavRow(famCard, STR.set.familyRow, STR.set.familyRowSub(members.length, devices.length), () => pushFamilySubpage());
+        const inviteNav = addNavRow(famCard, STR.set.inviteRow, STR.set.inviteRowSub, () => {
+          const cur = getState().syncStatus;
+          if (cur && cur.familyClosed) {
+            note(STR.sync.familyClosedInviteErr);
+            return;
+          }
+          pushInviteSubpage();
+        });
+        addNavRow(famCard, STR.set.recreateRow, STR.set.recreateRowSub, () => pushRecreateSubpage());
+        addNavRow(famCard, STR.set.rejoinRow, STR.set.rejoinRowSub, () => pushRejoinSubpage());
+
+        const familyClosedRow = el('div', 'kit-row sync-closed-row');
+        familyClosedRow.appendChild(iconEl('warn', 16));
+        const familyClosedMain = el('div', 'kit-row-main');
+        const familyClosedTextEl = el('span', 'kit-row-sub sync-closed-note', '');
+        familyClosedMain.appendChild(familyClosedTextEl);
+        familyClosedRow.appendChild(familyClosedMain);
+        const closedRejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+        closedRejoinBtn.type = 'button';
+        closedRejoinBtn.onclick = () => pushRejoinSubpage();
+        familyClosedRow.appendChild(closedRejoinBtn);
+        famCard.appendChild(familyClosedRow);
+
+        const strandedRow = el('div', 'kit-row sync-stranded-row');
+        strandedRow.appendChild(iconEl('warn', 16));
+        const strandedMain = el('div', 'kit-row-main');
+        strandedMain.appendChild(el('span', 'kit-row-sub sync-stranded-note', STR.sync.maybeStranded));
+        strandedRow.appendChild(strandedMain);
+        const strandedRejoinBtn = el('button', 'kit-btn', STR.sync.rejoinBtn);
+        strandedRejoinBtn.type = 'button';
+        strandedRejoinBtn.onclick = () => pushRejoinSubpage();
+        strandedRow.appendChild(strandedRejoinBtn);
+        famCard.appendChild(strandedRow);
+
+        const heldRow = el('div', 'kit-row sync-held-row');
+        heldRow.appendChild(iconEl('warn', 16));
+        const heldNoteEl = el('span', 'kit-row-sub sync-held-note', '');
+        heldRow.appendChild(heldNoteEl);
+        famCard.appendChild(heldRow);
+
+        function applySettingsSync(ss) {
+          const cur = ss || {};
+          if (cur.familyClosed) {
+            inviteNav.btn.classList.add('is-disabled-row');
+            if (inviteNav.subEl) inviteNav.subEl.textContent = STR.set.inviteDisabledClosedSub;
+            familyClosedTextEl.textContent = STR.sync.familyClosedFull(cur.familyClosed.byName);
+            familyClosedRow.hidden = false;
+            strandedRow.hidden = true;
+          } else {
+            inviteNav.btn.classList.remove('is-disabled-row');
+            if (inviteNav.subEl) inviteNav.subEl.textContent = STR.set.inviteRowSub;
+            familyClosedRow.hidden = true;
+            strandedRow.hidden = !cur.maybeStranded;
+          }
+          if (cur.heldCount >= 1) {
+            heldNoteEl.textContent = STR.sync.heldNotice(cur.heldCount);
+            heldRow.hidden = false;
+          } else {
+            heldRow.hidden = true;
+          }
+        }
+        applySettingsSync(syncStatus);
+
+        if (typeof store.on === 'function') {
+          let alive = true;
+          addCleanup(() => { alive = false; });
+          addCleanup(store.on('sync', async (nextSync) => {
+            const cur = nextSync || (await store.syncStatus());
+            if (!alive) return;
+            applySettingsSync(cur);
+          }));
+        }
+        wrap.appendChild(famCard);
+
+        // ---- セクション4: バックアップ ----
+        wrap.appendChild(el('div', 'kit-sec', STR.set.secBackup));
+        const bkCard = el('div', 'kit-card');
+        addNavRow(bkCard, STR.set.exportRow, STR.set.exportRowSub, async () => {
+          const res = await store.exportFile();
+          if (res && (res.blob || typeof res === 'string' || res instanceof Blob)) {
+            const blob = res.blob || (res instanceof Blob ? res : new Blob([res], { type: 'application/json' }));
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = (res && res.filename) || 'tsunagu-cal-backup.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+          note(STR.set.exportDone);
+        });
+
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'application/json,.json';
+        fileInput.hidden = true;
+        fileInput.onchange = async () => {
+          const file = fileInput.files && fileInput.files[0];
+          fileInput.value = '';
+          if (!file) return;
+          try {
+            await store.importFile(file);
+            note(STR.set.importDone);
+            await refresh();
+          } catch (_) {
+            note(STR.set.importErr);
+          }
+        };
+        wrap.appendChild(fileInput);
+        addNavRow(bkCard, STR.set.importRow, STR.set.importRowSub, () => fileInput.click());
+        wrap.appendChild(bkCard);
+
+        // ---- セクション5: アプリ情報（画面の決まり 共通仕様） ----
+        wrap.appendChild(el('div', 'kit-sec', STR.set.secApp));
+        const appCard = el('div', 'kit-card');
+
+        const appNameRow = el('div', 'kit-row app-about-row');
+        const appNameMain = el('div', 'kit-row-main');
+        appNameMain.appendChild(el('span', 'kit-row-label', STR.appFullName));
+        appNameMain.appendChild(el('span', 'kit-row-sub', STR.appNameReading));
+        appNameRow.appendChild(appNameMain);
+        appCard.appendChild(appNameRow);
+
+        const verRow = el('div', 'kit-row');
+        verRow.appendChild(el('span', 'kit-row-label', STR.set.versionLabel));
+        const verVal = el('span', 'kit-row-val', STR.appVersionFallback);
+        verRow.appendChild(verVal);
+        appCard.appendChild(verRow);
+        if (typeof store.appInfo === 'function') {
+          store.appInfo().then((info) => {
+            if (info && info.version) {
+              verVal.textContent = info.buildDate ? `${info.version}（${info.buildDate}）` : info.version;
+            }
+          }).catch(() => {});
+        }
+
+        const updRow = el('div', 'kit-row');
+        const updBtn = el('button', 'kit-btn', STR.set.checkUpdate);
+        updBtn.type = 'button';
+        updBtn.onclick = async () => {
+          updBtn.textContent = STR.set.checkUpdateChecking;
+          updBtn.disabled = true;
+          try {
+            if (typeof store.checkUpdate === 'function') {
+              const res = await store.checkUpdate();
+              if (res && res.hasUpdate) {
+                note(STR.set.checkUpdateAvailable(res.latest || ''));
+                if (res.url) window.open(res.url, '_blank', 'noopener');
+              } else {
+                note(STR.set.checkUpdateLatest);
+              }
+            } else {
+              note(STR.set.checkUpdateLatest);
+            }
+          } catch (_) {
+            note(STR.set.checkUpdateLatest);
+          } finally {
+            updBtn.textContent = STR.set.checkUpdate;
+            updBtn.disabled = false;
+          }
+        };
+        updRow.appendChild(updBtn);
+        appCard.appendChild(updRow);
+
+        const autoUpd = localStorage.getItem(AUTO_UPDATE_KEY) !== '0';
+        appCard.appendChild(makeSwitchRow({
+          label: STR.set.autoCheckUpdate,
+          sub: STR.set.autoCheckUpdateSub,
+          checked: autoUpd,
+          onChange: (v) => { localStorage.setItem(AUTO_UPDATE_KEY, v ? '1' : '0'); },
+        }).row);
+
+        const licRow = el('div', 'kit-row');
+        const licMain = el('div', 'kit-row-main');
+        licMain.appendChild(el('span', 'kit-row-label', STR.set.licenseRow));
+        licMain.appendChild(el('span', 'kit-row-sub', STR.set.licenseSub));
+        licMain.appendChild(el('span', 'kit-row-sub', STR.set.privacyNote));
+        licRow.appendChild(licMain);
+        appCard.appendChild(licRow);
+
+        wrap.appendChild(appCard);
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ---- 設定子ページ: 家族メンバーと端末 ----
+  function pushFamilySubpage() {
+    let afterLostInfo = null;
+
+    push({
+      kind: 'settings-sub',
+      title: STR.set.familyRow,
+      render(body) {
+        const { members, devices, byId, syncStatus } = getState();
+        const wrap = el('div', 'kit-set-wrap');
+
+        // なくした・盗まれた端末を外した直後の「家族を作り直す」おすすめ案内
+        if (afterLostInfo) {
+          const lostCard = el('div', 'lost-after-card');
+          const head = el('div', 'join-warn-head');
+          head.appendChild(iconEl('warn', 20));
+          head.appendChild(el('span', '', STR.set.deviceLostAfterMsg));
+          lostCard.appendChild(head);
+          const acts = el('div', 'device-remove-actions');
+          const laterBtn = el('button', 'kit-btn', STR.set.deviceLostAfterLater);
+          laterBtn.type = 'button';
+          laterBtn.onclick = () => {
+            afterLostInfo = null;
+            lostCard.remove();
+          };
+          const recBtn = el('button', 'kit-btn primary', STR.set.deviceLostAfterRecreate);
+          recBtn.type = 'button';
+          recBtn.onclick = () => {
+            const lostList = afterLostInfo ? afterLostInfo.removedDevices : [];
+            pushRecreateSubpage({
+              preselectedLost: lostList,
+              onRecreated: () => { afterLostInfo = null; },
+            });
+          };
+          acts.appendChild(laterBtn);
+          acts.appendChild(recBtn);
+          lostCard.appendChild(acts);
+          wrap.appendChild(lostCard);
+        }
+
+        // 同期の状態（familyClosed / maybeStranded / heldCount をリアルタイム表示）
+        wrap.appendChild(el('div', 'kit-sec', STR.set.syncStatusHeading));
+        const syncCard = el('div', 'kit-card');
+        const syncRow = el('div', 'kit-row sync-card-row');
+        const dotEl = el('span', 'sync-dot');
+        const syncMain = el('div', 'kit-row-main');
+        const syncTextEl = el('span', 'kit-row-label', '');
+        syncMain.appendChild(syncTextEl);
+        const heldEl = el('span', 'kit-row-sub sync-held-note', '');
+        syncMain.appendChild(heldEl);
+        const syncActionWrap = el('div', 'sync-card-action');
+        syncActionWrap.hidden = true;
+        const syncRejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+        syncRejoinBtn.type = 'button';
+        syncRejoinBtn.onclick = () => pushRejoinSubpage();
+        syncActionWrap.appendChild(syncRejoinBtn);
+        syncMain.appendChild(syncActionWrap);
+        syncRow.appendChild(dotEl);
+        syncRow.appendChild(syncMain);
+        syncCard.appendChild(syncRow);
+        wrap.appendChild(syncCard);
+
+        function applyFamilySync(ss) {
+          const cur = ss || {};
+          if (cur.familyClosed) {
+            dotEl.className = 'sync-dot offline';
+            syncTextEl.textContent = STR.sync.familyClosedFull(cur.familyClosed.byName);
+            syncTextEl.className = 'kit-row-label is-warn';
+            syncActionWrap.hidden = false;
+          } else if (cur.maybeStranded) {
+            dotEl.className = 'sync-dot sending';
+            syncTextEl.textContent = STR.sync.maybeStranded;
+            syncTextEl.className = 'kit-row-label';
+            syncActionWrap.hidden = false;
+          } else {
+            const p = syncStatusPresentation(cur);
+            dotEl.className = p.dotClass;
+            syncTextEl.textContent = p.text;
+            syncTextEl.className = 'kit-row-label' + (p.isWarn ? ' is-warn' : '');
+            syncActionWrap.hidden = true;
+          }
+          if (cur.heldCount >= 1) {
+            heldEl.textContent = STR.sync.heldNotice(cur.heldCount);
+            heldEl.hidden = false;
+          } else {
+            heldEl.hidden = true;
+          }
+        }
+        applyFamilySync(syncStatus);
+
+        if (typeof store.on === 'function') {
+          let alive = true;
+          addCleanup(() => { alive = false; });
+          addCleanup(store.on('sync', async (nextSync) => {
+            const cur = nextSync || (await store.syncStatus());
+            if (!alive) return;
+            applyFamilySync(cur);
+          }));
+        }
+
+        wrap.appendChild(el('div', 'kit-sec', STR.set.membersHeading));
+        const mCard = el('div', 'kit-card');
+        members.forEach((m) => {
+          const btn = el('button', 'kit-row clickable');
+          btn.type = 'button';
+          const av = el('span', 'avatar', memberShort(m.name));
+          av.style.setProperty('--mc', m.color);
+          btn.appendChild(av);
+          const main = el('span', 'kit-row-main');
+          const tags = [m.isMe ? STR.set.memberMeBadge : null, !m.hasDevice ? STR.set.memberNoDevice : null, m.birthday ? `誕生日 ${m.birthday}` : null].filter(Boolean).join(' ・ ');
+          main.appendChild(el('span', 'kit-row-label', m.name));
+          if (tags) main.appendChild(el('span', 'kit-row-sub', tags));
+          btn.appendChild(main);
+          btn.appendChild(el('span', 'kit-chev', '›'));
+          btn.onclick = () => pushMemberEditor(m);
+          mCard.appendChild(btn);
+        });
+
+        const addRow = el('button', 'kit-row clickable');
+        addRow.type = 'button';
+        const addMain = el('span', 'kit-row-main');
+        const addLbl = el('span', 'kit-row-label', `＋ ${STR.set.memberAdd}`);
+        addLbl.style.color = 'var(--accent-text)';
+        addMain.appendChild(addLbl);
+        addMain.appendChild(el('span', 'kit-row-sub', STR.set.memberAddSub));
+        addRow.appendChild(addMain);
+        addRow.onclick = () => pushMemberEditor(null);
+        mCard.appendChild(addRow);
+        wrap.appendChild(mCard);
+
+        // 接続されている端末
+        wrap.appendChild(el('div', 'kit-sec', STR.set.devicesHeading));
+        const dCard = el('div', 'kit-card');
+        const devById = {};
+        devices.forEach((x) => { devById[x.id] = x; });
+        let openConfirmId = null;
+        const confirmClosers = {};
+
+        devices.forEach((d) => {
+          const entry = el('div', 'device-entry');
+          const row = el('div', 'kit-row');
+          row.appendChild(iconEl(d.kind === 'pc' ? 'pc' : 'phone', 20));
+          const main = el('div', 'kit-row-main');
+          const owner = byId[d.memberId] ? byId[d.memberId].name : '';
+          const kindLbl = d.kind === 'pc' ? STR.set.deviceKindPc : STR.set.deviceKindAndroid;
+          main.appendChild(el('span', 'kit-row-label', d.name));
+          main.appendChild(el('span', 'kit-row-sub', [owner, kindLbl, d.isThis ? STR.set.deviceThis : STR.set.deviceLastSeen(formatRelativeTime(d.lastSeen))].filter(Boolean).join(' ・ ')));
+          if (d.invitedBy != null) {
+            const inviter = devById[d.invitedBy];
+            const inviterName = (inviter && inviter.name) || STR.set.deviceUnknownInviter;
+            const dateText = formatDateFullJp(d.invitedAt);
+            main.appendChild(el('span', 'kit-row-sub device-invited-meta', STR.set.deviceInvitedBy(inviterName, dateText)));
+          }
+          row.appendChild(main);
+          entry.appendChild(row);
+
+          if (d.isThis) {
+            row.classList.add('device-this-row');
+            const ownerBtn = el('button', 'kit-btn device-owner-btn', STR.set.deviceChangeOwnerBtn);
+            ownerBtn.type = 'button';
+            ownerBtn.onclick = () => pushChangeOwnerSubpage(d);
+            row.appendChild(ownerBtn);
+          } else {
+            const rmBtn = el('button', 'kit-btn danger-sm', STR.remove);
+            rmBtn.type = 'button';
+            row.appendChild(rmBtn);
+
+            const confirmBox = el('div', 'device-remove-confirm');
+            confirmBox.hidden = true;
+            entry.appendChild(confirmBox);
+
+            let openedAt = 0;
+            const closeThisConfirm = () => {
+              confirmBox.hidden = true;
+              confirmBox.textContent = '';
+              rmBtn.hidden = false;
+              if (openConfirmId === d.id) openConfirmId = null;
+            };
+            confirmClosers[d.id] = closeThisConfirm;
+
+            rmBtn.onclick = () => {
+              if (openConfirmId && openConfirmId !== d.id && confirmClosers[openConfirmId]) {
+                confirmClosers[openConfirmId]();
+              }
+              openConfirmId = d.id;
+              openedAt = Date.now();
+              rmBtn.hidden = true;
+              confirmBox.textContent = '';
+
+              confirmBox.appendChild(el('p', 'device-remove-question', STR.set.deviceRemoveQuestion));
+
+              const invitedChildren = devices.filter((x) => x.invitedBy === d.id && !x.isThis && x.id !== d.id);
+              const selectedChildren = new Set();
+
+              const atHandBtn = el('button', 'kit-btn', STR.set.deviceRemoveAtHandBtn);
+              atHandBtn.type = 'button';
+              const lostBtn = el('button', 'kit-btn danger-sm kit-armed', STR.set.deviceRemoveLostBtn);
+              lostBtn.type = 'button';
+
+              function refreshChoiceLabels() {
+                const count = 1 + selectedChildren.size;
+                atHandBtn.textContent = count > 1 ? STR.set.deviceRemoveAtHandMultiBtn(count) : STR.set.deviceRemoveAtHandBtn;
+                lostBtn.textContent = count > 1 ? STR.set.deviceRemoveLostMultiBtn(count) : STR.set.deviceRemoveLostBtn;
+              }
+
+              if (invitedChildren.length > 0) {
+                const childWrap = el('div', 'device-invite-children');
+                childWrap.appendChild(el('div', 'device-invite-children-title', STR.set.deviceInvitedChildrenHeading));
+                invitedChildren.forEach((child) => {
+                  const lbl = document.createElement('label');
+                  lbl.className = 'device-invite-child-row';
+                  const cb = document.createElement('input');
+                  cb.type = 'checkbox';
+                  cb.checked = false;
+                  const childOwner = byId[child.memberId] ? byId[child.memberId].name : '';
+                  const childDate = STR.set.deviceInvitedChildDate(formatDateFullJp(child.invitedAt));
+                  const info = el('span', 'device-invite-child-info');
+                  info.appendChild(el('span', 'device-invite-child-name', child.name));
+                  info.appendChild(el('span', 'kit-row-sub', [childOwner, childDate].filter(Boolean).join(' ・ ')));
+                  const tag = el('span', 'device-invite-child-tag', STR.set.deviceRemoveTogether);
+                  cb.addEventListener('change', () => {
+                    if (cb.checked) selectedChildren.add(child.id);
+                    else selectedChildren.delete(child.id);
+                    refreshChoiceLabels();
+                  });
+                  lbl.appendChild(cb);
+                  lbl.appendChild(info);
+                  lbl.appendChild(tag);
+                  childWrap.appendChild(lbl);
+                });
+                confirmBox.appendChild(childWrap);
+              }
+
+              const choices = el('div', 'device-remove-choices');
+              const cancelBtn = el('button', 'kit-btn ghost', STR.cancel);
+              cancelBtn.type = 'button';
+              cancelBtn.onclick = closeThisConfirm;
+
+              async function executeRemove(isLost) {
+                if (Date.now() - openedAt < 400) return;
+                cancelBtn.disabled = true;
+                atHandBtn.disabled = true;
+                lostBtn.disabled = true;
+                const targets = [d.id, ...Array.from(selectedChildren)];
+                const removedDevices = targets.map((tid) => {
+                  const dev = devById[tid];
+                  return {
+                    id: tid,
+                    name: dev ? dev.name : tid,
+                    owner: dev && byId[dev.memberId] ? byId[dev.memberId].name : '',
+                  };
+                });
+                try {
+                  for (const tid of targets) {
+                    await store.removeDevice(tid);
+                  }
+                  if (isLost) {
+                    afterLostInfo = { removedDevices };
+                  }
+                  note(targets.length > 1 ? STR.set.devicesRemovedCount(targets.length) : STR.set.deviceRemoved);
+                } catch (err) {
+                  note((err && err.message) || STR.set.deviceRemoveErr);
+                } finally {
+                  await refresh();
+                  renderCurrent(null);
+                }
+              }
+
+              atHandBtn.onclick = () => executeRemove(false);
+              lostBtn.onclick = () => executeRemove(true);
+
+              choices.appendChild(atHandBtn);
+              choices.appendChild(lostBtn);
+              choices.appendChild(cancelBtn);
+              confirmBox.appendChild(choices);
+              confirmBox.hidden = false;
+              try {
+                confirmBox.scrollIntoView({ block: 'nearest' });
+              } catch (_) {}
+            };
+          }
+          dCard.appendChild(entry);
+        });
+        wrap.appendChild(dCard);
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ---- 設定子ページ: メンバー編集・追加（インライン・ダイアログ不使用） ----
+  function pushMemberEditor(member) {
+    const isNew = !member;
+    const f = {
+      id: member ? member.id : undefined,
+      name: member ? member.name : '',
+      color: member ? member.color : STR.palette[2].hex,
+      isMe: member ? !!member.isMe : false,
+      hasDevice: member ? !!member.hasDevice : false,
+      birthday: member && member.birthday ? member.birthday : '',
+    };
+    push({
+      kind: 'settings-sub',
+      title: isNew ? STR.set.memberNewTitle : STR.set.memberEditTitle,
+      render(body) {
+        const wrap = el('div', 'kit-set-wrap form-stack');
+        const err = el('div', 'form-err');
+        err.hidden = true;
+        wrap.appendChild(err);
+
+        const fName = el('label', 'form-field');
+        fName.appendChild(el('span', 'form-label', STR.setup.profileName));
+        const inName = el('input', 'kit-input');
+        inName.type = 'text';
+        inName.value = f.name;
+        inName.oninput = () => { f.name = inName.value; };
+        fName.appendChild(inName);
+        wrap.appendChild(fName);
+
+        const fColor = el('div', 'form-field');
+        fColor.appendChild(el('span', 'form-label', STR.setup.profileColor));
+        const grid = el('div', 'color-grid');
+        STR.palette.forEach((p) => {
+          const b = el('button', 'color-swatch-btn' + (f.color === p.hex ? ' on' : ''), p.name);
+          b.type = 'button';
+          b.style.background = p.hex;
+          b.onclick = () => {
+            f.color = p.hex;
+            grid.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+            b.classList.add('on');
+          };
+          grid.appendChild(b);
+        });
+        fColor.appendChild(grid);
+        wrap.appendChild(fColor);
+
+        const fBd = el('label', 'form-field');
+        fBd.appendChild(el('span', 'form-label', STR.set.memberBirthday));
+        const inBd = el('input', 'kit-input');
+        inBd.type = 'date';
+        inBd.value = f.birthday;
+        inBd.onchange = () => { f.birthday = inBd.value; };
+        fBd.appendChild(inBd);
+        wrap.appendChild(fBd);
+
+        const saveBtn = el('button', 'kit-btn primary', STR.save);
+        saveBtn.type = 'button';
+        saveBtn.onclick = async () => {
+          if (!f.name.trim()) {
+            err.textContent = STR.setup.profileErrName;
+            err.hidden = false;
+            return;
+          }
+          await store.saveMember({
+            id: f.id,
+            name: f.name.trim(),
+            color: f.color,
+            isMe: f.isMe,
+            hasDevice: f.hasDevice,
+            birthday: f.birthday || null,
+          });
+          note(STR.set.memberSaved);
+          await refresh();
+          back();
+        };
+        wrap.appendChild(saveBtn);
+
+        if (!isNew && member && !member.isMe && typeof store.removeMember === 'function') {
+          if (!member.hasDevice) {
+            const rmActs = el('div', 'detail-actions');
+            const rmBtn = el('button', 'kit-btn danger-sm', STR.set.memberRemove);
+            rmBtn.type = 'button';
+            twoPress(rmBtn, STR.set.memberRemoveArmed, async () => {
+              try {
+                await store.removeMember(member.id);
+                note(STR.set.memberRemoved);
+                await refresh();
+                back();
+              } catch (err) {
+                note((err && err.message) || STR.set.memberRemoveErr);
+              }
+            });
+            rmActs.appendChild(rmBtn);
+            wrap.appendChild(rmActs);
+          } else {
+            wrap.appendChild(el('p', 'kit-row-sub', STR.set.memberRemoveNeedDevice));
+          }
+        }
+
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ---- 設定子ページ: この端末の持ち主を変える（版4 setMe） ----
+  function pushChangeOwnerSubpage(thisDevice) {
+    let selectedId = null;
+    let busy = false;
+    let armedReset = null;
+
+    push({
+      kind: 'settings-sub',
+      title: STR.set.changeOwnerTitle,
+      render(body) {
+        const { members, byId } = getState();
+        const wrap = el('div', 'kit-set-wrap form-stack');
+        addCleanup(() => {
+          if (armedReset) {
+            armedReset.reset();
+            armedReset = null;
+          }
+        });
+
+        const currentOwner = (thisDevice && byId[thisDevice.memberId])
+          || members.find((m) => m.isMe)
+          || null;
+        const devName = (thisDevice && thisDevice.name) || STR.set.deviceThis;
+
+        const infoCard = el('div', 'kit-card');
+        const infoRow = el('div', 'kit-row');
+        const infoMain = el('div', 'kit-row-main');
+        infoMain.appendChild(el('span', 'kit-row-label', STR.set.changeOwnerCurrent(currentOwner ? currentOwner.name : '', devName)));
+        infoMain.appendChild(el('span', 'kit-row-sub', STR.set.changeOwnerNote));
+        infoRow.appendChild(infoMain);
+        infoCard.appendChild(infoRow);
+        wrap.appendChild(infoCard);
+
+        wrap.appendChild(el('div', 'kit-sec', STR.set.changeOwnerMembersHeading));
+        const listCard = el('div', 'kit-card');
+        listCard.setAttribute('role', 'radiogroup');
+        listCard.setAttribute('aria-label', STR.set.changeOwnerMembersHeading);
+
+        const optionBtns = [];
+        const candidates = members.filter((m) => !m.isMe);
+        const confirmHost = el('div', 'owner-confirm-host');
+        confirmHost.hidden = true;
+
+        function renderConfirm() {
+          if (armedReset) {
+            armedReset.reset();
+            armedReset = null;
+          }
+          confirmHost.textContent = '';
+          const target = members.find((m) => m.id === selectedId && !m.isMe);
+          if (!target) {
+            confirmHost.hidden = true;
+            return;
+          }
+          confirmHost.hidden = false;
+          const card = el('div', 'owner-confirm-card');
+          card.appendChild(el('p', 'owner-confirm-msg', STR.set.changeOwnerConfirmMsg(target.name)));
+          const btn = el('button', 'kit-btn primary', STR.set.changeOwnerBtn(target.name));
+          btn.type = 'button';
+          armedReset = twoPress(btn, STR.set.changeOwnerBtnArmed(target.name), async () => {
+            if (busy) return;
+            if (typeof store.setMe !== 'function') {
+              note(STR.set.changeOwnerErr);
+              return;
+            }
+            busy = true;
+            btn.disabled = true;
+            try {
+              await store.setMe(target.id);
+              note(STR.set.changeOwnerDone(target.name));
+              await refresh();
+              back();
+            } catch (err) {
+              note((err && err.message) || STR.set.changeOwnerErr);
+              busy = false;
+              btn.disabled = false;
+            }
+          });
+          card.appendChild(btn);
+          confirmHost.appendChild(card);
+        }
+
+        members.forEach((m) => {
+          if (m.isMe) {
+            const curRow = el('div', 'kit-row owner-option is-current');
+            curRow.setAttribute('aria-disabled', 'true');
+            const av = el('span', 'avatar', memberShort(m.name));
+            av.style.setProperty('--mc', m.color);
+            curRow.appendChild(av);
+            const main = el('div', 'kit-row-main');
+            main.appendChild(el('span', 'kit-row-label', m.name));
+            main.appendChild(el('span', 'kit-row-sub', STR.set.changeOwnerCurrentTag));
+            curRow.appendChild(main);
+            listCard.appendChild(curRow);
+            return;
+          }
+
+          const btn = el('button', 'kit-row clickable owner-option');
+          btn.type = 'button';
+          btn.setAttribute('role', 'radio');
+          btn.setAttribute('aria-checked', 'false');
+          const radio = el('span', 'owner-radio');
+          radio.setAttribute('aria-hidden', 'true');
+          btn.appendChild(radio);
+          const av = el('span', 'avatar', memberShort(m.name));
+          av.style.setProperty('--mc', m.color);
+          btn.appendChild(av);
+          const main = el('span', 'kit-row-main');
+          main.appendChild(el('span', 'kit-row-label', m.name));
+          main.appendChild(el('span', 'kit-row-sub', m.hasDevice ? STR.set.changeOwnerHasDeviceTag : STR.set.memberNoDevice));
+          btn.appendChild(main);
+
+          btn.onclick = () => {
+            if (busy) return;
+            selectedId = m.id;
+            optionBtns.forEach(({ el: optEl, id }) => {
+              const on = id === selectedId;
+              optEl.classList.toggle('is-selected', on);
+              optEl.setAttribute('aria-checked', on ? 'true' : 'false');
+            });
+            renderConfirm();
+          };
+          optionBtns.push({ el: btn, id: m.id });
+          listCard.appendChild(btn);
+        });
+
+        if (candidates.length === 0) {
+          const emptyRow = el('div', 'kit-row');
+          emptyRow.appendChild(el('span', 'kit-row-sub', STR.set.changeOwnerEmpty));
+          listCard.appendChild(emptyRow);
+        }
+
+        wrap.appendChild(listCard);
+        wrap.appendChild(confirmHost);
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ---- 設定子ページ: 家族を招待（QR コード・版3.1/版4対応） ----
+  function pushInviteSubpage() {
+    let inv = null;
+    let pendingJoins = [];
+    let joinCollided = false;
+    let familyClosed = null;
+    let maybeStranded = false;
+    let acceptedName = null;
+    let inviteErr = '';
+    let inviteClosed = false;
+    let busy = false;
+
+    push({
+      kind: 'settings-sub',
+      title: STR.set.inviteRow,
+      render(body) {
+        let alive = true;
+        addCleanup(() => { alive = false; });
+
+        const wrap = el('div', 'kit-set-wrap invite-stack');
+        body.appendChild(wrap);
+
+        function paint() {
+          if (!alive) return;
+          renderInviteContent({
+            container: wrap,
+            invite: inv,
+            pendingJoins,
+            joinCollided,
+            familyClosed,
+            maybeStranded,
+            acceptedName,
+            inviteErr,
+            inviteClosed,
+            busy,
+            qrSize: 220,
+            onOpenRejoin: () => pushRejoinSubpage(),
+            onReissue: async () => {
+              if (busy) return;
+              busy = true;
+              inviteErr = '';
+              paint();
+              try {
+                inv = await store.createInvite();
+                acceptedName = null;
+                inviteClosed = false;
+                inviteErr = '';
+                await syncInviteState();
+              } catch (err) {
+                inv = null;
+                acceptedName = null;
+                inviteClosed = false;
+                const msg = (err && err.message) || STR.setup.inviteCreateErr;
+                inviteErr = msg;
+                note(msg);
+              } finally {
+                busy = false;
+                paint();
+              }
+            },
+            onAccept: async (req) => {
+              if (busy) return;
+              busy = true;
+              paint();
+              try {
+                await store.acceptJoin(req.id);
+                inv = null;
+                inviteClosed = true;
+                inviteErr = '';
+                acceptedName = req.memberName || req.deviceName || '';
+                note(STR.setup.inviteAcceptedToast);
+                await refresh();
+                await syncInviteState();
+              } catch (err) {
+                note((err && err.message) || STR.setup.inviteActionErr);
+                await syncInviteState();
+              } finally {
+                busy = false;
+                paint();
+              }
+            },
+            onReject: async (req) => {
+              if (busy) return;
+              busy = true;
+              paint();
+              try {
+                await store.rejectJoin(req.id);
+                note(STR.setup.inviteRejectedToast);
+                await syncInviteState();
+              } catch (err) {
+                note((err && err.message) || STR.setup.inviteActionErr);
+                await syncInviteState();
+              } finally {
+                busy = false;
+                paint();
+              }
+            },
+          });
+        }
+
+        async function syncInviteState({ createIfMissing = false } = {}) {
+          try {
+            const [ss, pj] = await Promise.all([
+              typeof store.syncStatus === 'function' ? store.syncStatus() : Promise.resolve({}),
+              typeof store.pendingJoins === 'function' ? store.pendingJoins() : Promise.resolve([]),
+            ]);
+            if (!alive) return;
+            joinCollided = !!(ss && ss.joinCollided);
+            familyClosed = (ss && ss.familyClosed) || null;
+            maybeStranded = !!(ss && ss.maybeStranded);
+            pendingJoins = Array.isArray(pj) ? pj : [];
+            if (joinCollided || familyClosed) {
+              inv = null;
+              inviteErr = '';
+              inviteClosed = false;
+            }
+            if (createIfMissing && !familyClosed && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
+              try {
+                inv = await store.createInvite();
+                inviteErr = '';
+              } catch (err) {
+                inv = null;
+                const msg = (err && err.message) || STR.setup.inviteCreateErr;
+                inviteErr = msg;
+                note(msg);
+              }
+            }
+          } catch (err) {
+            if (!alive) return;
+            const msg = (err && err.message) || STR.setup.inviteCreateErr;
+            if (!inv) inviteErr = msg;
+            note(msg);
+          }
+          paint();
+        }
+
+        if (typeof store.on === 'function') {
+          addCleanup(store.on('join', () => { syncInviteState(); }));
+          addCleanup(store.on('sync', () => { syncInviteState(); }));
+        }
+
+        syncInviteState({ createIfMissing: true });
+      },
+    });
+  }
+
+  // ---- 設定子ページ: 家族を作り直す（版4: なくした端末選択 → 2回押し確認 → QR を出し続け受け入れ） ----
+  function pushRecreateSubpage({ preselectedLost = [], onRecreated } = {}) {
+    let stage = 'confirm'; // 'confirm' | 'invite'
+    const preIds = new Set(preselectedLost.map((x) => x.id));
+    const selectedLost = new Set(preIds);
+    let recreateErr = '';
+    let needForce = false;
+
+    let inv = null;
+    let pendingJoins = [];
+    let joinCollided = false;
+    let acceptedName = null;
+    let inviteErr = '';
+    let inviteClosed = false;
+    let busy = false;
+
+    push({
+      kind: 'settings-sub',
+      title: STR.set.recreateTitle,
+      render(body) {
+        let alive = true;
+        addCleanup(() => { alive = false; });
+
+        const wrap = el('div', 'kit-set-wrap form-stack');
+        body.appendChild(wrap);
+
+        if (stage === 'confirm') {
+          const { devices, byId } = getState();
+          const candidates = [];
+          const seenIds = new Set();
+          preselectedLost.forEach((p) => {
+            if (!p || !p.id || seenIds.has(p.id)) return;
+            seenIds.add(p.id);
+            candidates.push({ id: p.id, name: p.name || p.id, owner: p.owner || '', preRemoved: true });
+          });
+          devices.filter((d) => !d.isThis).forEach((d) => {
+            if (seenIds.has(d.id)) return;
+            seenIds.add(d.id);
+            const owner = byId[d.memberId] ? byId[d.memberId].name : '';
+            candidates.push({ id: d.id, name: d.name, owner, preRemoved: false });
+          });
+
+          const confirmTextEl = el('p', 'device-remove-warn', '');
+          function refreshConfirmMsg() {
+            const names = candidates
+              .filter((c) => selectedLost.has(c.id))
+              .map((c) => c.name)
+              .join('・');
+            confirmTextEl.textContent = STR.set.recreateConfirmMsg(names);
+          }
+
+          wrap.appendChild(el('div', 'kit-sec', STR.set.recreateLostHeading));
+          const listCard = el('div', 'kit-card');
+          if (candidates.length === 0) {
+            const emptyRow = el('div', 'kit-row');
+            emptyRow.appendChild(el('span', 'kit-row-sub', STR.set.recreateLostEmpty));
+            listCard.appendChild(emptyRow);
+          } else {
+            candidates.forEach((c) => {
+              const lbl = document.createElement('label');
+              lbl.className = 'kit-row clickable device-invite-child-row';
+              const cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.checked = selectedLost.has(c.id);
+              cb.addEventListener('change', () => {
+                if (cb.checked) selectedLost.add(c.id);
+                else selectedLost.delete(c.id);
+                refreshConfirmMsg();
+              });
+              const info = el('span', 'kit-row-main');
+              info.appendChild(el('span', 'kit-row-label', c.name));
+              const subParts = [c.owner, c.preRemoved ? STR.set.recreateAlreadyRemovedTag : null].filter(Boolean);
+              if (subParts.length) info.appendChild(el('span', 'kit-row-sub', subParts.join(' ・ ')));
+              lbl.appendChild(cb);
+              lbl.appendChild(info);
+              listCard.appendChild(lbl);
+            });
+          }
+          wrap.appendChild(listCard);
+
+          refreshConfirmMsg();
+          const msgCard = el('div', 'kit-card');
+          const msgRow = el('div', 'kit-row');
+          msgRow.appendChild(confirmTextEl);
+          msgCard.appendChild(msgRow);
+          wrap.appendChild(msgCard);
+
+          async function runRecreate(force) {
+            try {
+              const lost = Array.from(selectedLost);
+              if (typeof store.recreateFamily === 'function') {
+                await store.recreateFamily(force ? { lost, force: true } : { lost });
+              }
+              recreateErr = '';
+              needForce = false;
+              note(STR.set.recreateDoneToast);
+              if (onRecreated) onRecreated();
+              await refresh();
+              if (!alive) return;
+              stage = 'invite';
+              inv = null;
+              acceptedName = null;
+              inviteClosed = false;
+              inviteErr = '';
+              renderCurrent(null);
+            } catch (err) {
+              const msg = (err && err.message) || STR.set.recreateErr;
+              recreateErr = msg;
+              note(msg);
+              const ss = typeof store.syncStatus === 'function' ? await store.syncStatus().catch(() => ({})) : {};
+              needForce = !!(ss && ss.familyClosed);
+              if (alive) renderCurrent(null);
+            }
+          }
+
+          if (recreateErr) {
+            const errCard = el('div', 'join-warn-card');
+            const head = el('div', 'join-warn-head');
+            head.appendChild(iconEl('warn', 20));
+            head.appendChild(el('span', '', recreateErr));
+            errCard.appendChild(head);
+            if (needForce) {
+              const errActs = el('div', 'device-remove-actions');
+              const rejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+              rejoinBtn.type = 'button';
+              rejoinBtn.onclick = () => pushRejoinSubpage();
+              const forceBtn = el('button', 'kit-btn danger-sm', STR.set.recreateForceBtn);
+              forceBtn.type = 'button';
+              twoPress(forceBtn, STR.set.recreateForceBtnArmed, () => runRecreate(true));
+              errActs.appendChild(rejoinBtn);
+              errActs.appendChild(forceBtn);
+              errCard.appendChild(errActs);
+            }
+            wrap.appendChild(errCard);
+          }
+
+          const recreateBtn = el('button', 'kit-btn danger-sm', STR.set.recreateBtn);
+          recreateBtn.type = 'button';
+          twoPress(recreateBtn, STR.set.recreateBtnArmed, () => runRecreate(false));
+          wrap.appendChild(recreateBtn);
+          return;
+        }
+
+        // stage === 'invite': QR を出し続け、pendingJoins で受け入れる
+        const invHost = el('div', 'invite-stack');
+        wrap.appendChild(invHost);
+
+        function paintInvite() {
+          if (!alive) return;
+          renderInviteContent({
+            container: invHost,
+            invite: inv,
+            pendingJoins,
+            joinCollided,
+            acceptedName,
+            inviteErr,
+            inviteClosed,
+            recreateWarning: true,
+            busy,
+            qrSize: 220,
+            onReissue: async () => {
+              if (busy) return;
+              busy = true;
+              inviteErr = '';
+              paintInvite();
+              try {
+                inv = await store.createInvite();
+                acceptedName = null;
+                inviteClosed = false;
+                inviteErr = '';
+                await syncRecreateInvite();
+              } catch (err) {
+                inv = null;
+                acceptedName = null;
+                inviteClosed = false;
+                const msg = (err && err.message) || STR.setup.inviteCreateErr;
+                inviteErr = msg;
+                note(msg);
+              } finally {
+                busy = false;
+                paintInvite();
+              }
+            },
+            onAccept: async (req) => {
+              if (busy) return;
+              busy = true;
+              paintInvite();
+              try {
+                await store.acceptJoin(req.id);
+                inv = null;
+                inviteClosed = true;
+                inviteErr = '';
+                acceptedName = req.memberName || req.deviceName || '';
+                note(STR.setup.inviteAcceptedToast);
+                await refresh();
+                await syncRecreateInvite();
+              } catch (err) {
+                note((err && err.message) || STR.setup.inviteActionErr);
+                await syncRecreateInvite();
+              } finally {
+                busy = false;
+                paintInvite();
+              }
+            },
+            onReject: async (req) => {
+              if (busy) return;
+              busy = true;
+              paintInvite();
+              try {
+                await store.rejectJoin(req.id);
+                note(STR.setup.inviteRejectedToast);
+                await syncRecreateInvite();
+              } catch (err) {
+                note((err && err.message) || STR.setup.inviteActionErr);
+                await syncRecreateInvite();
+              } finally {
+                busy = false;
+                paintInvite();
+              }
+            },
+          });
+        }
+
+        async function syncRecreateInvite({ createIfMissing = false } = {}) {
+          try {
+            const [ss, pj] = await Promise.all([
+              typeof store.syncStatus === 'function' ? store.syncStatus() : Promise.resolve({}),
+              typeof store.pendingJoins === 'function' ? store.pendingJoins() : Promise.resolve([]),
+            ]);
+            if (!alive) return;
+            joinCollided = !!(ss && ss.joinCollided);
+            pendingJoins = Array.isArray(pj) ? pj : [];
+            if (joinCollided) {
+              inv = null;
+              inviteErr = '';
+              inviteClosed = false;
+            }
+            if (createIfMissing && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
+              try {
+                inv = await store.createInvite();
+                inviteErr = '';
+              } catch (err) {
+                inv = null;
+                const msg = (err && err.message) || STR.setup.inviteCreateErr;
+                inviteErr = msg;
+                note(msg);
+              }
+            }
+          } catch (err) {
+            if (!alive) return;
+            const msg = (err && err.message) || STR.setup.inviteCreateErr;
+            if (!inv) inviteErr = msg;
+            note(msg);
+          }
+          paintInvite();
+        }
+
+        if (typeof store.on === 'function') {
+          addCleanup(store.on('join', () => { syncRecreateInvite(); }));
+          addCleanup(store.on('sync', () => { syncRecreateInvite(); }));
+        }
+
+        syncRecreateInvite({ createIfMissing: true });
+      },
+    });
+  }
+
+  // ---- 設定子ページ: 作り直した家族に入り直す（版4: 事前確認 → QR 読み取り／確認コード待ち） ----
+  function pushRejoinSubpage() {
+    let confirmed = false;
+    let joinCode = null;
+    let joinText = '';
+    let joining = null;
+    let wasWaiting = false;
+    let errText = '';
+
+    push({
+      kind: 'settings-sub',
+      title: STR.set.rejoinTitle,
+      render(body) {
+        let alive = true;
+        let cameraStarting = false;
+        let joinRefs = null;
+        addCleanup(() => {
+          alive = false;
+          cameraStarting = false;
+          joinRefs = null;
+        });
+
+        const wrap = el('div', 'kit-set-wrap form-stack');
+        body.appendChild(wrap);
+
+        async function syncRejoinState() {
+          const ss = typeof store.syncStatus === 'function' ? await store.syncStatus() : {};
+          if (!alive) return false;
+          const next = (ss && ss.joining) || null;
+          joining = next;
+          if (next === 'waiting' || next === 'rejected' || next === 'expired') {
+            confirmed = true;
+          }
+          if (next === 'waiting') wasWaiting = true;
+          if (wasWaiting && next === null) {
+            wasWaiting = false;
+            cameraStarting = false;
+            stopCamera();
+            note(STR.set.rejoinDoneToast);
+            await refresh();
+            if (alive) close();
+            return true;
+          }
+          return false;
+        }
+
+        function paintJoinStatus(host) {
+          if (!host) return;
+          host.textContent = '';
+          const statusCard = buildJoinStatusCard({
+            joinCode,
+            joining,
+            showConfirmLater: !!joinCode || joining === 'waiting',
+            onRetry: () => {
+              cameraStarting = false;
+              stopCamera();
+              joinCode = null;
+              joinText = '';
+              joining = null;
+              wasWaiting = false;
+              errText = '';
+              drawRejoin();
+            },
+            onConfirmLater: async () => {
+              if (typeof store.confirmJoin === 'function') {
+                try {
+                  await store.confirmJoin();
+                  note(STR.set.rejoinConfirmedToast);
+                } catch (err) {
+                  note((err && err.message) || STR.setup.joinErrFailed);
+                }
+              }
+            },
+          });
+          if (statusCard) {
+            const laterBtn = statusCard.querySelector('button:not(.primary)');
+            if (laterBtn && (joinCode || joining === 'waiting')) {
+              laterBtn.textContent = STR.set.rejoinConfirmCodeBtn;
+            }
+            host.appendChild(statusCard);
+          }
+        }
+
+        async function submitRejoinCode(raw) {
+          const trimmed = String(raw || '').trim();
+          if (!trimmed) {
+            errText = STR.setup.joinErrCode;
+            note(STR.setup.joinErrCode);
+            drawRejoin();
+            return;
+          }
+          try {
+            const fn = typeof store.rejoinWithQr === 'function' ? store.rejoinWithQr : store.joinWithQr;
+            const res = await fn.call(store, trimmed);
+            joinCode = res && res.code ? res.code : null;
+            wasWaiting = true;
+            errText = '';
+            const done = await syncRejoinState();
+            if (!done && alive) drawRejoin();
+          } catch (err) {
+            const msg = (err && err.message) || STR.setup.joinErrFailed;
+            errText = msg;
+            note(msg);
+            if (alive) drawRejoin();
+          }
+        }
+
+        function drawRejoin() {
+          if (!alive) return;
+          joinRefs = null;
+          wrap.textContent = '';
+
+          if (!confirmed) {
+            const warnCard = el('div', 'join-warn-card rejoin-confirm-card');
+            const head = el('div', 'join-warn-head');
+            head.appendChild(iconEl('warn', 20));
+            head.appendChild(el('span', '', STR.set.rejoinConfirmMsg));
+            warnCard.appendChild(head);
+            warnCard.appendChild(el('p', 'kit-row-sub', STR.set.rejoinConfirmQrNote));
+            const goBtn = el('button', 'kit-btn primary', STR.set.rejoinReadQrBtn);
+            goBtn.type = 'button';
+            goBtn.onclick = () => {
+              confirmed = true;
+              drawRejoin();
+            };
+            warnCard.appendChild(goBtn);
+            wrap.appendChild(warnCard);
+            return;
+          }
+
+          const statusHost = el('div', 'join-status-host');
+          paintJoinStatus(statusHost);
+          wrap.appendChild(statusHost);
+
+          const camFrame = el('div', 'camera-frame');
+          const video = document.createElement('video');
+          video.playsInline = true;
+          video.muted = true;
+          camFrame.appendChild(video);
+          camFrame.appendChild(el('div', 'camera-reticle'));
+          wrap.appendChild(camFrame);
+
+          const camMsg = el('div', 'kit-row-sub', STR.setup.joinCameraHint);
+          const camBtn = el('button', 'kit-btn', activeStream ? STR.setup.joinCameraStop : STR.setup.joinCameraStart);
+          camBtn.type = 'button';
+          camBtn.onclick = async () => {
+            if (activeStream) {
+              cameraStarting = false;
+              stopCamera();
+              try { video.srcObject = null; } catch (_) {}
+              camBtn.textContent = STR.setup.joinCameraStart;
+              return;
+            }
+            stopCamera();
+            if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+              camMsg.textContent = STR.setup.joinCameraUnavailable;
+              return;
+            }
+            cameraStarting = true;
+            try {
+              const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+              if (!alive || !cameraStarting || !video.isConnected) {
+                stream.getTracks().forEach((tr) => tr.stop());
+                return;
+              }
+              cameraStarting = false;
+              activeStream = stream;
+              video.srcObject = activeStream;
+              await video.play();
+              camBtn.textContent = STR.setup.joinCameraStop;
+              camMsg.textContent = STR.setup.joinCameraHint;
+              const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+              const tick = async () => {
+                if (!activeStream || !alive) return;
+                try {
+                  const codes = await detector.detect(video);
+                  if (codes && codes.length && codes[0].rawValue) {
+                    stopCamera();
+                    try { video.srcObject = null; } catch (_) {}
+                    camBtn.textContent = STR.setup.joinCameraStart;
+                    joinText = codes[0].rawValue;
+                    await submitRejoinCode(joinText);
+                    return;
+                  }
+                } catch (_) {}
+                if (activeStream && alive) requestAnimationFrame(tick);
+              };
+              requestAnimationFrame(tick);
+            } catch (_) {
+              cameraStarting = false;
+              stopCamera();
+              camBtn.textContent = STR.setup.joinCameraStart;
+              camMsg.textContent = STR.setup.joinCameraUnavailable;
+            }
+          };
+          wrap.appendChild(camBtn);
+          wrap.appendChild(camMsg);
+
+          joinRefs = { statusHost, videoEl: video, camBtn, camMsg };
+
+          const pasteField = el('div', 'form-field');
+          pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
+          const inp = el('input', 'kit-input');
+          inp.type = 'text';
+          inp.value = joinText;
+          inp.placeholder = STR.setup.joinPastePlaceholder;
+          inp.oninput = () => { joinText = inp.value; errText = ''; };
+          pasteField.appendChild(inp);
+
+          const parseBtn = el('button', 'kit-btn', STR.setup.joinPasteBtn);
+          parseBtn.type = 'button';
+          parseBtn.onclick = () => {
+            cameraStarting = false;
+            stopCamera();
+            try { video.srcObject = null; } catch (_) {}
+            camBtn.textContent = STR.setup.joinCameraStart;
+            submitRejoinCode(joinText);
+          };
+          pasteField.appendChild(parseBtn);
+          wrap.appendChild(pasteField);
+
+          if (errText) wrap.appendChild(el('div', 'form-err', errText));
+        }
+
+        if (typeof store.on === 'function') {
+          addCleanup(store.on('sync', async () => {
+            const done = await syncRejoinState();
+            if (!done && alive) {
+              if ((activeStream || cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
+                paintJoinStatus(joinRefs.statusHost);
+              } else {
+                drawRejoin();
+              }
+            }
+          }));
+        }
+
+        syncRejoinState().then((done) => { if (!done && alive) drawRejoin(); });
+      },
+    });
+  }
+
+  return {
+    isOpen,
+    openDay,
+    openDetail,
+    openEditor,
+    openSearch,
+    openSettings,
+    openFamilySettings: () => {
+      openSettings();
+      pushFamilySubpage();
+    },
+    openRecreate: (opts) => {
+      openSettings();
+      pushRecreateSubpage(opts);
+    },
+    openRejoin: () => {
+      openSettings();
+      pushRejoinSubpage();
+    },
+    popOneFromHistory,
+    close,
+  };
+}

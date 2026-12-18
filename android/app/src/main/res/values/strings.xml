@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- start_url（頁の起動の住所）と asset_statements は app/build.gradle が -Ptsunagu.url から作る（resValue） -->
+<resources>
+    <string name="app_name">むす日</string>
+    <string name="widget_description">今から先の予定を5件まで出します</string>
+    <string name="opening">予定表を開いています…</string>
+    <string name="open_retry">もう一度開く</string>
+    <string name="no_chrome">予定表を開くには Google Chrome が要ります。Chrome を入れるか有効にしてから、このアプリを開き直してください。</string>
+    <string name="offline">ネットにつながっていません。つながってから「もう一度開く」を押してください。</string>
+    <string name="remind_channel">予定のリマインダー</string>
+    <string name="remind_channel_description">予定の前に、設定した時刻にお知らせします</string>
+    <string name="open_failed">予定表を開けませんでした。「もう一度開く」を押してください。</string>
+</resources>

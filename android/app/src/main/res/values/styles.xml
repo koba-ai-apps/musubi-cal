@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 入口 Main の窓は透明（起動を「システムのスプラッシュ → 頁」の一段に見せる＝自前の画面は頁を開けない時の案内だけ）。
+         案内の画面の和紙の地は Main が画面の部品に付ける（明るい／暗いは端末に従う）。ボタンなどの部品の色は端末の既定 -->
+    <style name="AppTheme.Base" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <!-- Android 12 以上は values-v31 が、システムのスプラッシュの地とアイコンを足す -->
+    <style name="AppTheme" parent="AppTheme.Base" />
+
+    <!-- ウィジェットの予定1行（14sp 以上・1行で末尾を省く） -->
+    <style name="WidgetRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:visibility">gone</item>
+    </style>
+</resources>

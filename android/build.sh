@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# つなぐ予定表の debug の apk を組む。release は組まない・release の鍵は作らない・使わない。
+#   bash android/build.sh                       ... この台で組む（JDK・Android SDK・Gradle がある台）
+#   BUILD_HOST=<ssh の名前> bash android/build.sh --remote
+#                                                           ... 道具のある台（ssh で入れる所）へ写して組み、apk を持ち帰る
+# 起動の住所（頁の origin）を替える: TSUNAGU_URL=https://example.com/ bash android/build.sh
+#   （Gradle の -Ptsunagu.url になる。Manifest の intent-filter の host と asset_statements も同じ値から作る）
+# 道具: JAVA_HOME（既定 ~/opt/jdk・JDK 17 以上）・ANDROID_SDK（既定 ~/android-sdk・platforms/android-35）・
+#       GRADLE（既定 ~/opt/gradle-8.9/bin/gradle）。初回は部品を Google と Maven Central から取る（通信が要る）。
+# 署名は Android の標準の debug 鍵（DEBUG_KEYSTORE・既定 ~/.android/debug.keystore・無ければ Gradle が初回に作る）。
+#       この鍵が変わると指紋も変わる（サーバーの /.well-known/assetlinks.json を入れ直す）。
+# できる物: android/build/tsunagu-debug.apk と android/build/fingerprint.txt（debug の鍵の SHA-256・assetlinks.json へ）
+# --remote の写し先: 組む台の ~/tmp/tsunagu-app/（REMOTE_DIR で替えられる）。写す物は android/ の中身だけ（build/ は除く）。
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+
+if [ "${1:-}" = "--remote" ]; then
+    host="${BUILD_HOST:?BUILD_HOST に ssh の名前を入れてください}"
+    rdir="${REMOTE_DIR:-tmp/tsunagu-app}"   # 組む台のホームからの相対
+    ssh "$host" "rm -rf '$rdir' && mkdir -p '$rdir/build'"
+    tar -C "$here" --exclude=./build --exclude=./.gradle --exclude=./app/build --exclude=./local.properties -cf - . \
+        | ssh "$host" "tar -C '$rdir' -xf -"
+    ssh "$host" "TSUNAGU_URL='${TSUNAGU_URL:-}' bash '$rdir/build.sh'"
+    mkdir -p "$here/build"
+    scp -q "$host:$rdir/build/tsunagu-debug.apk" "$host:$rdir/build/fingerprint.txt" "$here/build/"
+    echo "持ち帰り: $here/build/tsunagu-debug.apk"
+    exit 0
+fi
+
+export JAVA_HOME="${JAVA_HOME:-$HOME/opt/jdk}"
+export ANDROID_HOME="${ANDROID_SDK:-$HOME/android-sdk}"
+GRADLE="${GRADLE:-$HOME/opt/gradle-8.9/bin/gradle}"
+DEBUG_KEYSTORE="${DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
+for f in "$JAVA_HOME/bin/java" "$GRADLE" "$ANDROID_HOME/platforms/android-35/android.jar"; do
+    [ -e "$f" ] || { echo "見つからない: $f" >&2; exit 1; }
+done
+echo "sdk.dir=$ANDROID_HOME" > "$here/local.properties"
+
+args=()
+[ -n "${TSUNAGU_URL:-}" ] && args+=("-Ptsunagu.url=$TSUNAGU_URL")
+(cd "$here" && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} assembleDebug)
+mkdir -p "$here/build"
+cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/build/tsunagu-debug.apk"
+
+# debug 鍵の指紋（標準の合言葉 android は Android の決まりの公開の値）。Gradle が鍵を作るのは初回の組みの時なので組んだ後に読む
+[ -f "$DEBUG_KEYSTORE" ] || { echo "debug の鍵が見つかりません: $DEBUG_KEYSTORE" >&2; exit 1; }
+"$JAVA_HOME/bin/keytool" -list -v -keystore "$DEBUG_KEYSTORE" -storepass android -alias androiddebugkey \
+    | sed -n 's/^.*SHA256: *//p' > "$here/build/fingerprint.txt"
+[ -s "$here/build/fingerprint.txt" ] || { echo "指紋を読めませんでした" >&2; exit 1; }
+echo "指紋（assetlinks.json へ）: $(cat "$here/build/fingerprint.txt")"
+ls -l "$here/build/tsunagu-debug.apk"

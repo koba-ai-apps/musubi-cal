@@ -1,0 +1,250 @@
+package io.github.kobaaiapps.musubi;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
+import android.graphics.Typeface;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 入口。起動すると TWA で起動 URL の頁（家族の予定表の画面）を開く。画面の中身は頁が持つ。
+ * この画面は透明（テーマ AppTheme が windowIsTranslucent）で、起動を「システムのスプラッシュ → 頁」の一段に見せる。
+ * 自前の画面が見えるのは、頁を開けない時の案内（Chrome が無い・ネットにつながっていない・開くのに失敗した）と、
+ * 開く頼みを出して 1 秒たっても頁（TWA）が前に出ない時の「開いています…」だけ。
+ * 頁から戻る（戻るボタン）とこの画面も閉じる（アプリを終える）。ウィジェットを押すと、また頁を開く。
+ */
+public class Main extends Activity {
+    private static final List<String> CHROME = Arrays.asList(
+            "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary");
+    /** 頁（TWA）が前に出るまで、この時間は自前の画面を出さない。 */
+    private static final long HINT_DELAY_MS = 1000;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private LinearLayout root;
+    private TextView message;
+    private Button open;
+    /** 頁を出す所まで進んだ（以後この画面へ戻ってきたら閉じる）。 */
+    private boolean launched;
+    /** 頁から戻ってきて終える所（この時だけ橋を外す）。 */
+    private boolean returned;
+    /** この画面が前に居ない（TWA が前に出た・他のアプリへ移った）。 */
+    private boolean paused;
+    /** この画面が前に出ている間の見張り（段ごとに予約する）。TWA が前に出れば onPause で全部消える。 */
+    private final Runnable hint = () -> {
+        if (!front()) return;
+        Bridge.note("Main が前に出たまま 1 秒たった（頁が前に出ない）・案内を出す isLaunching=" + Bridge.I.isLaunching());
+        show(R.string.opening, false);
+        handler.postDelayed(this.refront, REFRONT_DELAY_MS);
+    };
+    private final Runnable refront = () -> {
+        if (!front()) return;
+        // 開く頼みの最中でも、Main が前に出ている＝頁は前に居ない。同じ session で出し直し、出せなければ開き直す
+        boolean again = Bridge.I.refront(() -> launched = true);
+        Bridge.note("Main が前に出たまま・頁を前に出し直す 同じ接続で=" + again);
+        if (!again) startOpen();
+        handler.postDelayed(this.giveUp, GIVE_UP_DELAY_MS);
+    };
+    private final Runnable giveUp = () -> {
+        if (!front()) return;
+        Bridge.note("Main が前に出たまま・出し直しても頁が出ない・「もう一度開く」を出す");
+        show(R.string.open_failed, true);
+    };
+    private static final long REFRONT_DELAY_MS = 1500;
+    private static final long GIVE_UP_DELAY_MS = 3000;
+
+    /** この画面が前に出ていて、終わろうとしていない（見張りが動いてよい）。 */
+    private boolean front() {
+        return !paused && !isFinishing() && !isDestroyed() && !errorShown;
+    }
+
+    /** 「開けない」系の案内（Chrome が無い・オフライン・開けなかった）が出ている。ボタンで開き直すまで見張りは止める。 */
+    private boolean errorShown;
+
+    /**
+     * 見張りを最初の段から予約し直す。Main が前に出ている間は、必ず「頁が前に出る」か「案内が見える」のどちらかにする
+     * （透明の窓のまま止まらない）: 1 秒で案内 → 2.5 秒で頁を出し直す → 5.5 秒で「もう一度開く」。
+     */
+    private void armWatch() {
+        handler.removeCallbacksAndMessages(null);
+        handler.postDelayed(hint, HINT_DELAY_MS);
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (24 * d);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setPadding(pad, pad * 3, pad, pad);
+        root.setBackgroundColor(getColor(R.color.widget_bg));
+        root.setVisibility(android.view.View.INVISIBLE);   // 案内が要るまで透明（show で出す）
+
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(getColor(R.color.widget_text));
+        root.addView(title);
+
+        message = new TextView(this);
+        message.setTextSize(18);
+        message.setTextColor(getColor(R.color.widget_text));
+        message.setLineSpacing(0, 1.3f);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mp.topMargin = pad;
+        root.addView(message, mp);
+
+        open = new Button(this);
+        open.setTextSize(18);
+        open.setMinHeight((int) (56 * d));
+        open.setOnClickListener(v -> tryOpen(true));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.topMargin = pad;
+        root.addView(open, bp);
+
+        setContentView(root);
+        message.setText(R.string.opening);
+        open.setText(R.string.open_retry);
+        open.setVisibility(android.view.View.GONE);
+
+        // 最初の起動（画面の作り直しでない時）は、そのまま頁を開く
+        if (b == null) tryOpen(false);
+    }
+
+    /**
+     * ウィジェットを押した時など（この画面が残っていた時）。
+     * 開く頼みを出している最中なら、もう頁が前に出てくるので何もしない（二重に起こすと開き直して見える）。
+     * 頁が既に前に出ていれば、この画面は呼ばれない（呼ばれた時は singleTask が TWA を片付けた後なので、開き直しが要る）。
+     * ウィジェットの押下は日付などを持たない（Intent は Main を開くだけ）ので、移る先の頁は起動 URL のまま。
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // 住所は出さない（action と、住所付きかだけ）
+        boolean ignore = Bridge.I.isLaunching();
+        Bridge.note("Main の onNewIntent action=" + intent.getAction() + " data付き=" + (intent.getData() != null)
+                + (ignore ? " 起動の最中なので無視" : " 開き直す"));
+        if (ignore) return;
+        launched = false;
+        tryOpen(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        paused = false;
+        Bridge.note("Main の onResume launched=" + launched + " 開く最中=" + Bridge.I.isLaunching()
+                + " 案内=" + (root.getVisibility() == android.view.View.VISIBLE) + " isFinishing=" + isFinishing());
+        // 前に出た＝頁（TWA）が前に居ない。出てくるか案内が見えるまで見張る（ランチャー・最近使ったアプリから戻った時も）
+        if (front()) armWatch();
+    }
+
+    /** 終わる原因の切り分け用: アプリの中から finish() された時だけここを通る（Android が task ごと片付けた時は通らない）。 */
+    @Override
+    public void finish() {
+        StackTraceElement[] st = new Throwable().getStackTrace();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i < Math.min(st.length, 5); i++) sb.append(' ').append(st[i].getClassName()).append('.').append(st[i].getMethodName());
+        Bridge.note("Main の finish() が呼ばれた 呼び出し元=" + sb);
+        super.finish();
+    }
+
+    @Override
+    protected void onStop() {
+        Bridge.note("Main の onStop launched=" + launched + " isFinishing=" + isFinishing() + " taskId=" + getTaskId()
+                + " isTaskRoot=" + isTaskRoot());
+        super.onStop();
+    }
+
+    @Override
+    protected void onPause() {
+        paused = true;
+        handler.removeCallbacksAndMessages(null);
+        Bridge.note("Main の onPause（頁が前に出た・または他へ移った）");
+        super.onPause();
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        Bridge.note("Main の onRestart launched=" + launched);
+        if (launched) {   // 頁から戻ってきた＝アプリを終える
+            returned = true;
+            finish();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        Bridge.note("Main の onDestroy isFinishing=" + isFinishing() + " 頁から戻った=" + returned);
+        // 橋は頁（TWA）が前に出ている間は要る。Main が理由の分からない所で終わった時に外すと、頁が生きたまま
+        // 橋だけ放っておかれる（2026-12-18 試験機）。外すのは、頁から戻って終える時だけ（次の起動でも外れる）
+        if (returned) Bridge.I.release("頁から戻って Main を終えた");
+        super.onDestroy();
+    }
+
+    /** force: 押された時（ネットが無くても開いてみる＝頁が前に覚えた分を出せるかもしれない）。 */
+    private void tryOpen(boolean force) {
+        if (!hasChrome()) {
+            show(R.string.no_chrome, false);
+            return;
+        }
+        if (!force && !online()) {
+            show(R.string.offline, true);
+            return;
+        }
+        // 自前の画面は出さない。1 秒たっても頁が前に出ない時だけ「開いています…」を出す（案内が出ていれば文だけ替える）
+        if (root.getVisibility() == android.view.View.VISIBLE) show(R.string.opening, false);
+        if (front()) armWatch();
+        startOpen();
+    }
+
+    /** 頁（TWA）を開く頼みを出す（Bridge が session ごと作り直す）。 */
+    private void startOpen() {
+        try {
+            Bridge.I.open(this, getString(R.string.start_url), () -> launched = true);
+        } catch (RuntimeException e) {
+            show(R.string.open_failed, true);
+        }
+    }
+
+    private void show(int text, boolean retry) {
+        errorShown = text != R.string.opening;   // 案内（開けない）が出ている間は見張りが文を上書きしない
+        root.setVisibility(android.view.View.VISIBLE);
+        message.setText(text);
+        open.setVisibility(retry ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
+    private boolean online() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        Network n = cm == null ? null : cm.getActiveNetwork();
+        NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+        return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    /** TWA を開ける Chrome があるか（CustomTabsService を持つ Chrome）。 */
+    private boolean hasChrome() {
+        Intent i = new Intent("android.support.customtabs.action.CustomTabsService");
+        for (ResolveInfo r : getPackageManager().queryIntentServices(i, 0)) {
+            if (r.serviceInfo != null && CHROME.contains(r.serviceInfo.packageName)) return true;
+        }
+        return false;
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- アプリアイコンの地（和紙） -->
+    <color name="ic_bg">#FFF3EFE7</color>
+    <!-- ウィジェット（明るい地＝和紙）。暗い地は values-night -->
+    <color name="widget_bg">#FFF3EFE7</color>
+    <color name="widget_text">#FF1F1D1A</color>
+    <color name="widget_sub">#FF5A554D</color>
+</resources>

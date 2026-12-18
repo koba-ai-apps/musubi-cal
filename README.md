@@ -1,0 +1,81 @@
+# むす日（musubi-cal）
+
+家族をむすぶ予定表。作り手のサーバーを通さず、家族の端末どうしで予定をそろえる Web アプリ（PWA）と、それを包む Android アプリ（TWA）です。
+
+- Web 版: https://koba-ai-apps.github.io/musubi-cal/
+- ライセンス: MIT（[LICENSE](LICENSE)）。書体 BIZ UDPGothic は SIL Open Font License（[web/fonts/OFL.txt](web/fonts/OFL.txt)）
+
+## 特徴
+
+- **サーバー無し**: 作り手のサーバーはありません。予定は、ブラウザの通知の仕組み（Web Push）を使って、家族の端末から端末へ直接送ります。届けるのはブラウザ各社の通知の配達（Google の FCM など）だけで、予定はどこかのサーバーに貯まりません。
+- **無料・広告なし**: 使うのにお金はかかりません。広告も、利用状況の収集もありません。
+- **暗号化**: 予定は家族だけが持つ鍵で暗号化し、送った端末の署名を付けて送ります（通知の中身は RFC 8291 の暗号化）。通知の配達の会社にも中身は読めません。
+- **家族を QR コードで招く**: 招く側の端末に出した QR コードを読み取り、両方の端末に出る「確認コード」を見比べてから参加を受け入れます。
+- **暦**: 祝日・六曜・誕生日の表示。リスト・家族・週・月・年の5つの表示。
+- **Android アプリ**: ホーム画面のウィジェット「次の予定」と、予定のリマインダー（通知）。
+- **バックアップ**: 予定を JSON のファイルに書き出し・読み込みできます。
+
+## 使い方
+
+1. スマホ（Android）や PC の Chrome / Edge で https://koba-ai-apps.github.io/musubi-cal/ を開きます（ホーム画面に追加するとアプリのように使えます）。
+2. 家族で最初に使う人は「新しく作る」、もう家族が使っている時は「加わる」を選びます。
+3. **通知を許可**します。予定の受け取りに通知の仕組みを使うので、許可しないと家族の予定が届きません。
+4. 家族を招く時は「設定 › 家族と端末 › 家族を招待」で QR コードを出し、加わる人の端末で読み取ります。両方の端末に出る確認コードが同じなら受け入れます。
+5. PC で使う時は、ブラウザの決まり（CORS）で PC の頁から通知の配達へ直接送れないため、PC の中の小さな「送る係」（`pc-helper/`・Node.js 18 以上）を入れます。入れ方は [pc-helper/README.md](pc-helper/README.md)。
+
+予定は各端末の中（ブラウザの IndexedDB）にだけ保存されます。ブラウザのデータを消すと、その端末の予定も消えます（家族のほかの端末からまた届きます）。念のため、時々「設定」からバックアップを書き出してください。
+
+## 自分で組む方法
+
+### 頁（Web）
+
+`web/` は組み立て不要の静的なファイルです（npm の部品なし）。https で配れる所ならどこにでも置けます。
+
+```sh
+node test/serve.mjs 8080        # 手元で確かめる（http://127.0.0.1:8080/）
+```
+
+このリポジトリは、`main` に push すると GitHub Actions（`.github/workflows/pages.yml`）が試験を通してから `web/` を GitHub Pages へ出します。リポジトリの Settings › Pages で Source を「GitHub Actions」にしてください。
+
+### 試験（Node.js 18 以上・Node 標準だけ）
+
+```sh
+node test/calendar.mjs           # 暦（祝日・六曜・繰り返し）
+node test/crypto.mjs             # Web Push の暗号化と VAPID の署名
+node test/sync_sim.mjs           # 端末3台の同期の約束
+node pc-helper/test_helper.mjs   # PC の送る係
+node test/widget_text.mjs        # 通知の本文をウィジェットが読めるか（javac がある時だけ）
+node test/e2e.mjs                # 画面の結合（Playwright の Chromium が要る）
+```
+
+### Android アプリ（TWA）
+
+道具: JDK 17 以上・Android SDK（platforms/android-35）・Gradle 8.9。初回は部品を Google と Maven Central から取ります。
+
+```sh
+TSUNAGU_URL=https://koba-ai-apps.github.io/musubi-cal/ bash android/build.sh
+```
+
+- 頁の住所（`TSUNAGU_URL`）は組む時に必ず渡します（既定の住所はありません）。自分の置き場で配る時は、その住所に替えてください。
+- パッケージ名は `io.github.kobaaiapps.musubi`。debug の版だけを組み、Android の標準の debug 鍵で署名します。できる物は `android/build/tsunagu-debug.apk` と、鍵の指紋 `android/build/fingerprint.txt` です。
+- アプリと頁をつなぐ（TWA の確かめ・頁とアプリの間の受け渡し・通知をアプリの名前で出す）には、**頁の origin の根**の `/.well-known/assetlinks.json` に、パッケージ名と指紋を書いた Digital Asset Links を置く必要があります。
+
+```json
+[{
+  "relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.use_as_origin"],
+  "target": {"namespace": "android_app", "package_name": "io.github.kobaaiapps.musubi",
+             "sha256_cert_fingerprints": ["<fingerprint.txt の値>"]}
+}]
+```
+
+GitHub Pages のプロジェクトの頁（`https://<組織>.github.io/<リポジトリ>/`）では、origin の根（`https://<組織>.github.io/.well-known/`）に置けません。Android アプリを配る時は、独自ドメインを使うか、組織の `<組織>.github.io` リポジトリに assetlinks.json を置いてください。手元で試す時は `node dev-serve.mjs --package io.github.kobaaiapps.musubi --fingerprint-file android/build/fingerprint.txt` が、`web/` と assetlinks.json を一緒に配ります。
+
+## 中のつくり
+
+| 場所 | 中身 |
+|---|---|
+| `web/` | 頁。`sync/` が同期・暗号化・通知（engine.js・push-crypto.js・group-crypto.js・identity.js）、`ui/` が画面、`sw.js` が通知を受け取るサービスワーカー |
+| `android/` | TWA のアプリ。頁から受け取った暗号化済みの送信を通知の配達へ送る橋・ウィジェット・リマインダー |
+| `pc-helper/` | PC の送る係（127.0.0.1 だけで待ち、許した頁から来た暗号化済みの送信を通知の配達へ送るだけ） |
+| `test/` | 試験。`send.mjs` は試験で使う Node 版の Web Push の送り手 |
+| `design/icons/` | アイコンの元の絵（`node test/make-icons.mjs` で `web/icons/` を作り直す） |
