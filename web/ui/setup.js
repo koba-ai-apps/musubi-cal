@@ -562,6 +562,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
       const pasteField = el('div', 'form-field');
       pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
+      pasteField.appendChild(el('p', 'kit-row-sub join-paste-hint', STR.setup.joinPasteHint));
       const inp = el('input', 'kit-input');
       inp.type = 'text';
       inp.value = st.joinInput;

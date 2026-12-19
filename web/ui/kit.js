@@ -42,6 +42,16 @@ export function textScaleLabel(v) {
   return `${tier} ${n}%`;
 }
 
+export function textScaleSummary(scale) {
+  const s = scale || {};
+  const head = clampTextScale(s.head, 100);
+  const date = clampTextScale(s.date, 100);
+  const event = clampTextScale(s.event, 100);
+  if (head === 100 && date === 100 && event === 100) return STR.set.textNormal;
+  if (head === date && date === event) return STR.set.textScaleSummaryAll(head);
+  return `${STR.set.textScaleShortHead} ${head}%・${STR.set.textScaleShortDate} ${date}%・${STR.set.textScaleShortEvent} ${event}%`;
+}
+
 export function pad(n) {
   return n < 10 ? '0' + n : String(n);
 }
@@ -506,7 +516,25 @@ export function renderInviteContent({
 
   // QR コードと操作ボタン（版3: 確認コードは申し込みが来てから上に出す）
   if (invite) {
+    const canShare = typeof navigator.share === 'function';
     const qrWrap = el('div', 'invite-qr-block');
+
+    if (!recreateWarning) {
+      const stepsBox = el('div', 'invite-steps-box');
+      [STR.setup.inviteStepPhone, canShare ? STR.setup.inviteStepOtherShare : STR.setup.inviteStepOtherCopy].forEach((line) => {
+        const p = el('p', 'invite-step-line');
+        const idx = line.indexOf(': ');
+        if (idx > 0) {
+          p.appendChild(el('strong', 'invite-step-head', line.slice(0, idx + 1)));
+          p.appendChild(document.createTextNode(line.slice(idx + 1)));
+        } else {
+          p.textContent = line;
+        }
+        stepsBox.appendChild(p);
+      });
+      qrWrap.appendChild(stepsBox);
+    }
+
     qrWrap.appendChild(renderQrSvg(invite.qrText, qrSize));
     const mins = Math.max(1, Math.round((new Date(invite.expiresAt).getTime() - Date.now()) / 60000));
     qrWrap.appendChild(el('span', 'kit-row-sub invite-expire', STR.setup.inviteExpire(mins)));
@@ -514,46 +542,68 @@ export function renderInviteContent({
     if (!recreateWarning) {
       const notes = el('div', 'invite-code-notes');
       notes.appendChild(el('p', 'invite-code-note-warn', STR.setup.inviteSecurityNote));
-      notes.appendChild(el('p', 'invite-code-note-sub', STR.setup.invitePcPasteHint));
       qrWrap.appendChild(notes);
-    }
 
-    const rowActs = el('div', 'chip-group invite-qr-actions');
-    const copyBtn = el('button', 'kit-btn', '');
-    copyBtn.type = 'button';
-    copyBtn.appendChild(iconEl('copy', 17));
-    copyBtn.appendChild(document.createTextNode(STR.setup.inviteCopyCode));
-    copyBtn.onclick = async () => {
-      const ok = await copyTextToClipboard(invite.qrText);
-      note(ok ? STR.setup.inviteCopiedToast : STR.setup.inviteCopyErr);
-    };
-    rowActs.appendChild(copyBtn);
+      const actStack = el('div', 'invite-actions-stack');
+      if (canShare) {
+        const shareBtn = el('button', 'kit-btn primary invite-action-main', '');
+        shareBtn.type = 'button';
+        shareBtn.appendChild(iconEl('share', 18));
+        shareBtn.appendChild(document.createTextNode(STR.setup.inviteShareBtn));
+        shareBtn.onclick = async () => {
+          try {
+            await navigator.share({
+              title: STR.setup.inviteShareTitle,
+              text: invite.qrText,
+            });
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            note(STR.setup.inviteCopyErr);
+          }
+        };
+        actStack.appendChild(shareBtn);
+      }
 
-    if (typeof navigator.share === 'function' && !recreateWarning) {
-      const shareBtn = el('button', 'kit-btn', '');
-      shareBtn.type = 'button';
-      shareBtn.appendChild(iconEl('share', 17));
-      shareBtn.appendChild(document.createTextNode(STR.setup.inviteShareBtn));
-      shareBtn.onclick = async () => {
-        try {
-          await navigator.share({
-            title: STR.setup.inviteShareTitle,
-            text: invite.qrText,
-          });
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
-          note(STR.setup.inviteCopyErr);
-        }
+      const copyBlock = el('div', 'invite-copy-block');
+      const copyBtn = el('button', canShare ? 'kit-btn invite-btn-subtle' : 'kit-btn primary invite-action-main', '');
+      copyBtn.type = 'button';
+      copyBtn.appendChild(iconEl('copy', 17));
+      copyBtn.appendChild(document.createTextNode(STR.setup.inviteCopyCode));
+      copyBtn.onclick = async () => {
+        const ok = await copyTextToClipboard(invite.qrText);
+        note(ok ? STR.setup.inviteCopiedToast : STR.setup.inviteCopyErr);
       };
-      rowActs.appendChild(shareBtn);
+      copyBlock.appendChild(copyBtn);
+      copyBlock.appendChild(el('p', 'kit-row-sub invite-copy-hint', STR.setup.inviteCopyHint));
+      actStack.appendChild(copyBlock);
+
+      const reissueBtn = el('button', 'kit-btn invite-btn-reissue', STR.setup.inviteReissue);
+      reissueBtn.type = 'button';
+      reissueBtn.disabled = !!busy;
+      reissueBtn.onclick = onReissue;
+      actStack.appendChild(reissueBtn);
+
+      qrWrap.appendChild(actStack);
+    } else {
+      const rowActs = el('div', 'chip-group invite-qr-actions');
+      const copyBtn = el('button', 'kit-btn', '');
+      copyBtn.type = 'button';
+      copyBtn.appendChild(iconEl('copy', 17));
+      copyBtn.appendChild(document.createTextNode(STR.setup.inviteCopyCode));
+      copyBtn.onclick = async () => {
+        const ok = await copyTextToClipboard(invite.qrText);
+        note(ok ? STR.setup.inviteCopiedToast : STR.setup.inviteCopyErr);
+      };
+      rowActs.appendChild(copyBtn);
+
+      const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
+      reissueBtn.type = 'button';
+      reissueBtn.disabled = !!busy;
+      reissueBtn.onclick = onReissue;
+      rowActs.appendChild(reissueBtn);
+      qrWrap.appendChild(rowActs);
     }
 
-    const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
-    reissueBtn.type = 'button';
-    reissueBtn.disabled = !!busy;
-    reissueBtn.onclick = onReissue;
-    rowActs.appendChild(reissueBtn);
-    qrWrap.appendChild(rowActs);
     container.appendChild(qrWrap);
   } else if (inviteErr) {
     const errCard = el('div', 'join-warn-card');

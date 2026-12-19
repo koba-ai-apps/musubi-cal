@@ -369,12 +369,133 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .kit-range {
   flex: 1 0 100%;
   width: 100%;
-  height: 36px;
-  min-height: 36px;
+  height: 44px;
+  min-height: 44px;
   margin: 2px 0 0;
   accent-color: var(--accent);
   cursor: pointer;
   background: transparent;
+}
+
+/* 設定: 文字の大きさ行と子ページ見本 */
+.text-scale-nav-row .kit-row-main {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+.text-scale-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+  text-align: right;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.text-scale-summary-part {
+  display: inline-block;
+  white-space: nowrap;
+}
+.ts-prev-row {
+  align-items: center;
+  gap: 10px;
+}
+.ts-prev-tag {
+  flex-shrink: 0;
+  min-width: 48px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--pad);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.25;
+}
+.ts-prev-sample {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.ts-prev-month {
+  font-size: calc(14.5px * var(--z-head));
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--fg);
+}
+.ts-prev-dow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: calc(12px * var(--z-head));
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.ts-prev-dow .sun {
+  color: var(--sun);
+}
+.ts-prev-dow .sat {
+  color: var(--sat);
+}
+.ts-prev-daynum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(24px * var(--z-date));
+  height: calc(24px * var(--z-date));
+  padding: 0 calc(4px * var(--z-date));
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: calc(14px * var(--z-date));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.ts-prev-rokuyo {
+  font-size: calc(11px * var(--z-date));
+  color: var(--muted);
+  line-height: 1.2;
+}
+.ts-prev-holiday {
+  font-size: calc(11px * var(--z-date));
+  color: var(--sun);
+  font-weight: 700;
+  line-height: 1.2;
+}
+.ts-prev-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--ec, var(--accent));
+  color: #ffffff;
+  font-size: calc(12px * var(--z-event));
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.text-scale-foot {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.text-scale-note {
+  margin: 0;
+  padding: 0 4px;
+}
+.text-scale-reset-btn {
+  width: 100%;
+}
+.text-scale-reset-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* ピル型トグルスイッチ（擬似要素の縦中央を translateY(-50%) で厳密保証） */
@@ -2923,19 +3044,84 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
 }
 .invite-expire {
   text-align: center;
 }
+.invite-steps-box {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.invite-step-line {
+  margin: 0;
+  font-size: calc(13px * var(--z));
+  line-height: 1.4;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.invite-step-head {
+  font-weight: 700;
+}
+.invite-actions-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+}
+.invite-actions-stack .kit-btn {
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+.invite-action-main {
+  min-height: 46px;
+}
+.invite-copy-block {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.invite-btn-subtle {
+  min-height: 44px;
+  background: var(--card);
+  border: 1.5px solid var(--control-line);
+  color: var(--fg);
+  font-weight: 400;
+}
+.invite-copy-hint {
+  margin: 0;
+  text-align: center;
+  font-size: calc(12.5px * var(--z));
+  line-height: 1.35;
+  color: var(--muted);
+}
+.invite-btn-reissue {
+  min-height: 44px;
+}
 .invite-qr-actions {
   justify-content: center;
   width: 100%;
 }
+.join-paste-hint {
+  margin: 0 0 2px;
+  font-size: calc(13px * var(--z));
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .invite-code-notes {
   width: 100%;
-  padding: 10px 12px;
+  padding: 8px 11px;
   border-radius: 10px;
   background: var(--pad);
   border: 1px solid var(--line);

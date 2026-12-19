@@ -44,8 +44,8 @@ android {
         applicationId "io.github.kobaaiapps.musubi"
         minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
         targetSdk 34       // android-cal・明かり・アンプと同じ
-        versionCode 7
-        versionName "1.0.6"
+        versionCode 8
+        versionName "1.0.7"
         manifestPlaceholders = [tsunaguHost: startHost]
         resValue "string", "start_url", startUri.toString()
         resValue "string", "asset_statements", assetStatements.replace('"', '\\"')

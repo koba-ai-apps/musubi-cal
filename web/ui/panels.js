@@ -30,6 +30,7 @@ import {
   TEXT_SCALE_MIN,
   TEXT_SCALE_STEP,
   textScaleLabel,
+  textScaleSummary,
   THEME_ORDER,
   THEME_PREVIEW,
   todayDate,
@@ -1436,6 +1437,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       render(body) {
         const { settings, members, devices, syncStatus } = getState();
         const wrap = el('div', 'kit-set-wrap');
+        let alive = true;
+        addCleanup(() => { alive = false; });
 
         // ---- セクション1: 見た目と表示 ----
         wrap.appendChild(el('div', 'kit-sec', STR.set.secLook));
@@ -1502,51 +1505,25 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         svRow.appendChild(svMain);
         lookCard.appendChild(svRow);
 
-        // 文字の大きさのスライダー3本（見出し・日付・予定・70〜140%・5%刻み・離した時に保存）
+        // 文字の大きさ（子ページ「文字の大きさ」へ）
         const scaleState = resolveTextScale(settings);
-        [
-          { key: 'head', label: STR.set.textScaleHead, sub: STR.set.textScaleHeadSub },
-          { key: 'date', label: STR.set.textScaleDate, sub: STR.set.textScaleDateSub },
-          { key: 'event', label: STR.set.textScaleEvent, sub: STR.set.textScaleEventSub },
-        ].forEach(({ key, label, sub }) => {
-          const row = el('div', 'kit-row kit-row-range');
-          const main = el('div', 'kit-row-main');
-          main.appendChild(el('span', 'kit-row-label', label));
-          main.appendChild(el('span', 'kit-row-sub', sub));
-          const valEl = el('span', 'kit-range-val', textScaleLabel(scaleState[key]));
-          valEl.dataset.scaleVal = key;
-
-          const slider = document.createElement('input');
-          slider.type = 'range';
-          slider.className = 'kit-range';
-          slider.min = String(TEXT_SCALE_MIN);
-          slider.max = String(TEXT_SCALE_MAX);
-          slider.step = String(TEXT_SCALE_STEP);
-          slider.value = String(scaleState[key]);
-          slider.dataset.scaleKey = key;
-          slider.setAttribute('aria-label', label);
-
-          slider.addEventListener('input', () => {
-            const nextVal = clampTextScale(slider.value, 100);
-            scaleState[key] = nextVal;
-            valEl.textContent = textScaleLabel(nextVal);
-            if (typeof onPreviewTextScale === 'function') {
-              onPreviewTextScale(Object.assign({}, scaleState));
-            }
-          });
-
-          slider.addEventListener('change', async () => {
-            const nextVal = clampTextScale(slider.value, 100);
-            scaleState[key] = nextVal;
-            valEl.textContent = textScaleLabel(nextVal);
-            await store.setSettings({ textScale: Object.assign({}, scaleState) });
-          });
-
-          row.appendChild(main);
-          row.appendChild(valEl);
-          row.appendChild(slider);
-          lookCard.appendChild(row);
+        const tsBtn = el('button', 'kit-row clickable text-scale-nav-row');
+        tsBtn.type = 'button';
+        tsBtn.dataset.settingsRow = 'text-scale';
+        const tsMain = el('span', 'kit-row-main');
+        tsMain.appendChild(el('span', 'kit-row-label', STR.set.textScaleRow));
+        tsBtn.appendChild(tsMain);
+        const tsVal = el('span', 'kit-row-val text-scale-summary');
+        const summaryText = textScaleSummary(scaleState);
+        const summaryParts = summaryText.split('・');
+        summaryParts.forEach((part, idx) => {
+          const sp = el('span', 'text-scale-summary-part', idx < summaryParts.length - 1 ? `${part}・` : part);
+          tsVal.appendChild(sp);
         });
+        tsBtn.appendChild(tsVal);
+        tsBtn.appendChild(el('span', 'kit-chev', '›'));
+        tsBtn.onclick = () => pushTextScaleSubpage();
+        lookCard.appendChild(tsBtn);
 
         // 六曜・祝日・誕生日・月表示の時刻
         [
@@ -1785,6 +1762,154 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         appCard.appendChild(licRow);
 
         wrap.appendChild(appCard);
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ---- 設定子ページ: 文字の大きさ ----
+  function pushTextScaleSubpage() {
+    push({
+      kind: 'settings-sub',
+      title: STR.set.textScaleTitle,
+      render(body) {
+        const { settings } = getState();
+        const scaleState = resolveTextScale(settings);
+        const wrap = el('div', 'kit-set-wrap');
+
+        // 上部: 見出し・日付・予定の見本
+        wrap.appendChild(el('div', 'kit-sec', STR.set.textScalePreviewSec));
+        const previewCard = el('div', 'kit-card text-scale-preview');
+
+        // 見出しの見本行
+        const headRow = el('div', 'kit-row ts-prev-row');
+        headRow.appendChild(el('span', 'ts-prev-tag', STR.set.textScaleShortHead));
+        const headSample = el('div', 'ts-prev-sample ts-prev-head');
+        headSample.appendChild(el('span', 'ts-prev-month', STR.set.textScalePreviewMonth));
+        const dowSample = el('span', 'ts-prev-dow');
+        STR.dow.forEach((d, idx) => {
+          dowSample.appendChild(el('span', idx === 0 ? 'sun' : idx === 6 ? 'sat' : '', d));
+        });
+        headSample.appendChild(dowSample);
+        headRow.appendChild(headSample);
+        previewCard.appendChild(headRow);
+
+        // 日付の見本行
+        const dateRow = el('div', 'kit-row ts-prev-row');
+        dateRow.appendChild(el('span', 'ts-prev-tag', STR.set.textScaleShortDate));
+        const dateSample = el('div', 'ts-prev-sample ts-prev-date');
+        dateSample.appendChild(el('span', 'ts-prev-daynum', STR.set.textScalePreviewDay));
+        dateSample.appendChild(el('span', 'ts-prev-rokuyo', STR.set.textScalePreviewRokuyo));
+        dateSample.appendChild(el('span', 'ts-prev-holiday', STR.set.textScalePreviewHoliday));
+        dateRow.appendChild(dateSample);
+        previewCard.appendChild(dateRow);
+
+        // 予定の見本行
+        const evRow = el('div', 'kit-row ts-prev-row');
+        evRow.appendChild(el('span', 'ts-prev-tag', STR.set.textScaleShortEvent));
+        const evSample = el('div', 'ts-prev-sample ts-prev-event');
+        const chip1 = el('span', 'ts-prev-chip', STR.set.textScalePreviewEvent1);
+        chip1.style.setProperty('--ec', '#2f6db5');
+        const chip2 = el('span', 'ts-prev-chip', STR.set.textScalePreviewEvent2);
+        chip2.style.setProperty('--ec', '#b4472f');
+        evSample.appendChild(chip1);
+        evSample.appendChild(chip2);
+        evRow.appendChild(evSample);
+        previewCard.appendChild(evRow);
+
+        wrap.appendChild(previewCard);
+
+        // スライダー3本
+        wrap.appendChild(el('div', 'kit-sec', STR.set.textScaleSlidersSec));
+        const slidersCard = el('div', 'kit-card');
+        const sliderRefs = {};
+        const resetBtn = el('button', 'kit-btn text-scale-reset-btn', STR.set.textScaleReset);
+        resetBtn.type = 'button';
+
+        function syncResetBtn() {
+          resetBtn.disabled = scaleState.head === 100 && scaleState.date === 100 && scaleState.event === 100;
+        }
+
+        async function commitScale() {
+          const next = Object.assign({}, scaleState);
+          const curState = getState();
+          if (curState && curState.settings) {
+            curState.settings = Object.assign({}, curState.settings, { textScale: next });
+          }
+          await store.setSettings({ textScale: next });
+          await refresh();
+        }
+
+        [
+          { key: 'head', label: STR.set.textScaleHead, sub: STR.set.textScaleHeadSub },
+          { key: 'date', label: STR.set.textScaleDate, sub: STR.set.textScaleDateSub },
+          { key: 'event', label: STR.set.textScaleEvent, sub: STR.set.textScaleEventSub },
+        ].forEach(({ key, label, sub }) => {
+          const row = el('div', 'kit-row kit-row-range');
+          const main = el('div', 'kit-row-main');
+          main.appendChild(el('span', 'kit-row-label', label));
+          main.appendChild(el('span', 'kit-row-sub', sub));
+          const valEl = el('span', 'kit-range-val', textScaleLabel(scaleState[key]));
+          valEl.dataset.scaleVal = key;
+
+          const slider = document.createElement('input');
+          slider.type = 'range';
+          slider.className = 'kit-range';
+          slider.min = String(TEXT_SCALE_MIN);
+          slider.max = String(TEXT_SCALE_MAX);
+          slider.step = String(TEXT_SCALE_STEP);
+          slider.value = String(scaleState[key]);
+          slider.dataset.scaleKey = key;
+          slider.setAttribute('aria-label', label);
+
+          slider.addEventListener('input', () => {
+            const nextVal = clampTextScale(slider.value, 100);
+            scaleState[key] = nextVal;
+            valEl.textContent = textScaleLabel(nextVal);
+            syncResetBtn();
+            if (typeof onPreviewTextScale === 'function') {
+              onPreviewTextScale(Object.assign({}, scaleState));
+            }
+          });
+
+          slider.addEventListener('change', async () => {
+            const nextVal = clampTextScale(slider.value, 100);
+            scaleState[key] = nextVal;
+            valEl.textContent = textScaleLabel(nextVal);
+            syncResetBtn();
+            await commitScale();
+          });
+
+          sliderRefs[key] = { slider, valEl };
+          row.appendChild(main);
+          row.appendChild(valEl);
+          row.appendChild(slider);
+          slidersCard.appendChild(row);
+        });
+
+        wrap.appendChild(slidersCard);
+
+        const foot = el('div', 'text-scale-foot');
+        foot.appendChild(el('p', 'kit-row-sub text-scale-note', STR.set.textScaleDeviceNote));
+        resetBtn.onclick = async () => {
+          scaleState.head = 100;
+          scaleState.date = 100;
+          scaleState.event = 100;
+          Object.keys(sliderRefs).forEach((k) => {
+            sliderRefs[k].slider.value = '100';
+            sliderRefs[k].valEl.textContent = textScaleLabel(100);
+          });
+          syncResetBtn();
+          if (typeof onPreviewTextScale === 'function') {
+            onPreviewTextScale(Object.assign({}, scaleState));
+          }
+          await commitScale();
+          note(STR.set.textScaleResetDone);
+        };
+        syncResetBtn();
+        foot.appendChild(resetBtn);
+        wrap.appendChild(foot);
+
         body.appendChild(wrap);
       },
     });
