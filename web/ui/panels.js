@@ -25,6 +25,7 @@ import {
   repeatSummary,
   resolveTextScale,
   syncStatusPresentation,
+  syncTempDeviceNameAfterPick,
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
   TEXT_SCALE_STEP,
@@ -1668,8 +1669,6 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         applySettingsSync(syncStatus);
 
         if (typeof store.on === 'function') {
-          let alive = true;
-          addCleanup(() => { alive = false; });
           addCleanup(store.on('sync', async (nextSync) => {
             const cur = nextSync || (await store.syncStatus());
             if (!alive) return;
@@ -1800,6 +1799,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       isFamilySubpage: true,
       title: STR.set.familyRow,
       render(body) {
+        let alive = true;
+        addCleanup(() => { alive = false; });
         const { members, devices, byId, syncStatus } = getState();
         const wrap = el('div', 'kit-set-wrap');
 
@@ -1910,8 +1911,6 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         wrap.appendChild(helperHost);
 
         if (typeof store.on === 'function') {
-          let alive = true;
-          addCleanup(() => { alive = false; });
           addCleanup(store.on('sync', async (nextSync) => {
             const cur = nextSync || (await store.syncStatus());
             if (!alive) return;
@@ -1955,6 +1954,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const devById = {};
         devices.forEach((x) => { devById[x.id] = x; });
         let openConfirmId = null;
+        let closeThisRename = null;
         const confirmClosers = {};
 
         devices.forEach((d) => {
@@ -1972,15 +1972,135 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             const dateText = formatDateFullJp(d.invitedAt);
             main.appendChild(el('span', 'kit-row-sub device-invited-meta', STR.set.deviceInvitedBy(inviterName, dateText)));
           }
+          if (!d.isThis) {
+            main.appendChild(el('span', 'kit-row-sub device-rename-other-note', STR.set.deviceRenameOtherNote));
+          }
           row.appendChild(main);
           entry.appendChild(row);
 
           if (d.isThis) {
             row.classList.add('device-this-row');
+            const actWrap = el('div', 'device-this-actions');
+            const renameBtn = el('button', 'kit-btn device-rename-btn', STR.set.deviceRenameBtn);
+            renameBtn.type = 'button';
             const ownerBtn = el('button', 'kit-btn device-owner-btn', STR.set.deviceChangeOwnerBtn);
             ownerBtn.type = 'button';
             ownerBtn.onclick = () => pushChangeOwnerSubpage(d);
-            row.appendChild(ownerBtn);
+            actWrap.appendChild(renameBtn);
+            actWrap.appendChild(ownerBtn);
+            row.appendChild(actWrap);
+
+            const renameBox = el('div', 'device-rename-box');
+            renameBox.hidden = true;
+            entry.appendChild(renameBox);
+
+            const closeRename = () => {
+              renameBox.hidden = true;
+              renameBox.textContent = '';
+              renameBtn.hidden = false;
+            };
+            closeThisRename = closeRename;
+
+            renameBtn.onclick = () => {
+              if (openConfirmId && confirmClosers[openConfirmId]) {
+                confirmClosers[openConfirmId]();
+              }
+              renameBtn.hidden = true;
+              renameBox.textContent = '';
+
+              const inputId = `device-rename-input-${d.id}`;
+              const head = el('div', 'device-rename-head');
+              const lbl = document.createElement('label');
+              lbl.className = 'form-label';
+              lbl.htmlFor = inputId;
+              lbl.textContent = STR.set.deviceRenameLabel;
+              const countEl = el('span', 'device-rename-count', '');
+              head.appendChild(lbl);
+              head.appendChild(countEl);
+              renameBox.appendChild(head);
+
+              const inp = document.createElement('input');
+              inp.id = inputId;
+              inp.type = 'text';
+              inp.className = 'kit-input device-rename-input';
+              inp.maxLength = 40;
+              inp.value = d.name || '';
+              inp.placeholder = STR.set.deviceRenamePlaceholder;
+              renameBox.appendChild(inp);
+
+              const errEl = el('div', 'form-err');
+              errEl.hidden = true;
+              renameBox.appendChild(errEl);
+
+              const syncCount = () => {
+                const len = Array.from(inp.value).length;
+                countEl.textContent = STR.set.deviceRenameCounter(len, 40);
+                countEl.classList.toggle('is-over', len > 40);
+              };
+              syncCount();
+              inp.addEventListener('input', () => {
+                syncCount();
+                errEl.hidden = true;
+              });
+
+              const rActs = el('div', 'device-rename-actions');
+              const saveBtn = el('button', 'kit-btn primary', STR.save);
+              saveBtn.type = 'button';
+              const cancelBtn = el('button', 'kit-btn', STR.set.deviceRenameCancel);
+              cancelBtn.type = 'button';
+              rActs.appendChild(saveBtn);
+              rActs.appendChild(cancelBtn);
+              renameBox.appendChild(rActs);
+
+              let saving = false;
+              async function submitRename() {
+                if (saving) return;
+                if (typeof store.renameDevice !== 'function') {
+                  errEl.textContent = STR.set.deviceRenameUnavailable;
+                  errEl.hidden = false;
+                  return;
+                }
+                saving = true;
+                saveBtn.disabled = true;
+                cancelBtn.disabled = true;
+                errEl.hidden = true;
+                const trimmedNext = inp.value.trim();
+                const changed = trimmedNext !== d.name;
+                try {
+                  await store.renameDevice(inp.value);
+                  if (changed) note(STR.set.deviceRenameDone);
+                  await refresh();
+                  if (alive) renderCurrent(null);
+                } catch (err) {
+                  errEl.textContent = (err && err.message) || STR.set.deviceRenameErr;
+                  errEl.hidden = false;
+                  saving = false;
+                  saveBtn.disabled = false;
+                  cancelBtn.disabled = false;
+                  try { inp.focus(); } catch (_) {}
+                }
+              }
+
+              saveBtn.onclick = submitRename;
+              cancelBtn.onclick = closeRename;
+              inp.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRename();
+                }
+              });
+
+              renameBox.hidden = false;
+              try {
+                inp.focus();
+                renameBox.scrollIntoView({ block: 'nearest' });
+              } catch (_) {}
+            };
           } else {
             const rmBtn = el('button', 'kit-btn danger-sm', STR.remove);
             rmBtn.type = 'button';
@@ -2000,6 +2120,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             confirmClosers[d.id] = closeThisConfirm;
 
             rmBtn.onclick = () => {
+              if (closeThisRename) closeThisRename();
               if (openConfirmId && openConfirmId !== d.id && confirmClosers[openConfirmId]) {
                 confirmClosers[openConfirmId]();
               }
@@ -3064,10 +3185,12 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           onSelectExisting: async (target) => {
             const latest = await store.members();
             const tempMe = latest.find((m) => m.isMe);
+            const tempMeName = tempMe ? tempMe.name : '';
             await store.setMe(target.id);
             if (tempMe && tempMe.id && tempMe.id !== target.id && typeof store.removeMember === 'function') {
               try { await store.removeMember(tempMe.id); } catch (_) {}
             }
+            await syncTempDeviceNameAfterPick(store, target.name, tempMeName);
             try { localStorage.removeItem('tsunagu.needPickSelf'); } catch (_) {}
             note(STR.setup.pickSelfDoneToast(target.name));
             await refresh();
@@ -3076,6 +3199,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           onSelectNew: async ({ name, color }) => {
             const latest = await store.members();
             const tempMe = latest.find((m) => m.isMe);
+            const tempMeName = tempMe ? tempMe.name : '';
             await store.saveMember({
               id: tempMe ? tempMe.id : null,
               name,
@@ -3084,6 +3208,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               hasDevice: true,
               birthday: tempMe ? (tempMe.birthday || null) : null,
             });
+            await syncTempDeviceNameAfterPick(store, name, tempMeName);
             try { localStorage.removeItem('tsunagu.needPickSelf'); } catch (_) {}
             note(STR.setup.pickSelfDoneToast(name));
             await refresh();

@@ -8,6 +8,7 @@ import {
   makeSwitchRow,
   note,
   renderInviteContent,
+  syncTempDeviceNameAfterPick,
   THEME_ORDER,
   THEME_PREVIEW,
   VIEW_ORDER,
@@ -491,10 +492,12 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         onSelectExisting: async (target) => {
           const latest = await store.members();
           const tempMe = latest.find((m) => m.isMe);
+          const tempMeName = tempMe ? tempMe.name : '';
           await store.setMe(target.id);
           if (tempMe && tempMe.id && tempMe.id !== target.id && typeof store.removeMember === 'function') {
             try { await store.removeMember(tempMe.id); } catch (_) {}
           }
+          await syncTempDeviceNameAfterPick(store, target.name, tempMeName);
           try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
           st.name = target.name;
           st.color = target.color;
@@ -507,6 +510,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         onSelectNew: async ({ name, color }) => {
           const latest = await store.members();
           const tempMe = latest.find((m) => m.isMe);
+          const tempMeName = tempMe ? tempMe.name : '';
           await store.saveMember({
             id: tempMe ? tempMe.id : null,
             name,
@@ -515,6 +519,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
             hasDevice: true,
             birthday: tempMe ? (tempMe.birthday || null) : null,
           });
+          await syncTempDeviceNameAfterPick(store, name, tempMeName);
           try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
           st.name = name;
           st.color = color;

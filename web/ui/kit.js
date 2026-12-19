@@ -794,3 +794,45 @@ export function buildPickSelfContent({ members, initialName = '', initialColor =
   syncUi();
   return wrap;
 }
+
+export function defaultDeviceNameFor(memberName, kind) {
+  const suffix = kind === 'pc' ? STR.set.deviceKindPcLabel : STR.set.deviceKindPhoneLabel;
+  const base = String(memberName || '').trim();
+  if (!base) return suffix;
+  const tail = `の${suffix}`;
+  const full = `${base}${tail}`;
+  if (Array.from(full).length <= 40) return full;
+  const keep = Math.max(0, 40 - Array.from(tail).length);
+  return Array.from(base).slice(0, keep).join('') + tail;
+}
+
+export function isAutoTempDeviceName(device, tempMemberName = '') {
+  if (!device) return false;
+  const cur = String(device.name || '').trim();
+  if (!cur) return true;
+  const suffix = device.kind === 'pc' ? STR.set.deviceKindPcLabel : STR.set.deviceKindPhoneLabel;
+  const tempCandidates = new Set([
+    suffix,
+    `${STR.setup.profileTempName}の${suffix}`,
+    `自分の${suffix}`,
+    '新しい端末',
+  ]);
+  const tm = String(tempMemberName || '').trim();
+  if (tm) tempCandidates.add(`${tm}の${suffix}`);
+  return tempCandidates.has(cur);
+}
+
+export async function syncTempDeviceNameAfterPick(store, memberName, tempMemberName = '') {
+  if (!store || typeof store.renameDevice !== 'function' || typeof store.devices !== 'function') return false;
+  const devs = await store.devices().catch(() => []);
+  const thisDev = Array.isArray(devs) ? devs.find((d) => d.isThis) : null;
+  if (!thisDev || !isAutoTempDeviceName(thisDev, tempMemberName)) return false;
+  const nextName = defaultDeviceNameFor(memberName, thisDev.kind);
+  if (!nextName || nextName === thisDev.name) return false;
+  try {
+    await store.renameDevice(nextName);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}

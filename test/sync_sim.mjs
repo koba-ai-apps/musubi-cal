@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.5', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.5', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.6', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.6', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2905,6 +2905,44 @@ await t('64 送る係の有無: 無い（PC）＝案内を出す・Windows だ�
   up = true;
   await tr.probeHelper();
   assert.deepEqual(helperStatusOf(tr.state(), { platform: 'Windows' }), { route: 'pc', needed: false, windows: true, downloadUrl: HELPER_DOWNLOAD_URL });
+});
+
+// ---------- 2026-12-19: この端末の名前を付け直す（Store.renameDevice・画面の直し13） ----------
+await t('65 renameDevice: 前後の空白を取って付け直し、ほかの端末の devices() にも届く。{type:device} の change。同じ名前は何もしない。空・41字以上・家族に入る前は Error', async () => {
+  const n = new Net();
+  const a = await createFamily(n, 'パパ', '#2f6db5');
+  const fired = [];
+  const { X: b } = await joinFamily(n, a, '新しい家族', '#b4472f', { engineOpts: { emit: (type, p) => fired.push([type, p && p.type]) } });
+  const { X: c } = await joinFamily(n, a, 'ゆい', '#2d7a35');
+  await settle(n);
+  const bId = await b.id();
+  assert.equal((await a.page.devices()).find((x) => x.id === bId).name, '新しい家族のスマホ', '加わった時の仮の名前');
+
+  fired.length = 0;
+  const d = await b.page.renameDevice('  ママのスマホ　');
+  await settle(n);
+  assert.equal(d.id, bId); assert.equal(d.isThis, true); assert.equal(d.name, 'ママのスマホ', '前後の空白（全角も）を取る');
+  assert.ok(fired.some(([ty, k]) => ty === 'change' && k === 'device'), '{type:device} の change');
+  for (const x of [a, b, c]) assert.equal((await x.page.devices()).find((y) => y.id === bId).name, 'ママのスマホ', `${x.name}: 新しい名前`);
+  // 同じ名前は何もしない（change も来ない）
+  fired.length = 0;
+  assert.equal((await b.page.renameDevice('ママのスマホ')).name, 'ママのスマホ');
+  assert.ok(!fired.some(([ty]) => ty === 'change'), '同じ名前は change が来ない');
+  // 40字（絵文字は1字）まで通る・41字・空・空白だけ・字でない物は Error（何も変わらない）
+  const forty = '🙂' + 'あ'.repeat(39);
+  assert.equal((await b.page.renameDevice(forty)).name, forty);
+  await settle(n);
+  for (const bad of ['あ'.repeat(41), '', '   ', null, 12]) await assert.rejects(b.page.renameDevice(bad), /1〜40字で付けてください/);
+  assert.equal((await a.page.devices()).find((y) => y.id === bId).name, forty, 'Error の後も変わらない');
+  // 送り直しても戻らない（本人の署名つきの記録）・全員が同じ中身
+  T.ms += 6 * 60000;
+  await b.page.onOpen(); await c.page.onOpen(); await settle(n);
+  assert.equal((await c.page.devices()).find((y) => y.id === bId).name, forty);
+  await sameState([a, b, c]);
+  // 家族に入る前は付け直す記録が無い
+  const D = new Device(new Net(), 'D', {});
+  await D.page.saveMember({ name: 'D', color: '#445566', isMe: true });
+  await assert.rejects(D.page.renameDevice('Dのスマホ'), /まだ家族に入っていません/);
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

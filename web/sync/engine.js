@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.0.6';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -2190,6 +2190,25 @@ export function createEngine(env) {
     return pubMember(target, target.id, hasDev);
   }
 
+  /**
+   * この端末の名前を付け直す（2026-12-19・画面の直し13）。前後の空白を取り、1〜40字（字は見た目の1字＝code point で数える）。
+   * 自分の端末の記録を署名つきで家族へ回す（setMe と同じ道・ほかの端末の名前は本人でないので変えられない）。同じ名前なら何もしない
+   */
+  async function renameDevice(name) {
+    const v = typeof name === 'string' ? name.trim() : '';
+    const len = [...v].length;
+    if (len < 1 || len > 40) throw new Error('1〜40字で付けてください');
+    const self = (await getGroup()) ? await ensureSelf() : null;
+    const rec = self ? await st.get('devices', self.deviceId) : null;
+    if (!rec || rec.removed) throw new Error('この端末はまだ家族に入っていません');
+    if (rec.name !== v) {
+      const { hlc, dev, ...rest } = rec;
+      await commit('dev', 'devices', { ...rest, name: v });
+      fire('change', { type: 'device' });
+    }
+    return (await devices()).find((d) => d.isThis);
+  }
+
   async function events(from, to) {
     const recs = (await st.getAll('events')).filter((r) => !r.deleted);
     const bases = [];
@@ -2638,6 +2657,7 @@ export function createEngine(env) {
     completeSetup, removeMember, setMe, dismissConflict, pendingJoins, acceptJoin, rejectJoin,
     recreateFamily, rejoinWithQr, // 版4
     alarms, // 版5: リマインダーの時刻の一覧
+    renameDevice, // 2026-12-19: この端末の名前を付け直す
     appInfo: () => Promise.resolve({ version: APP_VERSION, buildDate: BUILD_DATE }),
     checkUpdate: () => Promise.resolve({ latest: APP_VERSION, hasUpdate: false, url: '' }),
     comments: noList, addComment: noList, photos: noList,
