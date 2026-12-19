@@ -2,7 +2,7 @@
 import { b64u, unb64u } from './push-crypto.js';
 import { createEngine, makeLocalLock } from './engine.js';
 import { createIdbStorage } from './storage.js';
-import { createPageTransport } from './transport.js';
+import { createPageTransport, helperStatusOf } from './transport.js';
 
 const SW_URL = new URL('../sw.js', import.meta.url);
 const PERMISSION_WAIT_MS = 20000;
@@ -158,6 +158,12 @@ export async function createPageStore({ bridge, emit }) {
   const store = { ...engine };
   store.devices = async () => { await lazySub().catch(() => {}); return engine.devices(); };
   store.syncStatus = async () => { await lazySub().catch(() => {}); return engine.syncStatus(); };
+  /** 約束への足し（2026-12-19）: 送る道（アプリの橋・PC の送る係）の有無。recheck で送る係に聞き直す（入れた後に画面へ戻った時など） */
+  store.helperStatus = async ({ recheck = false } = {}) => {
+    if (!bridge.getPort() && (recheck || transport.state() === 'unknown')) await transport.probeHelper();
+    const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    return helperStatusOf(transport.state(), { inApp: inApp(), platform });
+  };
   // 設定のリマインダーの入り切り（notify.beforeEvent）で、予約し直す
   store.setSettings = async (patch) => { const r = await engine.setSettings(patch); scheduleWidget(); return r; };
   /** 約束への足し: 通知の許可を聞いて購読する（利用者の操作の中で呼ぶ）。戻り値は許可の状態 */

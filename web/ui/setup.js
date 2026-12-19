@@ -3,6 +3,7 @@ import { STR } from './strings.js';
 import { ICONS } from './icons.js';
 import {
   buildJoinStatusCard,
+  buildPickSelfContent,
   el,
   makeSwitchRow,
   note,
@@ -11,6 +12,8 @@ import {
   THEME_PREVIEW,
   VIEW_ORDER,
 } from './kit.js';
+
+const NEED_PICK_SELF_KEY = 'tsunagu.needPickSelf';
 
 export function renderSetup({ root, store, settings, members, applyTheme, onDone }) {
   const me = members.find((m) => m.isMe) || members[0] || { id: null, name: '', color: '#b4472f', isMe: true, hasDevice: true, birthday: null };
@@ -32,6 +35,11 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     joining: null,
     wasWaitingJoin: false,
     joinedOk: false,
+    usedTempProfile: false,
+    pickMemberStage: false,
+    pickMembers: [],
+    pickBusy: false,
+    pickedExistingMember: false,
     cameraStream: null,
     cameraActive: false,
     cameraStarting: false,
@@ -119,7 +127,15 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       st.joinedOk = true;
       stopCamera();
       note(STR.setup.joinAcceptedToast);
-      st.step = 4;
+      const latest = typeof store.members === 'function' ? await store.members().catch(() => []) : [];
+      if (disposed) return true;
+      if (Array.isArray(latest) && latest.some((m) => !m.isMe)) {
+        st.pickMemberStage = true;
+        st.pickMembers = latest;
+        st.step = 3;
+      } else {
+        st.step = 4;
+      }
       draw();
       return true;
     }
@@ -144,6 +160,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       },
       onConfirmLater: async () => {
         stopCamera();
+        try { localStorage.setItem(NEED_PICK_SELF_KEY, '1'); } catch (_) {}
         if (typeof store.confirmJoin === 'function') {
           await store.confirmJoin();
         }
@@ -168,7 +185,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       if (st.step === 3 && st.mode === 'create') {
         await refreshInviteState();
         if (!disposed) draw();
-      } else if (st.step === 3 && st.mode === 'join') {
+      } else if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
         const advanced = await refreshJoinState();
         if (!advanced && !disposed) {
           if ((st.cameraActive || st.cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
@@ -264,7 +281,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     if (st.step === 3 && st.mode === 'create') {
       await refreshInviteState({ createIfMissing: true });
       if (disposed) return;
-    } else if (st.step === 3 && st.mode === 'join') {
+    } else if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
       const advanced = await refreshJoinState();
       if (advanced || disposed) return;
     }
@@ -277,7 +294,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
     // 上部バー（戻る・ステップ名）
     const top = el('div', 'setup-top');
-    if (st.step > 0 && st.step < 6) {
+    if (st.step > 0 && st.step < 6 && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
       const backBtn = el('button', 'panel-close', `‹ ${STR.back}`);
       backBtn.type = 'button';
       backBtn.onclick = () => {
@@ -334,6 +351,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     } else if (st.step === 1) {
       body.appendChild(el('h1', 'setup-h1', STR.setup.profileTitle));
       body.appendChild(el('p', 'setup-lead', STR.setup.profileLead));
+      body.appendChild(el('p', 'setup-note-box', STR.setup.profileSkipJoinHint));
 
       const nameField = el('label', 'form-field');
       nameField.appendChild(el('span', 'form-label', STR.setup.profileName));
@@ -368,6 +386,12 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       btnCreate.appendChild(el('b', '', STR.setup.familyCreateTitle));
       btnCreate.appendChild(el('span', '', STR.setup.familyCreateDesc));
       btnCreate.onclick = () => {
+        if (st.usedTempProfile && !st.name.trim()) {
+          st.err = STR.setup.profileErrNameForCreate;
+          st.step = 1;
+          draw();
+          return;
+        }
         st.mode = 'create';
         st.step = 3;
         st.inviteErr = '';
@@ -457,6 +481,52 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         },
       });
       body.appendChild(invBox);
+    } else if (st.step === 3 && st.mode === 'join' && st.pickMemberStage) {
+      body.appendChild(el('h1', 'setup-h1', STR.setup.pickSelfTitle));
+      const picker = buildPickSelfContent({
+        members: st.pickMembers,
+        initialName: st.name,
+        initialColor: st.color,
+        busy: st.pickBusy,
+        onSelectExisting: async (target) => {
+          const latest = await store.members();
+          const tempMe = latest.find((m) => m.isMe);
+          await store.setMe(target.id);
+          if (tempMe && tempMe.id && tempMe.id !== target.id && typeof store.removeMember === 'function') {
+            try { await store.removeMember(tempMe.id); } catch (_) {}
+          }
+          try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
+          st.name = target.name;
+          st.color = target.color;
+          st.pickedExistingMember = true;
+          st.pickMemberStage = false;
+          st.step = 4;
+          note(STR.setup.pickSelfDoneToast(target.name));
+          draw();
+        },
+        onSelectNew: async ({ name, color }) => {
+          const latest = await store.members();
+          const tempMe = latest.find((m) => m.isMe);
+          await store.saveMember({
+            id: tempMe ? tempMe.id : null,
+            name,
+            color,
+            isMe: true,
+            hasDevice: true,
+            birthday: tempMe ? (tempMe.birthday || null) : null,
+          });
+          try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
+          st.name = name;
+          st.color = color;
+          st.usedTempProfile = false;
+          st.pickedExistingMember = false;
+          st.pickMemberStage = false;
+          st.step = 4;
+          note(STR.setup.pickSelfDoneToast(name));
+          draw();
+        },
+      });
+      body.appendChild(picker);
     } else if (st.step === 3 && st.mode === 'join') {
       body.appendChild(el('h1', 'setup-h1', STR.setup.joinTitle));
 
@@ -589,9 +659,11 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
       const card = el('div', 'kit-card');
       const devCount = (await store.devices()).length;
+      const latestMembers = await store.members().catch(() => []);
+      const curMe = Array.isArray(latestMembers) ? latestMembers.find((m) => m.isMe) : null;
       if (disposed) return;
       [
-        [STR.setup.doneSummaryName, st.name || me.name || '自分'],
+        [STR.setup.doneSummaryName, (curMe && curMe.name) || st.name || me.name || '自分'],
         [STR.setup.doneSummaryDevices, STR.setup.doneDevicesUnit(devCount)],
         [STR.setup.doneSummaryTheme, STR.themes[st.theme].name],
         [STR.setup.doneSummaryView, STR.views[st.startView]],
@@ -608,7 +680,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
     // フッターボタン
     const foot = el('div', 'setup-foot');
-    if (st.step !== 2) {
+    if (st.step !== 2 && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
       const primary = el('button', 'setup-primary-btn');
       primary.type = 'button';
       if (st.step === 0) primary.textContent = STR.setup.btnStart;
@@ -626,6 +698,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
             draw();
             return;
           }
+          st.usedTempProfile = false;
           await store.saveMember({
             id: me.id,
             name: st.name.trim(),
@@ -639,6 +712,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
           return;
         }
         if (st.step === 3 && st.mode === 'join' && (st.joinCode || st.joining === 'waiting')) {
+          try { localStorage.setItem(NEED_PICK_SELF_KEY, '1'); } catch (_) {}
           if (typeof store.confirmJoin === 'function') {
             await store.confirmJoin();
           }
@@ -664,14 +738,16 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
               hasDevice: true,
               birthday: me.birthday || null,
             });
-          } else if (st.name.trim()) {
+          } else if (st.mode === 'join' && !st.pickedExistingMember && st.name.trim()) {
+            const latest = await store.members().catch(() => []);
+            const curMe = Array.isArray(latest) ? latest.find((m) => m.isMe) : null;
             await store.saveMember({
-              id: me.id,
+              id: curMe ? curMe.id : me.id,
               name: st.name.trim(),
               color: st.color,
               isMe: true,
               hasDevice: true,
-              birthday: me.birthday || null,
+              birthday: (curMe && curMe.birthday) || me.birthday || null,
             });
           }
           await store.setSettings({
@@ -695,6 +771,27 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         draw();
       };
       foot.appendChild(primary);
+    }
+
+    if (st.step === 1) {
+      const skipPick = el('button', 'kit-btn ghost', STR.setup.profileSkipBtn);
+      skipPick.type = 'button';
+      skipPick.onclick = async () => {
+        st.err = '';
+        st.usedTempProfile = true;
+        st.name = '';
+        await store.saveMember({
+          id: me.id,
+          name: STR.setup.profileTempName,
+          color: st.color,
+          isMe: true,
+          hasDevice: true,
+          birthday: me.birthday || null,
+        });
+        st.step = 2;
+        draw();
+      };
+      foot.appendChild(skipPick);
     }
 
     if (st.step === 4) {

@@ -28,7 +28,12 @@
 2. 家族で最初に使う人は「新しく作る」、もう家族が使っている時は「加わる」を選びます。
 3. **通知を許可**します。予定の受け取りに通知の仕組みを使うので、許可しないと家族の予定が届きません。
 4. 家族を招く時は「設定 › 家族と端末 › 家族を招待」で QR コードを出し、加わる人の端末で読み取ります。両方の端末に出る確認コードが同じなら受け入れます。
-5. PC で使う時は、ブラウザの決まり（CORS）で PC の頁から通知の配達へ直接送れないため、PC の中の小さな「送る係」（`pc-helper/`・Node.js 18 以上）を入れます。入れ方は [pc-helper/README.md](pc-helper/README.md)。
+5. PC（Windows）から予定を送る時は、PC の中だけで動く小さなプログラム「むす日 PC ヘルパー」を入れます（ブラウザの決まり＝CORS で、PC の頁から通知の配達へ直接送れないため。受け取りだけなら要りません）。
+   1. [musubi-helper-windows-x64.exe](https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe) をダウンロードして、ダブルクリックします（頁の案内の［ダウンロード］と同じ）。
+   2. 「Windows によって PC が保護されました」と出たら、［詳細情報］を押してから［実行］を押します（作り手の署名がまだ無いため出ます）。
+   3. 「入れました。むす日の画面に戻ってください」と出たら［OK］を押して、むす日の画面に戻ります。
+
+   Node.js も管理者の権限も要りません。PC を起動するたびに自動で動きます。外す時は Windows の［設定］→［アプリ］→［インストールされているアプリ］で『むす日 PC ヘルパー』を削除します。Linux・手で入れる方法・中のつくりは [pc-helper/README.md](pc-helper/README.md)。
 
 予定は各端末の中（ブラウザの IndexedDB）にだけ保存されます。ブラウザのデータを消すと、その端末の予定も消えます（家族のほかの端末からまた届きます）。念のため、時々「設定」からバックアップを書き出してください。
 
@@ -51,6 +56,7 @@ node test/calendar.mjs           # 暦（祝日・六曜・繰り返し）
 node test/crypto.mjs             # Web Push の暗号化と VAPID の署名
 node test/sync_sim.mjs           # 端末3台の同期の約束
 node pc-helper/test_helper.mjs   # PC の送る係
+node pc-helper/test_installer.mjs   # PC ヘルパーの入れる係（Windows で --exe <組んだ exe> を付けると exe を本当に動かす）
 node test/widget_text.mjs        # 通知の本文をウィジェットが読めるか（javac がある時だけ）
 node test/e2e.mjs                # 画面の結合（Playwright の Chromium が要る）
 ```
@@ -83,6 +89,6 @@ GitHub Pages のプロジェクトの頁（`https://<組織>.github.io/<リポ�
 |---|---|
 | `web/` | 頁。`sync/` が同期・暗号化・通知（engine.js・push-crypto.js・group-crypto.js・identity.js）、`ui/` が画面、`sw.js` が通知を受け取るサービスワーカー |
 | `android/` | TWA のアプリ。頁から受け取った暗号化済みの送信を通知の配達へ送る橋・ウィジェット・リマインダー |
-| `pc-helper/` | PC の送る係（127.0.0.1 だけで待ち、許した頁から来た暗号化済みの送信を通知の配達へ送るだけ） |
+| `pc-helper/` | PC の送る係（127.0.0.1 だけで待ち、許した頁から来た暗号化済みの送信を通知の配達へ送るだけ）と、Windows の1つの exe に固める台本（`build-exe.mjs`・入れる係 `installer.mjs`） |
 | `test/` | 試験。`send.mjs` は試験で使う Node 版の Web Push の送り手 |
 | `design/icons/` | アイコンの元の絵（`node test/make-icons.mjs` で `web/icons/` を作り直す） |

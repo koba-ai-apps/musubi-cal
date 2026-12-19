@@ -5,6 +5,7 @@ import { iconEl } from './icons.js';
 import {
   addDays,
   buildJoinStatusCard,
+  buildPickSelfContent,
   clampTextScale,
   dedupeAndSortReminders,
   el,
@@ -38,7 +39,130 @@ import { appendDayEventCards } from './views.js';
 
 const AUTO_UPDATE_KEY = 'tsunagu.autoCheckUpdate';
 
-export function createPanelController({ panelEl, onClose, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange, onPreviewTextScale }) {
+function buildSmartScreenSvg() {
+  const wrap = el('div', 'helper-ss-wrap');
+  wrap.innerHTML = `
+    <svg class="helper-ss-svg" viewBox="0 0 360 184" width="100%" role="img" aria-label="${STR.helper.smartscreenNote}">
+      <rect x="0" y="0" width="360" height="184" rx="10" fill="#0067c0"/>
+      <text x="20" y="34" fill="#ffffff" font-size="15.5" font-weight="700" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">${STR.helper.smartscreenTitle}</text>
+      <rect x="20" y="50" width="268" height="8" rx="4" fill="rgba(255,255,255,0.42)"/>
+      <rect x="20" y="66" width="212" height="8" rx="4" fill="rgba(255,255,255,0.32)"/>
+      <g>
+        <rect x="18" y="84" width="84" height="30" rx="6" fill="rgba(255,255,255,0.16)" stroke="#ffffff" stroke-width="2" stroke-dasharray="4 2"/>
+        <text x="32" y="104" fill="#ffffff" font-size="13.5" font-weight="700" text-decoration="underline" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">${STR.helper.smartscreenMore}</text>
+        <circle cx="102" cy="84" r="11" fill="#b4472f" stroke="#ffffff" stroke-width="2"/>
+        <text x="102" y="88.5" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">1</text>
+      </g>
+      <g>
+        <rect x="164" y="132" width="88" height="34" rx="5" fill="#ffffff" stroke="#ffffff" stroke-width="2"/>
+        <text x="208" y="154" fill="#005299" font-size="14" font-weight="700" text-anchor="middle" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">${STR.helper.smartscreenRun}</text>
+        <circle cx="164" cy="132" r="11" fill="#b4472f" stroke="#ffffff" stroke-width="2"/>
+        <text x="164" y="136.5" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">2</text>
+      </g>
+      <rect x="262" y="132" width="80" height="34" rx="5" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.55)" stroke-width="1.5"/>
+      <text x="302" y="154" fill="rgba(255,255,255,0.88)" font-size="12.5" text-anchor="middle" font-family="BIZ UDPGothic, Yu Gothic UI, sans-serif">実行しない</text>
+    </svg>
+  `;
+  return wrap;
+}
+
+export function buildHelperGuideCard({ status, checking, justConnected, downloadStarted, showLater, onDownload, onRecheck, onLater, onCloseConnected }) {
+  if (justConnected) {
+    const card = el('div', 'helper-card helper-card-connected');
+    const head = el('div', 'helper-connected-head');
+    head.appendChild(iconEl('check', 24));
+    const txt = el('div', 'helper-connected-text');
+    txt.appendChild(el('div', 'helper-card-title', STR.helper.connectedTitle));
+    txt.appendChild(el('div', 'helper-card-sub', STR.helper.connectedSub));
+    head.appendChild(txt);
+    card.appendChild(head);
+    if (onCloseConnected) {
+      const closeRow = el('div', 'helper-card-actions');
+      const okBtn = el('button', 'kit-btn', STR.close);
+      okBtn.type = 'button';
+      okBtn.onclick = onCloseConnected;
+      closeRow.appendChild(okBtn);
+      card.appendChild(closeRow);
+    }
+    return card;
+  }
+
+  if (!status || !status.needed) return null;
+
+  const card = el('div', 'helper-card');
+  const head = el('div', 'helper-card-head');
+  head.appendChild(iconEl('pc', 22));
+  head.appendChild(el('div', 'helper-card-title', STR.helper.title));
+  card.appendChild(head);
+
+  if (!status.windows || !status.downloadUrl) {
+    card.appendChild(el('p', 'helper-card-body', STR.helper.nonWindowsMsg));
+    card.appendChild(el('p', 'helper-footnote', STR.helper.nonWindowsSub));
+    if (showLater && onLater) {
+      const acts = el('div', 'helper-card-actions');
+      const laterBtn = el('button', 'kit-btn', STR.helper.laterBtn);
+      laterBtn.type = 'button';
+      laterBtn.onclick = onLater;
+      acts.appendChild(laterBtn);
+      card.appendChild(acts);
+    }
+    return card;
+  }
+
+  card.appendChild(el('p', 'helper-card-body', STR.helper.body));
+  card.appendChild(el('p', 'helper-card-sub', STR.helper.receiveNote));
+
+  const acts = el('div', 'helper-card-actions');
+  const dlLink = document.createElement('a');
+  dlLink.className = 'kit-btn primary helper-dl-btn';
+  dlLink.href = status.downloadUrl;
+  dlLink.setAttribute('download', '');
+  dlLink.setAttribute('rel', 'noopener');
+  dlLink.appendChild(iconEl('download', 18));
+  dlLink.appendChild(document.createTextNode(STR.helper.downloadBtn));
+  if (onDownload) dlLink.addEventListener('click', onDownload);
+  acts.appendChild(dlLink);
+
+  if (showLater && onLater) {
+    const laterBtn = el('button', 'kit-btn', STR.helper.laterBtn);
+    laterBtn.type = 'button';
+    laterBtn.onclick = onLater;
+    acts.appendChild(laterBtn);
+  }
+  card.appendChild(acts);
+
+  if (downloadStarted || checking) {
+    const waitBox = el('div', 'helper-wait-box');
+    waitBox.appendChild(el('p', 'helper-wait-text', checking ? STR.helper.checking : STR.helper.waitingReturn));
+    const recheckBtn = el('button', 'kit-btn', checking ? STR.helper.checking : STR.helper.recheckBtn);
+    recheckBtn.type = 'button';
+    recheckBtn.disabled = !!checking;
+    if (onRecheck) recheckBtn.onclick = onRecheck;
+    waitBox.appendChild(recheckBtn);
+    card.appendChild(waitBox);
+  }
+
+  card.appendChild(el('div', 'helper-steps-heading', STR.helper.stepsHeading));
+  const list = el('ol', 'helper-steps');
+  STR.helper.steps.forEach((st, idx) => {
+    const li = el('li', 'helper-step');
+    const row = el('div', 'helper-step-row');
+    row.appendChild(el('span', 'helper-step-num', st.n));
+    const tx = el('div', 'helper-step-text');
+    tx.appendChild(el('div', 'helper-step-title', st.title));
+    tx.appendChild(el('div', 'helper-step-desc', st.desc));
+    row.appendChild(tx);
+    li.appendChild(row);
+    if (idx === 1) li.appendChild(buildSmartScreenSvg());
+    list.appendChild(li);
+  });
+  card.appendChild(list);
+
+  card.appendChild(el('p', 'helper-footnote', STR.helper.footnote));
+  return card;
+}
+
+export function createPanelController({ panelEl, onClose, onStackChange, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange, onPreviewTextScale, helperApi }) {
   const headEl = panelEl.querySelector('.panel-head');
   const closeBtn = panelEl.querySelector('.panel-close');
   const titleEl = panelEl.querySelector('.panel-title');
@@ -48,6 +172,17 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
   let stack = [];
   let activeStream = null;
   let activeCleanups = [];
+  let helperSyncHandler = null;
+
+  function syncHelperPanel() {
+    if (typeof helperSyncHandler === 'function') helperSyncHandler();
+  }
+
+  function isHelperGuideOpen() {
+    if (!isOpen() || !stack.length) return false;
+    const top = stack[stack.length - 1];
+    return top.kind === 'helper-guide' || (top.kind === 'settings-sub' && !!top.isFamilySubpage);
+  }
 
   function runCleanups() {
     activeCleanups.splice(0).forEach((fn) => {
@@ -73,9 +208,11 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
   function renderCurrent(turnClass) {
     runCleanups();
     stopCamera();
+    helperSyncHandler = null;
     if (!stack.length) {
       panelEl.classList.remove('open', 'is-settings');
       if (onClose) onClose();
+      if (onStackChange) onStackChange();
       return;
     }
     const top = stack[stack.length - 1];
@@ -106,6 +243,7 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
     top.render(bodyEl, actionsEl);
     bodyEl.scrollTop = 0;
     panelEl.classList.add('open');
+    if (onStackChange) onStackChange();
   }
 
   function openRoot(page) {
@@ -1659,6 +1797,7 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
 
     push({
       kind: 'settings-sub',
+      isFamilySubpage: true,
       title: STR.set.familyRow,
       render(body) {
         const { members, devices, byId, syncStatus } = getState();
@@ -1742,6 +1881,33 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
           }
         }
         applyFamilySync(syncStatus);
+
+        const helperHost = el('div', 'family-helper-host');
+        function paintFamilyHelper() {
+          helperHost.textContent = '';
+          if (!helperApi || helperApi.isMobile) return;
+          const hs = helperApi.getState();
+          if (!hs.justConnected && !(hs.status && hs.status.needed)) return;
+          helperHost.appendChild(el('div', 'kit-sec', STR.helper.secHeading));
+          const hCard = buildHelperGuideCard({
+            status: hs.status,
+            checking: hs.checking,
+            justConnected: hs.justConnected,
+            downloadStarted: hs.downloadStarted,
+            showLater: false,
+            onDownload: () => helperApi.startDownload(),
+            onRecheck: () => helperApi.check({ recheck: true }),
+            onCloseConnected: () => helperApi.dismissConnected(),
+          });
+          if (hCard) helperHost.appendChild(hCard);
+        }
+        paintFamilyHelper();
+        helperSyncHandler = paintFamilyHelper;
+        addCleanup(() => { if (helperSyncHandler === paintFamilyHelper) helperSyncHandler = null; });
+        if (helperApi && !helperApi.isMobile) {
+          helperApi.check({ recheck: false });
+        }
+        wrap.appendChild(helperHost);
 
         if (typeof store.on === 'function') {
           let alive = true;
@@ -2840,13 +3006,106 @@ export function createPanelController({ panelEl, onClose, getState, store, refre
     });
   }
 
+  // ============================================================
+  // 6. PC ヘルパーの入れ方パネル
+  // ============================================================
+  function openHelperGuide() {
+    if (!helperApi || helperApi.isMobile) return;
+    openRoot({
+      kind: 'helper-guide',
+      title: STR.helper.guideTitle,
+      render(body) {
+        const wrap = el('div', 'kit-set-wrap helper-panel-wrap');
+        function paint() {
+          wrap.textContent = '';
+          const hs = helperApi.getState();
+          const card = buildHelperGuideCard({
+            status: hs.status,
+            checking: hs.checking,
+            justConnected: hs.justConnected,
+            downloadStarted: hs.downloadStarted,
+            showLater: !!(hs.status && hs.status.needed),
+            onDownload: () => helperApi.startDownload(),
+            onRecheck: () => helperApi.check({ recheck: true }),
+            onLater: () => {
+              helperApi.dismiss();
+              close();
+            },
+            onCloseConnected: () => {
+              helperApi.dismissConnected();
+              close();
+            },
+          });
+          if (card) wrap.appendChild(card);
+        }
+        paint();
+        helperSyncHandler = paint;
+        addCleanup(() => { if (helperSyncHandler === paint) helperSyncHandler = null; });
+        body.appendChild(wrap);
+      },
+    });
+  }
+
+  // ============================================================
+  // 7. 加わった後に家族の中から自分を選ぶパネル
+  // ============================================================
+  function openPickSelfAfterJoin() {
+    openRoot({
+      kind: 'pick-self',
+      title: STR.setup.pickSelfTitle,
+      render(body) {
+        const { members } = getState();
+        const me = members.find((m) => m.isMe) || null;
+        const wrap = el('div', 'kit-set-wrap');
+        wrap.appendChild(buildPickSelfContent({
+          members,
+          initialName: (me && me.name) || '',
+          initialColor: (me && me.color) || '#b4472f',
+          onSelectExisting: async (target) => {
+            const latest = await store.members();
+            const tempMe = latest.find((m) => m.isMe);
+            await store.setMe(target.id);
+            if (tempMe && tempMe.id && tempMe.id !== target.id && typeof store.removeMember === 'function') {
+              try { await store.removeMember(tempMe.id); } catch (_) {}
+            }
+            try { localStorage.removeItem('tsunagu.needPickSelf'); } catch (_) {}
+            note(STR.setup.pickSelfDoneToast(target.name));
+            await refresh();
+            close();
+          },
+          onSelectNew: async ({ name, color }) => {
+            const latest = await store.members();
+            const tempMe = latest.find((m) => m.isMe);
+            await store.saveMember({
+              id: tempMe ? tempMe.id : null,
+              name,
+              color,
+              isMe: true,
+              hasDevice: true,
+              birthday: tempMe ? (tempMe.birthday || null) : null,
+            });
+            try { localStorage.removeItem('tsunagu.needPickSelf'); } catch (_) {}
+            note(STR.setup.pickSelfDoneToast(name));
+            await refresh();
+            close();
+          },
+        }));
+        body.appendChild(wrap);
+      },
+    });
+  }
+
   return {
     isOpen,
+    isHelperGuideOpen,
+    syncHelperPanel,
     openDay,
     openDetail,
     openEditor,
     openSearch,
     openSettings,
+    openHelperGuide,
+    openPickSelfAfterJoin,
     openFamilySettings: () => {
       openSettings();
       pushFamilySubpage();

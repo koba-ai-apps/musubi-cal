@@ -33,7 +33,32 @@ Node 標準だけ（npm の部品なし）。**Node.js 18 以上**が要る。
 - 書き換えたら送る係を起こし直す（読むのは起動の時だけ）。壊れた・不正な設定では、理由を出して起動しない（ファイルは書き換えない）。
 - 手で試す時の引数: `node sender.mjs [--config 別のファイル] [--port 8793] [--origin https://...]`。`--port`・`--origin` はその回だけ設定より優先する（`--origin` を付ければ、設定が空でもその回は起こせる）。
 
-## 入れ方（Windows・管理者は要らない）
+## 入れ方（Windows・ダウンロードしてダブルクリックするだけ）
+
+1. [Releases の最新版](https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe) から `musubi-helper-windows-x64.exe` をダウンロードする（むす日の頁の案内の［ダウンロード］と同じ）。
+2. ダブルクリックする。「Windows によって PC が保護されました」と出たら、［詳細情報］→［実行］（作り手の署名がまだ無いため出る）。
+3. 「むす日 PC ヘルパーを入れました。むす日の画面に戻ってください」と出たら［OK］。
+
+- **Node.js は要らない**（exe の中に入っている）。**管理者の権限も要らない**（今の利用者の場所とタスクだけ）。黒い窓（ターミナル）は一度も出ない（exe は窓を持たない形・知らせはメッセージの窓だけ）。
+- 入れる物: `%LOCALAPPDATA%\musubi\musubi-helper.exe`（自分を写す）・ログオン時に隠れて起こすタスク `MusubiHelper`（`--run`・設定ファイルを名指し）・「インストールされているアプリ」の『むす日 PC ヘルパー』。
+- 設定ファイル（下の節）に頁の origin `https://koba-ai-apps.github.io` を足す（無ければ作る・ほかの origin と port はそのまま・変える前に `helper.json.bak` に控え・壊れていたら `helper.json.broken-<時刻>` に残して作り直す）。
+- もう一度ダブルクリックすると: 同じ版なら「もう入っています」・新しい版なら置き換えて起こし直す・入っている方が新しければ何もしない。
+- **前の形**（下の `install.ps1` で node と `sender.mjs` を登録したタスク `TsunaguHelper`）が入っていれば、止めて外してから入れる（同じ port を取り合わない）。
+- 記録は `%LOCALAPPDATA%\musubi\helper.log`（送り先のホスト・状態コード・時間だけ・256KB を超えたら `.old` に回す）。
+- **外し方**: Windows の［設定］→［アプリ］→［インストールされているアプリ］で『むす日 PC ヘルパー』を削除（中では `musubi-helper.exe --uninstall`＝止めてタスクと登録と exe を消す。設定ファイルは残す）。
+
+### exe の組み方（作り手向け）
+
+```
+node pc-helper/build-exe.mjs          # → pc-helper/dist/musubi-helper-windows-x64.exe（Windows の台で・Node 22 以上）
+```
+
+- `sender.mjs` と `installer.mjs`（入れる・外す係）を1つの CommonJS にまとめ、Node の single executable application（`--experimental-sea-config`＋`postject`・npx で版を固定して取る）で、組む台の `node.exe` の写しに入れる。窓を出さない形（PE の Subsystem を GUI）に替え、`--version` で確かめて、大きさと sha256 を出す。
+- 組むのは Windows の台だけ（中に入れる `node.exe` を動かして下ごしらえの塊を作る）。`--node <node.exe>` で入れる node を替えられる。ほかの台では `--bundle-only`（まとめるだけ）。
+- `dist/` はリポジトリに入れない。配る時は版ごとに Releases へ同じ名前で置く。
+- 大きさは約 89MB（中の Node が大半）。
+
+## 手で入れる（開発者向け・Node.js を入れてある PC）
 
 ログオンした時に隠れて起こす形で、タスク スケジューラに登録する。**今ログオンしている利用者のタスク**になる。**先に設定ファイルの `origins` を書いておく**（空だと係は起きず、すぐ止まる。一度 `node sender.mjs` を打つと設定ファイルの雛形ができる）。
 
@@ -74,7 +99,17 @@ node pc-helper/test_helper.mjs
 
 22件。origin・CORS・送り先の許可・ヘッダ・本文の上限・https 以外の拒否・記録に秘密を出さない・設定ファイルの読み書き（一時フォルダの中だけ・本物の設定は触らない）。本物の FCM へは送らない。
 
+```
+node pc-helper/test_installer.mjs                      # 入れる係の中身（どの OS でも・11件）
+node pc-helper/test_installer.mjs --exe pc-helper/dist/musubi-helper-windows-x64.exe   # 組んだ exe を本当に動かす（Windows・+4件）
+```
+
+- 中身: 版の比べ・設定の足し方・古い形の見つけ方・タスクと「インストールされているアプリ」の中身・入れる流れ（偽の Windows で）・1つにまとめる変換。
+- `--exe`: 一時の利用者の場所（環境変数 `LOCALAPPDATA`・`APPDATA` を一時フォルダに）と一時の名前（`MUSUBI_HELPER_ID`・`MUSUBI_HELPER_LEGACY_TASK`・知らせの窓を出さない `MUSUBI_HELPER_QUIET=1`）で、古い形の偽物を置き換えて入れる → `/hello` が 200 → 同じ版 → 新しい版 → 入れた exe の `--uninstall` で外す。本物のタスク（`MusubiHelper`・`TsunaguHelper`）と本物の設定は触らない。
+
 ## 確かめていない事
+
+- exe をブラウザからダウンロードした時の SmartScreen の画面の実際（署名が無いので「PC が保護されました」が出る見込み）と、ダブルクリックの知らせの窓の見え方。ログオンの時の自動の起動（試験はタスクを今起こすまで）
 
 - `install.ps1`・`uninstall.ps1` の実機での実行（書き方の検査＝構文の読み込みだけ通した）。登録・ログオン時の起動・黒い窓の見え方・外した後に係が残らないか
 - 頁（https）から `127.0.0.1` への fetch に出るブラウザの許可の画面（Local Network Access）の実機の動き（`../proto3/README.md` に調べた決まりがある）

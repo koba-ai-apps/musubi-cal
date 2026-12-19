@@ -6,12 +6,12 @@ import {
   el,
   iso,
   memberShort,
+  note,
   parseIso,
   resolveTextScale,
   startOfWeek,
   syncStatusPresentation,
   THEME_ORDER,
-  THEME_PREVIEW,
   todayDate,
   VIEW_ORDER,
 } from './kit.js';
@@ -21,6 +21,7 @@ import { createPanelController } from './panels.js';
 
 const FILTER_STORAGE_KEY = 'tsunagu.memberFilter';
 const VIEW_STORAGE_KEY = 'tsunagu.lastView';
+const NEED_PICK_SELF_KEY = 'tsunagu.needPickSelf';
 
 const darkMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
@@ -157,6 +158,7 @@ async function boot() {
       ? savedView
       : VIEW_ORDER.includes(settings.startView) ? settings.startView : 'month';
 
+    const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
     const state = {
       settings,
       members,
@@ -174,7 +176,33 @@ async function boot() {
       events: [],
       dayMap: {},
       weekScrollTop: null,
+      helperStatus: null,
+      helperChecking: false,
+      helperDownloadStarted: false,
+      helperJustConnected: false,
     };
+    let helperDismissed = false;
+    let prevJoining = (state.syncStatus && state.syncStatus.joining) || null;
+    let pickSelfPrompted = false;
+
+    async function maybeOpenPickSelf(ss) {
+      const cur = ss || state.syncStatus || {};
+      const nextJoining = cur.joining || null;
+      const transitioned = prevJoining === 'waiting' && nextJoining === null;
+      prevJoining = nextJoining;
+      if (pickSelfPrompted || nextJoining !== null || cur.familyClosed) return;
+      let flagged = false;
+      try { flagged = localStorage.getItem(NEED_PICK_SELF_KEY) === '1'; } catch (_) {}
+      if (!transitioned && !flagged) return;
+      try {
+        state.members = await store.members();
+        rebuildById();
+      } catch (_) {}
+      if (state.members.some((m) => !m.isMe)) {
+        pickSelfPrompted = true;
+        panel.openPickSelfAfterJoin();
+      }
+    }
 
     function rebuildById() {
       state.byId = {};
@@ -218,13 +246,8 @@ async function boot() {
 
     const spacer = el('div', 'tb-spacer');
 
-    // 右端アイコン群（パレット・検索・設定）
+    // 右端アイコン群（検索・設定）
     const actions = el('div', 'tb-actions');
-
-    const paletteBtn = el('button', 'tb-icon palette');
-    paletteBtn.type = 'button';
-    paletteBtn.setAttribute('aria-label', STR.switchTheme);
-    paletteBtn.innerHTML = ICONS.palette(20);
 
     const searchWrap = el('div', 'search-inline');
     const searchInput = el('input', '');
@@ -247,7 +270,6 @@ async function boot() {
     settingsBtn.setAttribute('aria-label', STR.settings);
     settingsBtn.innerHTML = ICONS.settings(20);
 
-    actions.appendChild(paletteBtn);
     actions.appendChild(searchWrap);
     actions.appendChild(settingsBtn);
 
@@ -283,11 +305,33 @@ async function boot() {
       viewSeg.appendChild(b);
     });
 
-    // メンバー絞り込み
+    // メンバー絞り込み（左端の「全員」から見せ、横スクロール可能時に端フェードと › を出す）
+    const memberFilterWrap = el('div', 'member-filter-wrap');
     const memberFilter = el('div', 'member-filter');
+    const mfFadeLeft = el('div', 'mf-fade-left');
+    mfFadeLeft.setAttribute('aria-hidden', 'true');
+    const mfFadeRight = el('div', 'mf-fade-right');
+    const mfScrollPill = el('button', 'mf-scroll-pill', '›');
+    mfScrollPill.type = 'button';
+    mfScrollPill.setAttribute('aria-label', STR.scrollMembersRight);
+    mfScrollPill.onclick = () => {
+      memberFilter.scrollBy({ left: 120, behavior: reducedMotion() ? 'auto' : 'smooth' });
+    };
+    mfFadeRight.appendChild(mfScrollPill);
+    memberFilterWrap.appendChild(memberFilter);
+    memberFilterWrap.appendChild(mfFadeLeft);
+    memberFilterWrap.appendChild(mfFadeRight);
+
+    function updateMemberFilterEdges() {
+      const hasLeft = memberFilter.scrollLeft > 2;
+      const hasRight = memberFilter.scrollLeft + memberFilter.clientWidth < memberFilter.scrollWidth - 2;
+      memberFilterWrap.classList.toggle('has-scroll-left', hasLeft);
+      memberFilterWrap.classList.toggle('has-scroll-right', hasRight);
+    }
+    memberFilter.addEventListener('scroll', updateMemberFilterEdges, { passive: true });
 
     rowSub.appendChild(viewSeg);
-    rowSub.appendChild(memberFilter);
+    rowSub.appendChild(memberFilterWrap);
 
     topbar.appendChild(rowMain);
     topbar.appendChild(rowSub);
@@ -369,9 +413,17 @@ async function boot() {
     const syncActionBtn = el('button', 'kit-btn sync-action-btn', STR.sync.rejoinBtn);
     syncActionBtn.type = 'button';
     syncActionBtn.hidden = true;
+    const syncHelperBtn = el('button', 'kit-btn sync-helper-btn', STR.helper.barBtn);
+    syncHelperBtn.type = 'button';
+    syncHelperBtn.hidden = true;
     syncEl.appendChild(syncDot);
     syncEl.appendChild(syncText);
     syncEl.appendChild(syncActionBtn);
+    syncEl.appendChild(syncHelperBtn);
+
+    const helperDock = el('aside', 'helper-dock');
+    helperDock.hidden = true;
+    helperDock.setAttribute('aria-label', STR.helper.secHeading);
 
     const addBtn = el('button', 'add-fab');
     addBtn.type = 'button';
@@ -379,6 +431,7 @@ async function boot() {
 
     bottombar.appendChild(syncEl);
     bottombar.appendChild(addBtn);
+    root.appendChild(helperDock);
     root.appendChild(bottombar);
 
     // ============================================================
@@ -476,6 +529,177 @@ async function boot() {
     })();
 
     // ============================================================
+    // PC ヘルパー（PC で予定を送るための案内・復帰時の自動再確認）
+    // ============================================================
+    let helperInFlight = null;
+    let helperPendingRecheck = false;
+    let lastReturnCheckAt = 0;
+
+    function startHelperDownload() {
+      state.helperDownloadStarted = true;
+      helperDismissed = false;
+      renderHelperUi();
+      panel.openHelperGuide();
+    }
+
+    function dismissHelperDock() {
+      helperDismissed = true;
+      renderHelperUi();
+    }
+
+    function dismissHelperConnected() {
+      state.helperJustConnected = false;
+      renderHelperUi();
+    }
+
+    function renderHelperDock() {
+      helperDock.textContent = '';
+      if (isMobileUa || panel.isHelperGuideOpen()) {
+        helperDock.hidden = true;
+        return;
+      }
+      const st = state.helperStatus;
+      if (state.helperJustConnected) {
+        helperDock.hidden = false;
+        const card = el('div', 'helper-card helper-card-connected helper-dock-card');
+        const head = el('div', 'helper-connected-head');
+        head.appendChild(iconEl('check', 22));
+        const txt = el('div', 'helper-connected-text');
+        txt.appendChild(el('div', 'helper-card-title', STR.helper.connectedTitle));
+        txt.appendChild(el('div', 'helper-card-sub', STR.helper.connectedSub));
+        head.appendChild(txt);
+        card.appendChild(head);
+        const acts = el('div', 'helper-card-actions');
+        const okBtn = el('button', 'kit-btn', STR.close);
+        okBtn.type = 'button';
+        okBtn.onclick = dismissHelperConnected;
+        acts.appendChild(okBtn);
+        card.appendChild(acts);
+        helperDock.appendChild(card);
+        return;
+      }
+      if (!st || !st.needed || helperDismissed) {
+        helperDock.hidden = true;
+        return;
+      }
+      helperDock.hidden = false;
+      const card = el('div', 'helper-card helper-dock-card');
+      const head = el('div', 'helper-card-head');
+      head.appendChild(iconEl('pc', 20));
+      head.appendChild(el('div', 'helper-card-title', STR.helper.title));
+      card.appendChild(head);
+
+      if (!st.windows || !st.downloadUrl) {
+        card.appendChild(el('p', 'helper-card-sub', STR.helper.nonWindowsMsg));
+        const acts = el('div', 'helper-card-actions');
+        const guideBtn = el('button', 'kit-btn', STR.helper.guideBtn);
+        guideBtn.type = 'button';
+        guideBtn.onclick = () => panel.openHelperGuide();
+        const laterBtn = el('button', 'kit-btn ghost', STR.helper.laterBtn);
+        laterBtn.type = 'button';
+        laterBtn.onclick = dismissHelperDock;
+        acts.appendChild(guideBtn);
+        acts.appendChild(laterBtn);
+        card.appendChild(acts);
+        helperDock.appendChild(card);
+        return;
+      }
+
+      card.appendChild(el('p', 'helper-card-sub', STR.helper.receiveNote));
+      if (state.helperDownloadStarted || state.helperChecking) {
+        const waitEl = el('p', 'helper-wait-text', state.helperChecking ? STR.helper.checking : STR.helper.waitingReturn);
+        card.appendChild(waitEl);
+      }
+      const acts = el('div', 'helper-card-actions');
+      const dlLink = document.createElement('a');
+      dlLink.className = 'kit-btn primary helper-dl-btn';
+      dlLink.href = st.downloadUrl;
+      dlLink.setAttribute('download', '');
+      dlLink.setAttribute('rel', 'noopener');
+      dlLink.appendChild(iconEl('download', 17));
+      dlLink.appendChild(document.createTextNode(STR.helper.downloadBtn));
+      dlLink.addEventListener('click', startHelperDownload);
+      acts.appendChild(dlLink);
+
+      if (state.helperDownloadStarted) {
+        const chkBtn = el('button', 'kit-btn', state.helperChecking ? STR.helper.checking : STR.helper.recheckBtn);
+        chkBtn.type = 'button';
+        chkBtn.disabled = !!state.helperChecking;
+        chkBtn.onclick = () => checkHelperStatus({ recheck: true });
+        acts.appendChild(chkBtn);
+      } else {
+        const guideBtn = el('button', 'kit-btn', STR.helper.guideBtn);
+        guideBtn.type = 'button';
+        guideBtn.onclick = () => panel.openHelperGuide();
+        acts.appendChild(guideBtn);
+      }
+
+      const laterBtn = el('button', 'kit-btn ghost', STR.helper.laterBtn);
+      laterBtn.type = 'button';
+      laterBtn.onclick = dismissHelperDock;
+      acts.appendChild(laterBtn);
+      card.appendChild(acts);
+      helperDock.appendChild(card);
+    }
+
+    function renderHelperUi() {
+      renderHelperDock();
+      renderSyncBar();
+      panel.syncHelperPanel();
+    }
+
+    async function checkHelperStatus({ recheck = false } = {}) {
+      if (isMobileUa || typeof store.helperStatus !== 'function') return null;
+      if (helperInFlight) {
+        if (recheck) helperPendingRecheck = true;
+        return helperInFlight;
+      }
+      const prev = state.helperStatus;
+      const wasNeeding = !!(state.helperDownloadStarted || (prev && prev.needed));
+      state.helperChecking = true;
+      renderHelperUi();
+      helperInFlight = (async () => {
+        try {
+          const res = await store.helperStatus({ recheck: !!recheck });
+          state.helperStatus = res || null;
+          if (res && res.route === 'pc' && wasNeeding) {
+            state.helperJustConnected = true;
+            state.helperDownloadStarted = false;
+            helperDismissed = false;
+            note(STR.helper.connectedToast);
+            try {
+              state.syncStatus = await store.syncStatus();
+            } catch (_) {}
+          } else if (res && res.route === 'app') {
+            state.helperJustConnected = false;
+            state.helperDownloadStarted = false;
+          }
+          return res;
+        } catch (_) {
+          return state.helperStatus;
+        } finally {
+          state.helperChecking = false;
+          helperInFlight = null;
+          renderHelperUi();
+          if (helperPendingRecheck) {
+            helperPendingRecheck = false;
+            checkHelperStatus({ recheck: true });
+          }
+        }
+      })();
+      return helperInFlight;
+    }
+
+    function maybeRecheckHelperOnReturn() {
+      if (isMobileUa || typeof store.helperStatus !== 'function') return;
+      if (!state.helperDownloadStarted && !(state.helperStatus && state.helperStatus.needed)) return;
+      const now = Date.now();
+      if (now - lastReturnCheckAt < 2000) return;
+      lastReturnCheckAt = now;
+      checkHelperStatus({ recheck: true });
+    }
+
+    // ============================================================
     // パネル管理
     // ============================================================
     const panel = createPanelController({
@@ -483,8 +707,23 @@ async function boot() {
       store,
       getState: () => state,
       refresh: () => refreshAll(),
+      onClose: () => renderHelperDock(),
+      onStackChange: () => renderHelperDock(),
       onStartViewChange: (vk) => saveView(vk),
       onPreviewTextScale: (scale) => applyTextScaleVars(scale),
+      helperApi: {
+        isMobile: isMobileUa,
+        getState: () => ({
+          status: state.helperStatus,
+          checking: state.helperChecking,
+          downloadStarted: state.helperDownloadStarted,
+          justConnected: state.helperJustConnected,
+        }),
+        check: (opt) => checkHelperStatus(opt),
+        startDownload: startHelperDownload,
+        dismiss: dismissHelperDock,
+        dismissConnected: dismissHelperConnected,
+      },
       layerBridge: {
         onRootOpen: () => {
           layerStack.removeWhere((x) => x.kind === 'panel');
@@ -534,6 +773,13 @@ async function boot() {
       closePopover();
       panel.openRejoin();
     };
+    syncHelperBtn.onclick = (e) => {
+      e.stopPropagation();
+      closePopover();
+      helperDismissed = false;
+      panel.openHelperGuide();
+      renderHelperDock();
+    };
     syncEl.onclick = () => {
       const s = state.syncStatus;
       if (s && (s.familyClosed || s.maybeStranded)) {
@@ -542,7 +788,7 @@ async function boot() {
       }
     };
 
-    // ポップオーバー（テーマ切替・年月ジャンプ）
+    // ポップオーバー（年月ジャンプ）
     let activePopover = null;
     const popoverLayer = {
       kind: 'popover',
@@ -575,53 +821,13 @@ async function boot() {
     }
 
     document.addEventListener('click', (e) => {
-      if (activePopover && !activePopover.contains(e.target) && !paletteBtn.contains(e.target) && !periodBtn.contains(e.target)) {
+      if (activePopover && !activePopover.contains(e.target) && !periodBtn.contains(e.target)) {
         closePopover();
       }
       if (searchWrap.classList.contains('open') && !searchWrap.contains(e.target) && !searchInput.value.trim()) {
         collapseSearchInline();
       }
     });
-
-    function openThemePopover() {
-      if (activePopover && activePopover.dataset.popKind === 'theme') {
-        closePopover();
-        return;
-      }
-      closePopover();
-      const pop = el('div', 'popover');
-      pop.dataset.popKind = 'theme';
-      pop.appendChild(el('div', 'popover-title', STR.set.theme));
-      const grid = el('div', 'theme-grid');
-      THEME_ORDER.forEach((k) => {
-        const p = THEME_PREVIEW[k];
-        const b = el('button', 'theme-chip' + (state.settings.theme === k ? ' on' : ''));
-        b.type = 'button';
-        b.title = STR.themes[k].desc;
-        b.style.background = p.card;
-        b.style.color = p.fg;
-        const sw = el('span', 'theme-swatch');
-        sw.style.background = p.accent;
-        b.appendChild(sw);
-        b.appendChild(document.createTextNode(STR.themes[k].name));
-        b.onclick = async () => {
-          await store.setSettings({ theme: k, themeAuto: false });
-          closePopover();
-          await refreshAll();
-        };
-        grid.appendChild(b);
-      });
-      pop.appendChild(grid);
-      const popThemeDesc = (STR.themes[state.settings.theme || 'washi'] || STR.themes.washi).desc;
-      pop.appendChild(el('div', 'theme-desc popover-theme-desc', popThemeDesc));
-      document.body.appendChild(pop);
-      const r = paletteBtn.getBoundingClientRect();
-      const pr = pop.getBoundingClientRect();
-      pop.style.top = Math.min(window.innerHeight - pr.height - 12, r.bottom + 6) + 'px';
-      pop.style.left = Math.max(12, Math.min(window.innerWidth - pr.width - 12, r.right - pr.width)) + 'px';
-      activePopover = pop;
-      layerStack.push(popoverLayer);
-    }
 
     function openJumpPopover() {
       if (activePopover && activePopover.dataset.popKind === 'jump') {
@@ -630,24 +836,110 @@ async function boot() {
       }
       closePopover();
       let jy = state.curDate.getFullYear();
-      const pop = el('div', 'popover');
+      let mode = 'months';
+      let yearCenter = jy;
+      const pop = el('div', 'popover jump-popover');
       pop.dataset.popKind = 'jump';
+      pop.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
+      function positionJumpPop() {
+        const r = periodBtn.getBoundingClientRect();
+        const pr = pop.getBoundingClientRect();
+        pop.style.top = Math.max(8, Math.min(window.innerHeight - pr.height - 8, r.bottom + 6)) + 'px';
+        pop.style.left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, r.left)) + 'px';
+      }
 
       function drawJump() {
         pop.textContent = '';
         const bar = el('div', 'jump-year-bar');
-        const py = el('button', 'tb-btn', '‹');
+        const py = el('button', 'tb-btn jump-nav-btn', '‹');
         py.type = 'button';
-        py.setAttribute('aria-label', STR.prevYear);
-        py.onclick = () => { jy -= 1; drawJump(); };
-        const lb = el('b', '', `${jy}年`);
-        lb.style.fontVariantNumeric = 'tabular-nums';
-        const ny = el('button', 'tb-btn', '›');
+        const ny = el('button', 'tb-btn jump-nav-btn', '›');
         ny.type = 'button';
+
+        if (mode === 'years') {
+          const startY = yearCenter - 10;
+          const endY = yearCenter + 10;
+          py.setAttribute('aria-label', STR.jumpPrevYears);
+          py.onclick = (e) => {
+            e.stopPropagation();
+            yearCenter -= 10;
+            drawJump();
+          };
+          const toggle = el('button', 'jump-year-toggle is-open', `${startY}〜${endY}年 ▴`);
+          toggle.type = 'button';
+          toggle.setAttribute('aria-label', STR.jumpBackToMonths);
+          toggle.setAttribute('aria-expanded', 'true');
+          toggle.onclick = (e) => {
+            e.stopPropagation();
+            mode = 'months';
+            drawJump();
+          };
+          ny.setAttribute('aria-label', STR.jumpNextYears);
+          ny.onclick = (e) => {
+            e.stopPropagation();
+            yearCenter += 10;
+            drawJump();
+          };
+          bar.appendChild(py);
+          bar.appendChild(toggle);
+          bar.appendChild(ny);
+          pop.appendChild(bar);
+
+          const ygrid = el('div', 'jump-years');
+          let activeBtn = null;
+          for (let y = startY; y <= endY; y++) {
+            const isCur = y === jy;
+            const b = el('button', isCur ? 'on' : '', `${y}年`);
+            b.type = 'button';
+            b.dataset.year = String(y);
+            b.onclick = (e) => {
+              e.stopPropagation();
+              jy = y;
+              mode = 'months';
+              drawJump();
+            };
+            if (isCur) activeBtn = b;
+            ygrid.appendChild(b);
+          }
+          pop.appendChild(ygrid);
+          if (pop.isConnected) {
+            positionJumpPop();
+            if (activeBtn) {
+              requestAnimationFrame(() => {
+                if (activeBtn.isConnected) activeBtn.scrollIntoView({ block: 'center' });
+              });
+            }
+          }
+          return;
+        }
+
+        py.setAttribute('aria-label', STR.prevYear);
+        py.onclick = (e) => {
+          e.stopPropagation();
+          jy -= 1;
+          drawJump();
+        };
+        const toggle = el('button', 'jump-year-toggle', `${jy}年 ▾`);
+        toggle.type = 'button';
+        toggle.setAttribute('aria-label', STR.jumpYearList);
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.onclick = (e) => {
+          e.stopPropagation();
+          mode = 'years';
+          yearCenter = jy;
+          drawJump();
+        };
         ny.setAttribute('aria-label', STR.nextYear);
-        ny.onclick = () => { jy += 1; drawJump(); };
+        ny.onclick = (e) => {
+          e.stopPropagation();
+          jy += 1;
+          drawJump();
+        };
         bar.appendChild(py);
-        bar.appendChild(lb);
+        bar.appendChild(toggle);
         bar.appendChild(ny);
         pop.appendChild(bar);
 
@@ -656,7 +948,8 @@ async function boot() {
           const isCur = jy === state.curDate.getFullYear() && m === state.curDate.getMonth();
           const b = el('button', isCur ? 'on' : '', `${m + 1}月`);
           b.type = 'button';
-          b.onclick = () => {
+          b.onclick = (e) => {
+            e.stopPropagation();
             state.curDate = new Date(jy, m, 1);
             state.selectedDate = defaultSelectedDateForMove('month', state.curDate);
             closePopover();
@@ -665,14 +958,11 @@ async function boot() {
           mgrid.appendChild(b);
         }
         pop.appendChild(mgrid);
+        if (pop.isConnected) positionJumpPop();
       }
 
-      drawJump();
       document.body.appendChild(pop);
-      const r = periodBtn.getBoundingClientRect();
-      const pr = pop.getBoundingClientRect();
-      pop.style.top = Math.min(window.innerHeight - pr.height - 12, r.bottom + 6) + 'px';
-      pop.style.left = Math.max(12, Math.min(window.innerWidth - pr.width - 12, r.left)) + 'px';
+      drawJump();
       activePopover = pop;
       layerStack.push(popoverLayer);
     }
@@ -785,7 +1075,6 @@ async function boot() {
     prevBtn.onclick = () => slide(-1);
     nextBtn.onclick = () => slide(1);
     periodBtn.onclick = openJumpPopover;
-    paletteBtn.onclick = openThemePopover;
     settingsBtn.onclick = () => { closePopover(); panel.openSettings(); };
     addBtn.onclick = () => { closePopover(); panel.openEditor({ date: state.selectedDate }); };
 
@@ -938,6 +1227,8 @@ async function boot() {
         };
         memberFilter.appendChild(btn);
       });
+      memberFilter.scrollLeft = 0;
+      requestAnimationFrame(updateMemberFilterEdges);
     }
 
     function renderHeaderLabels() {
@@ -987,6 +1278,7 @@ async function boot() {
       syncText.classList.toggle('is-warn', !!pres.isWarn);
       const hasRejoinAction = pres.action === 'rejoin';
       syncActionBtn.hidden = !hasRejoinAction;
+      syncHelperBtn.hidden = isMobileUa || hasRejoinAction || !(state.helperStatus && state.helperStatus.needed);
       syncEl.classList.toggle('is-clickable', hasRejoinAction);
       renderStrandedBanner();
     }
@@ -1188,6 +1480,7 @@ async function boot() {
     store.on('sync', async (nextSync) => {
       state.syncStatus = nextSync || (await store.syncStatus());
       renderSyncBar();
+      maybeOpenPickSelf(state.syncStatus);
     });
 
     // 端末の明暗変化（themeAuto）
@@ -1210,7 +1503,13 @@ async function boot() {
     }, 60 * 1000);
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) refreshAll();
+      if (!document.hidden) {
+        refreshAll();
+        maybeRecheckHelperOnReturn();
+      }
+    });
+    window.addEventListener('focus', () => {
+      maybeRecheckHelperOnReturn();
     });
 
     // 画面幅・縦幅や向きの変化で帯・縦長下部一覧・月マスの1マス件数を再描画する
@@ -1226,6 +1525,7 @@ async function boot() {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         fitPeriodLabel();
+        updateMemberFilterEdges();
         if (state.view === 'month' || state.view === 'week' || wChanged) {
           drawAllPanes();
           updateMonthAgenda();
@@ -1235,6 +1535,8 @@ async function boot() {
 
     renderMemberFilter();
     await loadAndRender();
+    maybeOpenPickSelf(state.syncStatus);
+    checkHelperStatus({ recheck: false });
   }
 }
 

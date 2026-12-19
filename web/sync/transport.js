@@ -12,6 +12,19 @@
 //   その port を死んだと覚える（送る物が無くても早く見切る・2026-12-18 試験機 で一覧が死んだ port へ渡って届かず通知が出なかった）。
 //   受け取りの返事が来ていないリマインダーの一覧は覚えておき、橋が戻った時（新しい port・死んだ port の生き返り）に必ず渡し直す。
 export const HELPER_URL = 'http://127.0.0.1:8793';
+// PC の送る係の入れる係（Windows の exe）の置き場: 公開リポジトリの Releases の最新版（版ごとに同じ名前で置く）
+export const HELPER_DOWNLOAD_URL = 'https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe';
+
+/**
+ * 送る道の有無を画面向けにそろえる（Store.helperStatus の中身）。state は transport.state()。
+ * → { route: 'app'|'pc'|'none'|'unknown', needed（送る係を入れる案内を出す）, windows, downloadUrl（Windows の時だけ・ほかは ''） }
+ * アプリ（TWA）の中は橋がまだ開いていなくても案内しない（inApp）。
+ */
+export function helperStatusOf(state, { inApp = false, platform = '' } = {}) {
+  const route = state === 'twa' ? 'app' : state === 'helper' ? 'pc' : state === 'none' ? 'none' : 'unknown';
+  const windows = /^win/i.test(String(platform));
+  return { route, needed: !inApp && route === 'none', windows, downloadUrl: windows ? HELPER_DOWNLOAD_URL : '' };
+}
 const APP_TIMEOUT_MS = 30000;
 const HELPER_TIMEOUT_MS = 60000; // ブラウザが「ローカルネットワークへのアクセス」の許可を聞く間も待つ
 const HELPER_RECHECK_MS = 60000;

@@ -22,11 +22,11 @@ if ($major -lt 18) { throw "Node.js が古すぎます（今 $major・18 以上�
 $script = Join-Path $PSScriptRoot 'sender.mjs'
 if (-not (Test-Path -LiteralPath $script)) { throw "sender.mjs が見つかりません: $script" }
 
-# ---- タスクの中身: powershell を隠した窓で起こし、その中で node を動かす（窓は一瞬だけ見えることがある）
-$nodeQ = $node.Replace("'", "''")
-$scriptQ = $script.Replace("'", "''")
-$arg = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"& '$nodeQ' '$scriptQ'; exit `$LASTEXITCODE`""
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg -WorkingDirectory $PSScriptRoot
+# ---- タスクの中身: conhost.exe --headless で node を窓なしで起こす（家の決まり・請求書収集と同じ形 2026-10-19）。
+#      powershell の -WindowStyle Hidden は、既定の端末が Windows Terminal の Windows 11 では効かず窓が出たままになる（2026-12-19 加工端末）
+$conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+$arg = "--headless `"$node`" `"$script`""
+$action = New-ScheduledTaskAction -Execute $conhost -Argument $arg -WorkingDirectory $PSScriptRoot
 
 $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name   # 例: ドメイン\利用者
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $who

@@ -59,7 +59,14 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push('console.error: ' + m.text()); });
+  // PC ヘルパー（127.0.0.1:8793）を探す問い合わせ（直し11の helperStatus）は、試験の台に本物の PC ヘルパーが入っていると
+  // CORS で断られ（試験の頁の origin は許していない）、無ければつながらずに、どちらもブラウザが console.error を出す＝画面の誤りではないので数えない
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const t = m.text(), url = (m.location() && m.location().url) || '';
+    if (t.includes('127.0.0.1:8793') || url.startsWith('http://127.0.0.1:8793')) return;
+    errors.push('console.error: ' + t);
+  });
 
   const clickText = (text, opt = {}) => page.locator(`button:has-text("${text}")`).first().click({ timeout: 8000, ...opt });
 

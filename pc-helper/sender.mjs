@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const VERSION = '1.0.4';
+export const VERSION = '1.0.5';
 export const DEFAULT_PORT = 8793;
 // 許す頁の origin に既定は無い（住所を決め打ちしない）。設定ファイルの origins（アプリの -Ptsunagu.url と同じ origin）に書く。
 // 空のままなら、起動の時に「設定してください」と出して止まる。
@@ -256,9 +256,10 @@ function parseArgs(argv) {
   return out;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** 引数から設定を読んで送る係を起こす（node sender.mjs と、exe の --run が使う）。起こせなければ記録して終わる（終わりの番号 1）。 */
+export async function runCli(argv, { log = (s) => console.log(s), logError = (s) => console.error(s) } = {}) {
   try {
-    const a = parseArgs(process.argv.slice(2));
+    const a = parseArgs(argv);
     const file = a.config ?? defaultConfigPath();
     const { config, created } = loadOrCreateConfig(file, { create: !a.config });
     const port = a.port ?? config.port;
@@ -267,11 +268,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (origins.length === 0) {
       throw new Error(`許す頁の origin が設定されていません。設定してください: ${file} の "origins" に https://（頁の住所） を書くか、--origin https://... を付けて起こしてください`);
     }
-    const s = await startSender({ port, origins });
-    console.log(`送る係 ${VERSION}: http://127.0.0.1:${s.port} で待っています（許す origin: ${origins.join(' ')}）`);
-    console.log(`設定ファイル: ${file}${created ? '（新しく作りました）' : ''}`);
+    const s = await startSender({ port, origins, log });
+    log(`送る係 ${VERSION}: http://127.0.0.1:${s.port} で待っています（許す origin: ${origins.join(' ')}）`);
+    log(`設定ファイル: ${file}${created ? '（新しく作りました）' : ''}`);
+    return s;
   } catch (e) {
-    console.error('起動できません:', e.message);
+    logError('起動できません: ' + e.message);
     process.exit(1);
   }
 }
+
+// exe に固める時（build-exe.mjs）はこの1行を外す（import.meta を含む行）
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) runCli(process.argv.slice(2));

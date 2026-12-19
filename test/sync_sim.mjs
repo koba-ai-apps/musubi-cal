@@ -12,7 +12,7 @@ import * as H from '../web/sync/hlc.js';
 import * as I from '../web/sync/identity.js';
 import * as P from '../web/sync/protocol.js';
 import { buildPushRequest, unb64u } from '../web/sync/push-crypto.js';
-import { createPageTransport } from '../web/sync/transport.js';
+import { createPageTransport, helperStatusOf, HELPER_DOWNLOAD_URL } from '../web/sync/transport.js';
 
 let pass = 0, fail = 0;
 async function t(name, fn) {
@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.4', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.4', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.5', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.5', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2884,6 +2884,27 @@ await t('63 続き2: 橋の端末だけ確かめ合い（ping）の間が 12 時
   await assert.rejects(a.page.mirrorImport(mirrorFile([pi5ev(1)]), { prefix: 'pi5-', pingEveryHours: 0 }), /pingEveryHours/);
   await a.page.mirrorImport(mirrorFile([pi5ev(1)]), { prefix: 'pi5-', pingEveryHours: 24 });
   assert.equal((await a.storage.get('meta', 'mirror')).pingEvery, 24 * 3600 * 1000);
+});
+
+// ---------- 2026-12-19: 送る係の有無（Store.helperStatus の中身） ----------
+await t('64 送る係の有無: 無い（PC）＝案内を出す・Windows だけダウンロード先・アプリの中は出さない・入れて聞き直すと pc', async () => {
+  assert.equal(HELPER_DOWNLOAD_URL, 'https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe');
+  assert.deepEqual(helperStatusOf('none', { platform: 'Windows' }), { route: 'none', needed: true, windows: true, downloadUrl: HELPER_DOWNLOAD_URL });
+  assert.deepEqual(helperStatusOf('none', { platform: 'Win32' }).downloadUrl, HELPER_DOWNLOAD_URL);
+  assert.deepEqual(helperStatusOf('none', { platform: 'macOS' }), { route: 'none', needed: true, windows: false, downloadUrl: '' });
+  assert.equal(helperStatusOf('none', { inApp: true, platform: 'Windows' }).needed, false, 'アプリの中で橋がまだ開いていないだけ');
+  assert.deepEqual(helperStatusOf('twa'), { route: 'app', needed: false, windows: false, downloadUrl: '' });
+  assert.equal(helperStatusOf('unknown').needed, false);
+  // 送る係が無い → 入れた後に聞き直すと pc
+  let up = false;
+  const bridge = { getPort: () => null };
+  const tr = createPageTransport({ bridge, fetchImpl: async (url) => { if (!up) throw new Error('つながらない'); assert.match(url, /\/hello$/); return { ok: true }; } });
+  assert.equal(tr.state(), 'unknown');
+  await tr.probeHelper();
+  assert.equal(helperStatusOf(tr.state(), { platform: 'Windows' }).needed, true);
+  up = true;
+  await tr.probeHelper();
+  assert.deepEqual(helperStatusOf(tr.state(), { platform: 'Windows' }), { route: 'pc', needed: false, windows: true, downloadUrl: HELPER_DOWNLOAD_URL });
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

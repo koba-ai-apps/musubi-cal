@@ -239,9 +239,26 @@ function placeLanes(items, fit) {
       hidden: [0, 0, 0, 0, 0, 0, 0],
       row: Math.max(0, lanes.length - 1),
       laneCount: lanes.length,
+      inlineMore: false,
     };
   }
   const hidden = [0, 0, 0, 0, 0, 0, 0];
+  if (fit <= 1) {
+    const hide = [];
+    items.forEach((it, i) => {
+      if (it.L > 0) {
+        hide[i] = true;
+        for (let k = it.a; k <= it.b; k++) hidden[k]++;
+      }
+    });
+    return {
+      shown: items.filter((_, i) => !hide[i]),
+      hidden,
+      row: 0,
+      laneCount: lanes.length,
+      inlineMore: true,
+    };
+  }
   const row = Math.max(0, fit - 1);
   const hide = [];
   function off(i) {
@@ -269,6 +286,7 @@ function placeLanes(items, fit) {
     hidden,
     row,
     laneCount: lanes.length,
+    inlineMore: false,
   };
 }
 
@@ -640,7 +658,7 @@ export function renderMonth(container, ctx) {
       cell.style.gridColumn = String(colIdx + 1);
       cell.style.gridRow = '1 / -1';
 
-      const topEl = el('div', 'mcell-top' + (!inMonth ? ' out' : ''));
+      const topEl = el('div', 'mcell-top' + (!inMonth ? ' out' : '') + (hol ? ' has-hol' : ''));
       topEl.style.gridColumn = String(colIdx + 1);
       topEl.style.gridRow = '1';
 
@@ -648,11 +666,8 @@ export function renderMonth(container, ctx) {
       const numCls = 'day-num' + (isToday ? ' today' : (dow === 0 || hol) ? ' sun' : dow === 6 ? ' sat' : '');
       head.appendChild(el('span', numCls, d.getDate()));
       if (rk) head.appendChild(el('span', 'rokuyo', rk));
+      if (hol) head.appendChild(el('span', 'mcell-hol', hol));
       topEl.appendChild(head);
-
-      if (hol) {
-        topEl.appendChild(el('div', 'mcell-hol', hol));
-      }
 
       cell.addEventListener('click', (e) => {
         if (isPortrait) {
@@ -715,9 +730,9 @@ export function renderMonth(container, ctx) {
     probeChip.remove();
     probeMore.remove();
   }
-  const laneH = Math.ceil(Math.max(chipH, moreH, 12));
+  const laneH = Math.ceil(Math.max(chipH, moreH, 11));
   const fallbackFit = window.innerHeight <= 430 ? 1 : (window.innerHeight <= 560 ? 2 : 4);
-  const padBottom = window.innerHeight <= 520 ? 1 : 2;
+  const padBottom = 1;
 
   const weekMetrics = weekRows.map(({ weekEl, topEls }) => {
     const weekH = weekEl.getBoundingClientRect().height;
@@ -728,12 +743,12 @@ export function renderMonth(container, ctx) {
     });
     const headPx = Math.ceil(headH) || 24;
     const fit = weekH > 0
-      ? Math.max(1, Math.floor((weekH - headPx - rowGap - padBottom - 0.5) / (laneH + rowGap)))
+      ? Math.max(1, Math.floor((weekH - headPx - rowGap - padBottom) / (laneH + rowGap)))
       : fallbackFit;
     return { headPx, fit };
   });
 
-  weekRows.forEach(({ weekStartDate, weekEl, dayEntries }, idx) => {
+  weekRows.forEach(({ weekStartDate, weekEl, dayEntries, topEls }, idx) => {
     const { headPx, fit } = weekMetrics[idx];
     weekEl.style.gridTemplateRows = `${headPx}px repeat(${fit}, ${laneH}px) minmax(0, 1fr)`;
 
@@ -773,6 +788,23 @@ export function renderMonth(container, ctx) {
     pl.hidden.forEach((n, colIdx) => {
       if (!n) return;
       const entry = dayEntries[colIdx];
+      if (pl.inlineMore) {
+        const topEl = topEls[colIdx];
+        const head = topEl && topEl.querySelector('.mcell-head');
+        if (head) {
+          topEl.classList.add('has-inline-more');
+          const moreInline = el('button', 'mchip-more is-inline' + (entry && !entry.inMonth ? ' is-out' : ''), `+${n}`);
+          moreInline.type = 'button';
+          moreInline.title = STR.moreEvents(n);
+          moreInline.setAttribute('aria-label', STR.moreEvents(n));
+          moreInline.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (entry) openDayHandler(entry.ds);
+          });
+          head.appendChild(moreInline);
+          return;
+        }
+      }
       const moreBtn = el('button', 'mchip-more' + (entry && !entry.inMonth ? ' is-out' : ''), STR.moreEvents(n));
       moreBtn.type = 'button';
       moreBtn.style.gridColumn = String(colIdx + 1);

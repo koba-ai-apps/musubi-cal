@@ -362,6 +362,32 @@ export function syncStatusPresentation(s) {
   };
 }
 
+async function copyTextToClipboard(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(s);
+      return true;
+    } catch (_) {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = s;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 // 招く側: QR・申し込み承認・重なり・作成失敗・受入後非表示・作り直し警告の共通描画（初期設定／設定／作り直しで使用）
 export function renderInviteContent({
   container,
@@ -485,18 +511,47 @@ export function renderInviteContent({
     const mins = Math.max(1, Math.round((new Date(invite.expiresAt).getTime() - Date.now()) / 60000));
     qrWrap.appendChild(el('span', 'kit-row-sub invite-expire', STR.setup.inviteExpire(mins)));
 
+    if (!recreateWarning) {
+      const notes = el('div', 'invite-code-notes');
+      notes.appendChild(el('p', 'invite-code-note-warn', STR.setup.inviteSecurityNote));
+      notes.appendChild(el('p', 'invite-code-note-sub', STR.setup.invitePcPasteHint));
+      qrWrap.appendChild(notes);
+    }
+
     const rowActs = el('div', 'chip-group invite-qr-actions');
-    const copyBtn = el('button', 'kit-btn', STR.copy);
+    const copyBtn = el('button', 'kit-btn', '');
     copyBtn.type = 'button';
-    copyBtn.onclick = () => {
-      if (navigator.clipboard) navigator.clipboard.writeText(invite.qrText).catch(() => {});
-      note(STR.copied);
+    copyBtn.appendChild(iconEl('copy', 17));
+    copyBtn.appendChild(document.createTextNode(STR.setup.inviteCopyCode));
+    copyBtn.onclick = async () => {
+      const ok = await copyTextToClipboard(invite.qrText);
+      note(ok ? STR.setup.inviteCopiedToast : STR.setup.inviteCopyErr);
     };
+    rowActs.appendChild(copyBtn);
+
+    if (typeof navigator.share === 'function' && !recreateWarning) {
+      const shareBtn = el('button', 'kit-btn', '');
+      shareBtn.type = 'button';
+      shareBtn.appendChild(iconEl('share', 17));
+      shareBtn.appendChild(document.createTextNode(STR.setup.inviteShareBtn));
+      shareBtn.onclick = async () => {
+        try {
+          await navigator.share({
+            title: STR.setup.inviteShareTitle,
+            text: invite.qrText,
+          });
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          note(STR.setup.inviteCopyErr);
+        }
+      };
+      rowActs.appendChild(shareBtn);
+    }
+
     const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
     reissueBtn.type = 'button';
     reissueBtn.disabled = !!busy;
     reissueBtn.onclick = onReissue;
-    rowActs.appendChild(copyBtn);
     rowActs.appendChild(reissueBtn);
     qrWrap.appendChild(rowActs);
     container.appendChild(qrWrap);
@@ -576,4 +631,166 @@ export function buildJoinStatusCard({ joinCode, joining, onRetry, onConfirmLater
   }
 
   return null;
+}
+
+// 加わる側: 受け入れ後に家族の中から自分を選ぶ共通部品（初期設定と設定パネルで共用）
+export function buildPickSelfContent({ members, initialName = '', initialColor = '#b4472f', busy = false, onSelectExisting, onSelectNew }) {
+  const wrap = el('div', 'pick-self-stack');
+  wrap.appendChild(el('p', 'setup-lead pick-self-lead', STR.setup.pickSelfLead));
+
+  const candidates = (Array.isArray(members) ? members : []).filter((m) => !m.isMe);
+  const NEW_ID = '__new__';
+  let selectedId = null;
+  let newName = initialName && initialName !== STR.setup.profileTempName ? initialName : '';
+  let newColor = initialColor || '#b4472f';
+  let isBusy = !!busy;
+
+  const listCard = el('div', 'kit-card');
+  listCard.setAttribute('role', 'radiogroup');
+  listCard.setAttribute('aria-label', STR.setup.pickSelfTitle);
+
+  const optionBtns = [];
+  const newForm = el('div', 'pick-self-new-form');
+  newForm.hidden = true;
+  const errEl = el('div', 'form-err');
+  errEl.hidden = true;
+  const submitBtn = el('button', 'kit-btn primary pick-self-submit', STR.setup.pickSelfSelectPrompt);
+  submitBtn.type = 'button';
+  submitBtn.disabled = true;
+
+  function syncUi() {
+    optionBtns.forEach(({ el: b, id }) => {
+      const on = id === selectedId;
+      b.classList.toggle('is-selected', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    newForm.hidden = selectedId !== NEW_ID;
+    if (!selectedId) {
+      submitBtn.textContent = STR.setup.pickSelfSelectPrompt;
+      submitBtn.disabled = true;
+    } else if (selectedId === NEW_ID) {
+      submitBtn.textContent = STR.setup.pickSelfUseNewBtn;
+      submitBtn.disabled = isBusy;
+    } else {
+      const target = candidates.find((m) => m.id === selectedId);
+      submitBtn.textContent = target ? STR.setup.pickSelfUseExistingBtn(target.name) : STR.setup.pickSelfSelectPrompt;
+      submitBtn.disabled = isBusy || !target;
+    }
+  }
+
+  function makeRadioRow(id, avatarNode, label, sub) {
+    const btn = el('button', 'kit-row clickable owner-option');
+    btn.type = 'button';
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', 'false');
+    btn.dataset.pickId = id;
+    const radio = el('span', 'owner-radio');
+    radio.setAttribute('aria-hidden', 'true');
+    btn.appendChild(radio);
+    if (avatarNode) btn.appendChild(avatarNode);
+    const main = el('span', 'kit-row-main');
+    main.appendChild(el('span', 'kit-row-label', label));
+    if (sub) main.appendChild(el('span', 'kit-row-sub', sub));
+    btn.appendChild(main);
+    btn.onclick = () => {
+      if (isBusy) return;
+      selectedId = id;
+      errEl.hidden = true;
+      syncUi();
+    };
+    optionBtns.push({ el: btn, id });
+    listCard.appendChild(btn);
+  }
+
+  candidates.forEach((m) => {
+    const av = el('span', 'avatar', memberShort(m.name));
+    av.style.setProperty('--mc', m.color);
+    makeRadioRow(m.id, av, m.name, m.hasDevice ? STR.set.changeOwnerHasDeviceTag : STR.set.memberNoDevice);
+  });
+
+  const newAvatar = el('span', 'avatar pick-self-new-avatar', '＋');
+  makeRadioRow(NEW_ID, newAvatar, STR.setup.pickSelfNewLabel, STR.setup.pickSelfNewSub);
+  wrap.appendChild(listCard);
+
+  // 新しい人として入る時の表示名・色入力欄
+  const nameField = el('label', 'form-field');
+  nameField.appendChild(el('span', 'form-label', STR.setup.profileName));
+  const inName = el('input', 'kit-input');
+  inName.type = 'text';
+  inName.value = newName;
+  inName.placeholder = STR.setup.profileNamePlaceholder;
+  inName.addEventListener('input', () => {
+    newName = inName.value;
+    errEl.hidden = true;
+  });
+  nameField.appendChild(inName);
+  newForm.appendChild(nameField);
+
+  const colorField = el('div', 'form-field');
+  colorField.appendChild(el('span', 'form-label', STR.setup.profileColor));
+  const cgrid = el('div', 'color-grid');
+  const swatchBtns = [];
+  STR.palette.forEach((c) => {
+    const b = el('button', 'color-swatch-btn' + (newColor === c.hex ? ' on' : ''), newColor === c.hex ? STR.setup.profilePicked : '');
+    b.type = 'button';
+    b.setAttribute('aria-label', c.name);
+    b.style.background = c.hex;
+    b.onclick = () => {
+      newColor = c.hex;
+      swatchBtns.forEach(({ el: sb, hex }) => {
+        const on = hex === newColor;
+        sb.classList.toggle('on', on);
+        sb.textContent = on ? STR.setup.profilePicked : '';
+      });
+    };
+    swatchBtns.push({ el: b, hex: c.hex });
+    cgrid.appendChild(b);
+  });
+  colorField.appendChild(cgrid);
+  newForm.appendChild(colorField);
+  wrap.appendChild(newForm);
+
+  wrap.appendChild(errEl);
+
+  submitBtn.onclick = async () => {
+    if (isBusy || !selectedId) return;
+    if (selectedId === NEW_ID) {
+      const trimmed = newName.trim();
+      if (!trimmed) {
+        errEl.textContent = STR.setup.profileErrName;
+        errEl.hidden = false;
+        inName.focus();
+        return;
+      }
+      isBusy = true;
+      errEl.hidden = true;
+      syncUi();
+      try {
+        await onSelectNew({ name: trimmed, color: newColor });
+      } catch (err) {
+        errEl.textContent = (err && err.message) || STR.setup.pickSelfErr;
+        errEl.hidden = false;
+        isBusy = false;
+        syncUi();
+      }
+      return;
+    }
+    const target = candidates.find((m) => m.id === selectedId);
+    if (!target) return;
+    isBusy = true;
+    errEl.hidden = true;
+    syncUi();
+    try {
+      await onSelectExisting(target);
+    } catch (err) {
+      errEl.textContent = (err && err.message) || STR.setup.pickSelfErr;
+      errEl.hidden = false;
+      isBusy = false;
+      syncUi();
+    }
+  };
+  wrap.appendChild(submitBtn);
+
+  syncUi();
+  return wrap;
 }
