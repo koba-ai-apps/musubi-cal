@@ -78,7 +78,15 @@ export async function createPageStore({ bridge, emit }) {
     if (widgetTimer) return;
     widgetTimer = setTimeout(async () => {
       widgetTimer = null;
-      try { if (bridge.getPort()) transport.postWidget(await engine.upcoming(5)); } catch (_) { /* ウィジェットが古いだけ */ }
+      try {
+        if (bridge.getPort()) {
+          // 古いアプリ向けの「今から先の5件」と、新しいアプリのウィジェットが描く予定表の写し。写しが作れなくても5件は渡す（アプリは写し無しで前の写しを消さない）
+          const items = await engine.upcoming(5);
+          let feed = null;
+          try { feed = await engine.widgetFeed(); } catch (_) { /* 5件だけ渡す */ }
+          transport.postWidget(items, feed);
+        }
+      } catch (_) { /* ウィジェットが古いだけ */ }
       try { await planAlarms(); } catch (_) { /* 次の機会に組み直す */ }
     }, 300);
   }
@@ -111,7 +119,7 @@ export async function createPageStore({ bridge, emit }) {
     firedAlarms.add(a.key);
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     const reg = await registerSw();
-    const opts = { body: a.when, tag: 'remind-' + a.key, data: { url: './' } };
+    const opts = { body: a.when, tag: 'remind-' + a.key, badge: new URL('icons/badge-96.png', location.href).href, data: { url: './' } };
     try {
       if (reg && reg.showNotification) await reg.showNotification(a.title, opts);
       else new Notification(a.title, opts);

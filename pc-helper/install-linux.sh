@@ -35,7 +35,7 @@ fi
 unitdir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$unitdir"
 cat > "$unitdir/tsunagu-helper.service.tmp" <<EOF
-# むす日（家族の予定表）の PC の送る係（install-linux.sh が作った）
+# むす日（予定表）の PC の送る係（install-linux.sh が作った）
 [Unit]
 Description=むす日の送る係（127.0.0.1 だけで待ち、許した頁の頼みを4つの配達先へ中継する）
 After=network-online.target

@@ -4,8 +4,8 @@
 export const STR = {
   appName: 'むす日',
   appNameReading: 'むす日（むすび）',
-  appFullName: 'むす日 -家族の予定表-',
-  appSubtitle: '家族の予定表',
+  appFullName: 'むす日 -予定表-',
+  appSubtitle: '予定表',
   appVersionFallback: '1.0.0',
 
   // 共通操作
@@ -281,7 +281,7 @@ export const STR = {
     profileColor: '色',
     profilePicked: '選択中',
     profileErrName: '表示名を入力してください',
-    profileSkipJoinHint: '家族の予定表に加わる場合は、あとから家族の一覧から自分を選べます。',
+    profileSkipJoinHint: '予定表に加わる場合は、あとから家族の一覧から自分を選べます。',
     profileSkipBtn: 'あとで選ぶ（家族に加わる時）',
     profileErrNameForCreate: '新しく家族を作る時は表示名を入力してください',
     profileTempName: '新しい家族',
@@ -294,11 +294,11 @@ export const STR = {
     pickSelfSelectPrompt: '自分を選んでください',
     pickSelfDoneToast: (name) => `${name}さんとして設定しました`,
     pickSelfErr: '自分の設定を完了できませんでした',
-    familyTitle: '家族の予定表',
+    familyTitle: '予定表',
     familyLead: '家族で最初に使う人は「新しく作る」、もう家族が使っている時は「加わる」を選んでください。',
     familyCreateTitle: '新しく作る',
     familyCreateDesc: '家族で最初の1台です。この端末に QR コードを出して、家族に読み取ってもらいます。',
-    familyJoinTitle: '家族の予定表に加わる',
+    familyJoinTitle: '予定表に加わる',
     familyJoinDesc: '家族の端末に出ている QR コードを、この端末のカメラで読み取ります。',
     familyPcNote: 'パソコンで使う時も同じです。パソコンに QR コードを出して、スマホで読み取ります。',
     inviteTitle: '家族に読み取ってもらう',
@@ -317,7 +317,7 @@ export const STR = {
     inviteCopyErr: '招待コードをコピーできませんでした',
     inviteShareBtn: 'LINE などで送る',
     inviteShareTitle: 'むす日 家族の招待コード',
-    inviteSecurityNote: '家族の予定表への入り口になるため、知らない人には送らないでください。',
+    inviteSecurityNote: '予定表への入り口になるため、知らない人には送らないでください。',
     inviteReqTitle: (memberName, deviceName) => {
       if (memberName && deviceName) return `${memberName} さん（${deviceName}）が参加しようとしています`;
       if (memberName) return `${memberName} さんが参加しようとしています`;
@@ -350,7 +350,7 @@ export const STR = {
     joinRejectedMsg: '招いた人が参加を断りました',
     joinExpiredMsg: '招待の期限が切れました。もう一度 QR を読み取ってください',
     joinRetryBtn: 'もう一度 QR を読み取る',
-    joinAcceptedToast: '家族の予定表に参加しました',
+    joinAcceptedToast: '予定表に参加しました',
     joinConfirmedLaterToast: '受け入れ待ちのまま設定を続けます',
     joinErrCode: '招待コードを入力してください',
     joinErrFailed: '招待コードを読み込めませんでした',
@@ -435,7 +435,7 @@ export const STR = {
     inviteRow: '家族を招待（QR コード）',
     inviteRowSub: '新しいスマホやパソコンを家族に追加します',
     inviteDisabledClosedSub: 'この家族は作り直されたため招待できません。「入り直す」を押してください',
-    joinRow: '他の家族の予定表に加わる',
+    joinRow: '他の予定表に加わる',
     joinRowSub: 'QR コードまたは招待コードを読み取ります',
     recreateRow: '家族を作り直す',
     recreateRowSub: 'なくした・盗まれた端末がある時に新しい家族を作ります',

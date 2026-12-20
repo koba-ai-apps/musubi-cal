@@ -30,6 +30,7 @@ const HELPER_TIMEOUT_MS = 60000; // ブラウザが「ローカルネットワ�
 const HELPER_RECHECK_MS = 60000;
 const DEAD_RECHECK_MS = 60000;
 const ACK_TIMEOUT_MS = 10000;
+const WIDGET_SAME_MS = 30 * 60 * 1000; // 同じ中身のウィジェットの写しを、同じ橋へ送り直すまでの間（アプリが取りこぼした時の保険）
 
 export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL, appTimeoutMs = APP_TIMEOUT_MS, deadRecheckMs = DEAD_RECHECK_MS, ackTimeoutMs = ACK_TIMEOUT_MS } = {}) {
   const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
@@ -39,6 +40,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
   let deadPort = null; // 返事が来ないまま待ち切った port（アプリの前の版の橋）
   let deadAt = 0;      // 死んだと覚えた時刻・最後に確かめの1通を通した時刻
   const readyCbs = [];
+  let lastWidget = null;    // アプリが受け取った（widget-ok の返事が来た）最後のウィジェットの中身（{port, key, at}）・同じ中身を続けて送らない
+  let sentWidget = null;    // 渡したが、受け取りの返事がまだ来ていない中身（返事が来たら lastWidget になる）
   let alarmsMsg = null;     // 受け取りの返事（alarms-ok）がまだ来ていないリマインダーの一覧（橋が戻ったら渡し直す）
   const acks = new Map();   // port へ渡して受け取りの返事を待っている物: type（'widget-ok'|'alarms-ok'）→ { port, timer }
   const ready = () => {
@@ -46,6 +49,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
     readyCbs.slice().forEach((cb) => { try { cb(); } catch (_) { /* 呼び手の例外で止めない */ } });
   };
   function markDead(port) {
+    if (lastWidget && lastWidget.port === port) lastWidget = null; // 死んだ橋に渡した記録は、生き返っても使わない（送り直す）
+    if (sentWidget && sentWidget.port === port) sentWidget = null;
     if (bridge.getPort() === port && deadPort !== port) { deadPort = port; deadAt = Date.now(); }
   }
   // 受け取りの返事を待つ（来なければ port を死んだと覚える）。同じ種類は最後の1つだけ待つ
@@ -99,7 +104,10 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       const revived = deadPort === port;
       if (revived) deadPort = null; // 返事が来た＝生きている
       if (msg && msg.type === 'alarms-ok') { gotAck('alarms-ok'); alarmsMsg = null; }
-      if (msg && msg.type === 'widget-ok') gotAck('widget-ok');
+      if (msg && msg.type === 'widget-ok') {
+        gotAck('widget-ok');
+        if (sentWidget && sentWidget.port === port) { lastWidget = sentWidget; sentWidget = null; } // アプリが受け取った中身だけ「送った」と覚える
+      }
       if (msg && msg.type === 'result' && pending.has(msg.reqId)) {
         const p = pending.get(msg.reqId);
         pending.delete(msg.reqId);
@@ -175,11 +183,21 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
         throw e;
       }
     },
-    /** ウィジェットへ渡す（橋がある時だけ） */
-    postWidget(items) {
+    /**
+     * ウィジェットへ渡す（橋がある時だけ）。{type:'widget', v:2, items, feed?, at}
+     *   items … 今から先の5件（前の版のアプリのウィジェットが読む形・新しいアプリは feed が無い時だけ使う）
+     *   feed … 予定表の写し（engine.widgetFeed の戻り・v:1）。作れなかった時は渡さない（アプリは前の写しを残す）
+     * 中身が、アプリが受け取った（widget-ok の返事が来た）前の物と同じ（at を除く）で、同じ橋へ 30 分以内なら渡さない（編集や画面の行き来のたびに大きな写しを送らない）。
+     */
+    postWidget(items, feed) {
       const port = bridge && bridge.getPort();
       if (!port || port === deadPort) return false;
-      return postTo(port, JSON.stringify({ type: 'widget', items, at: new Date().toISOString() }), 'widget-ok');
+      const body = { type: 'widget', v: 2, items, ...(feed ? { feed } : {}) };
+      const key = JSON.stringify(body);
+      if (lastWidget && lastWidget.port === port && lastWidget.key === key && Date.now() - lastWidget.at < WIDGET_SAME_MS) return true;
+      const ok = postTo(port, JSON.stringify({ ...body, at: new Date().toISOString() }), 'widget-ok');
+      if (ok) sentWidget = { port, key, at: Date.now() };
+      return ok;
     },
     /**
      * アプリへリマインダーの一覧を渡す（橋がある時だけ・版5）。items = [{key, at（ミリ秒）, title, text}]。アプリが AlarmManager で予約する。

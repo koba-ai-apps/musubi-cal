@@ -2,7 +2,21 @@
 <!-- start_url（頁の起動の住所）と asset_statements は app/build.gradle が -Ptsunagu.url から作る（resValue） -->
 <resources>
     <string name="app_name">むす日</string>
-    <string name="widget_description">今から先の予定を5件まで出します</string>
+    <string name="widget_description">次の予定1件と、始まるまでの時間（「あと40分」など）を表示します。小さいサイズで置けます。</string>
+    <string name="w_list">予定の一覧</string>
+    <string name="w_list_desc">今日から数日の予定を日ごとに並べます。タップするとアプリが開きます。</string>
+    <string name="w_today">今日の予定</string>
+    <string name="w_today_desc">今日の予定だけを大きめの文字で表示します。</string>
+    <string name="w_next">次の予定</string>
+    <string name="w_month">月のカレンダー</string>
+    <string name="w_month_desc">1か月のカレンダーに予定のタイトルを表示します。サイズは自由に変えられます。タップするとアプリが開きます。</string>
+    <string name="m_prev">前の月</string>
+    <string name="m_next">次の月</string>
+    <string name="m_back">今月</string>
+    <string name="no_feed">アプリを一度開くと、予定が表示されます</string>
+    <string name="empty_today">今日の予定はありません</string>
+    <string name="empty_next">2週間以内に予定はありません</string>
+    <string name="unread">読み込まれていません</string>
     <string name="opening">予定表を開いています…</string>
     <string name="open_retry">もう一度開く</string>
     <string name="no_chrome">予定表を開くには Google Chrome が要ります。Chrome を入れるか有効にしてから、このアプリを開き直してください。</string>

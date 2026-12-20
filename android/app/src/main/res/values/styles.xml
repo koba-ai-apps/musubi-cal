@@ -19,15 +19,25 @@
     <!-- Android 12 以上は values-v31 が、システムのスプラッシュの地とアイコンを足す -->
     <style name="AppTheme" parent="AppTheme.Base" />
 
-    <!-- ウィジェットの予定1行（14sp 以上・1行で末尾を省く） -->
-    <style name="WidgetRow">
+    <!-- 一覧の日の見出し（5つの字のどれか1つだけを出す・色は row_day.xml が持つ） -->
+    <style name="WDay">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">4dp</item>
-        <item name="android:singleLine">true</item>
-        <item name="android:ellipsize">end</item>
-        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">2dp</item>
         <item name="android:textSize">14sp</item>
-        <item name="android:visibility">gone</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+
+    <!-- ウィジェットの設定（WSet）: 和紙の地の不透明な頁（明暗は端末に付いてくる＝values-night の同名の物）。右から滑って出るのは WSet の overridePendingTransition -->
+    <style name="WSetTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/w_bg</item>
+        <item name="android:statusBarColor">@color/w_bg</item>
+        <item name="android:navigationBarColor">@color/w_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/w_accent</item>
     </style>
 </resources>

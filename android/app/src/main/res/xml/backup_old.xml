@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 以下の写しの決まり（allowBackup=false なので写されないが、念のため backup_rules.xml と同じ物を除く） -->
+<full-backup-content>
+    <exclude domain="file" path="feed.json" />
+    <exclude domain="file" path="feed.json.tmp" />
+    <exclude domain="file" path="items.json" />
+    <exclude domain="file" path="items.json.tmp" />
+    <exclude domain="sharedpref" path="widget_opts.xml" />
+    <exclude domain="sharedpref" path="widget.xml" />
+    <exclude domain="sharedpref" path="alarms.xml" />
+</full-backup-content>

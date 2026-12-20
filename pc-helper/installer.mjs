@@ -323,7 +323,7 @@ export async function install({ p = helperPaths(), sys = windowsSys, self = proc
   const who = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : String(process.env.USERNAME || os.userInfo().username);
   sys.createTask(p.id, taskXml({
     exe: p.exe, args: `--run --config "${p.configFile}"`, workDir: p.installDir, userId: who,
-    description: 'むす日（家族の予定表）の PC ヘルパー。127.0.0.1 だけで待ち、むす日の頁が作った通知を配達先へ送る',
+    description: 'むす日（予定表）の PC ヘルパー。127.0.0.1 だけで待ち、むす日の頁が作った通知を配達先へ送る',
   }));
   sys.writeUninstallKey(p.id, uninstallValues({ exe: p.exe, installDir: p.installDir, version: VERSION, sizeBytes: statSync(p.exe).size }));
   sys.runTask(p.id);

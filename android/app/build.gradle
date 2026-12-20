@@ -26,6 +26,14 @@ def updateSrc = [file("$rootDir/update-src"), file("$rootDir/../../android-commo
 if (updateSrc == null) {
     throw new GradleException("更新の部品が見つかりません（android/update-src か ../../android-common/update/src）")
 }
+// ウィジェットの設定の画面と月のカレンダーの字と色（共通の部品 android-common/style・書体 BIZ UDPGothic は SIL OFL 1.1）。
+// 部品の置き場: android/style-src・android/style-res（--remote の組み場と公開用の写しはここへ写す）か、リポジトリの android-common/style/src・res。
+// 部品の Java は R を参照せず、書体は名前で引く（UdFont）＝アプリの R と衝突しない。書体の2本（各 約2MB）で apk が約4MB 大きくなる。
+def styleSrc = [file("$rootDir/style-src"), file("$rootDir/../../android-common/style/src")].find { it.isDirectory() }
+def styleRes = [file("$rootDir/style-res"), file("$rootDir/../../android-common/style/res")].find { it.isDirectory() }
+if (styleSrc == null || styleRes == null) {
+    throw new GradleException("字と色の部品が見つかりません（android/style-src と style-res か ../../android-common/style の src と res）")
+}
 def updateRepo = (System.getenv("UPDATE_RELEASE_REPO") ?: project.findProperty("update.repo") ?: "").toString().trim()
 def updateApp = (System.getenv("UPDATE_RELEASE_APP") ?: project.findProperty("update.app") ?: "").toString().trim()
 if (updateRepo.isEmpty() != updateApp.isEmpty()) {
@@ -44,8 +52,8 @@ android {
         applicationId "io.github.kobaaiapps.musubi"
         minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
         targetSdk 34       // android-cal・明かり・アンプと同じ
-        versionCode 8
-        versionName "1.0.7"
+        versionCode 9
+        versionName "1.0.8"
         manifestPlaceholders = [tsunaguHost: startHost]
         resValue "string", "start_url", startUri.toString()
         resValue "string", "asset_statements", assetStatements.replace('"', '\\"')
@@ -58,7 +66,11 @@ android {
     }
 
     sourceSets {
-        main.java.srcDirs += updateSrc
+        main {
+            java.srcDirs += updateSrc
+            java.srcDirs += styleSrc
+            res.srcDirs += styleRes
+        }
     }
 
     compileOptions {

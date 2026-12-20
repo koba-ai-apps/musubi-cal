@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 予定5行と見出しが14sp 以上で入る大きさ（横4×縦3マス）。縦は2マスまで縮められる（その時は下の行が切れる）。
-     Android 12 以上は xml-v31/next_widget_info.xml（マス数の指定・説明）が代わりに使われる -->
+<!-- 次の予定（2x1〜・既定 2x1）。Android 12 以上は xml-v31/next_widget_info.xml（マス数の指定・説明）が代わりに使われる -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:initialLayout="@layout/widget_next"
-    android:minWidth="250dp"
-    android:minHeight="180dp"
-    android:minResizeWidth="180dp"
-    android:minResizeHeight="110dp"
+    android:minWidth="110dp" android:minHeight="40dp"
+    android:minResizeWidth="110dp" android:minResizeHeight="40dp"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
-    android:widgetCategory="home_screen" />
+    android:widgetCategory="home_screen"
+    android:configure="io.github.kobaaiapps.musubi.WSet"
+    android:widgetFeatures="reconfigurable" />

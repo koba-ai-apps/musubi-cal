@@ -27,6 +27,13 @@ if [ "${1:-}" = "--remote" ]; then
         [ -d "$common" ] || { echo "見つからない: $common（更新の部品）" >&2; exit 1; }
         tar -C "$common" -cf - . | ssh "$host" "mkdir -p '$rdir/update-src' && tar -C '$rdir/update-src' -xf -"
     fi
+    # 字と色の部品（app/build.gradle が style-src・style-res を先に見る）。同じく写しにはあり・リポジトリでは android-common から写す
+    if [ ! -d "$here/style-src" ]; then
+        common="$here/../../android-common/style"
+        [ -d "$common/src" ] && [ -d "$common/res" ] || { echo "見つからない: $common（字と色の部品）" >&2; exit 1; }
+        tar -C "$common/src" -cf - . | ssh "$host" "mkdir -p '$rdir/style-src' && tar -C '$rdir/style-src' -xf -"
+        tar -C "$common/res" -cf - . | ssh "$host" "mkdir -p '$rdir/style-res' && tar -C '$rdir/style-res' -xf -"
+    fi
     ssh "$host" "UPDATE_RELEASE_REPO='${UPDATE_RELEASE_REPO:-}' UPDATE_RELEASE_APP='${UPDATE_RELEASE_APP:-}' TSUNAGU_URL='${TSUNAGU_URL:-}' SIGN_KEYSTORE='${SIGN_KEYSTORE:-}' SIGN_ALIAS='${SIGN_ALIAS:-}' SIGN_PASS_FILE='${SIGN_PASS_FILE:-}' bash '$rdir/build.sh'"
     mkdir -p "$here/build"
     scp -q "$host:$rdir/build/tsunagu-debug.apk" "$host:$rdir/build/fingerprint.txt" "$here/build/"

@@ -23,7 +23,7 @@
 - **暗号化**: 予定は家族だけが持つ鍵で暗号化し、送った端末の署名を付けて送ります（通知の中身は RFC 8291 の暗号化）。通知の配達の会社にも中身は読めません。
 - **家族を QR コードで招く**: 招く側の端末に出した QR コードを読み取り、両方の端末に出る「確認コード」を見比べてから参加を受け入れます。
 - **暦**: 祝日・六曜・誕生日の表示。リスト・家族・週・月・年の5つの表示。
-- **Android アプリ**: ホーム画面のウィジェット「次の予定」と、予定のリマインダー（通知）。
+- **Android アプリ**: ホーム画面のウィジェット4つ（予定の一覧・今日の予定・次の予定・月のカレンダー。透明度・文字サイズ・表示するメンバーなどを設定できます・Android 11 以上）と、予定のリマインダー（通知）。ウィジェットは通信せず、家族の端末の中の予定だけで描きます。
 - **バックアップ**: 予定を JSON のファイルに書き出し・読み込みできます。
 
 ## 使い方
@@ -62,6 +62,8 @@ node test/sync_sim.mjs           # 端末3台の同期の約束
 node pc-helper/test_helper.mjs   # PC の送る係
 node pc-helper/test_installer.mjs   # PC ヘルパーの入れる係（Windows で --exe <組んだ exe> を付けると exe を本当に動かす）
 node test/widget_text.mjs        # 通知の本文をウィジェットが読めるか（javac がある時だけ）
+node test/widget_core.mjs        # ウィジェットの部品（予定の並べ方・月の升目・設定）と manifest の決まり（javac がある時だけ）
+node test/widget_feed.mjs        # 頁が作るウィジェットの予定表の写しを、アプリの部品で読んで照らす（Java の照らしは javac がある時だけ）
 node test/e2e.mjs                # 画面の結合（Playwright の Chromium が要る）
 ```
 
@@ -92,7 +94,7 @@ GitHub Pages のプロジェクトの頁（`https://<組織>.github.io/<リポ�
 | 場所 | 中身 |
 |---|---|
 | `web/` | 頁。`sync/` が同期・暗号化・通知（engine.js・push-crypto.js・group-crypto.js・identity.js）、`ui/` が画面、`sw.js` が通知を受け取るサービスワーカー |
-| `android/` | TWA のアプリ。頁から受け取った暗号化済みの送信を通知の配達へ送る橋・ウィジェット・リマインダー |
+| `android/` | TWA のアプリ。頁から受け取った暗号化済みの送信を通知の配達へ送る橋・ウィジェット・リマインダー。字と色の部品 `style-src`・書体 `style-res`（BIZ UDPGothic・SIL Open Font License 1.1・本文は `android/style-res/raw/ofl_bizudpgothic.txt`、頁の書体の本文は `web/fonts/OFL.txt`） |
 | `pc-helper/` | PC の送る係（127.0.0.1 だけで待ち、許した頁から来た暗号化済みの送信を通知の配達へ送るだけ）と、Windows の1つの exe に固める台本（`build-exe.mjs`・入れる係 `installer.mjs`） |
 | `test/` | 試験。`send.mjs` は試験で使う Node 版の Web Push の送り手 |
 | `design/icons/` | アイコンの元の絵（`node test/make-icons.mjs` で `web/icons/` を作り直す） |

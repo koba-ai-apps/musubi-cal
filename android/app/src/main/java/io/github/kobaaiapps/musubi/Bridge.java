@@ -462,10 +462,11 @@ final class Bridge {
 
         @Override
         public void onPostMessage(@NonNull String message, @Nullable Bundle extras) {
-            // ウィジェットへ渡す予定は Relay へ回さず、保存してウィジェットを描き直す（type 無し＝送る頼み）
-            String type = typeOf(message);
+            // ウィジェットへ渡す予定表の写しは Relay へ回さず、保存してウィジェットを描き直す（type 無し＝送る頼み）。
+            // 大きな写しを主スレッドで読み書きしない＝Widgets が1本の裏の thread で来た順に処理する
+            String type = io.github.kobaaiapps.musubi.core.Msg.typeOf(message);
             if ("widget".equals(type)) {
-                if (appContext != null) NextWidget.save(appContext, message);
+                if (appContext != null) Widgets.saveAsync(appContext, message);
                 if (session != null && channelReady) session.postMessage("{\"type\":\"widget-ok\"}", null);
                 return;
             }
@@ -482,15 +483,6 @@ final class Bridge {
             });
         }
     };
-
-    /** 頁からの連絡の type（ウィジェット・リマインダーの一覧）。無い・読めなければ空（送る頼み＝Relay へ）。 */
-    private static String typeOf(String message) {
-        try {
-            return new JSONObject(message).optString("type");
-        } catch (Exception e) {
-            return "";
-        }
-    }
 
     private void reply(String result) {
         if (session == null || !channelReady) return;   // 橋が閉じた後（頁が読み直された等）は返せない

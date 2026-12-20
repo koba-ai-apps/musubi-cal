@@ -244,7 +244,7 @@ await t('① 続き: 確かめ合い（ping）・自分の端末の変更・設�
   await settle(net);
   const ping = A.results.filter((x) => x.kind === 'ping').pop();
   assert.ok(ping, 'A に ping が届いた');
-  assert.deepEqual(ping.notification, { title: '家族の予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true });
+  assert.deepEqual(ping.notification, { title: '予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true });
   await C.page.setSettings({ notify: { familyChange: false } });
   await A.page.saveEvent(ev('通知を切った端末へ', 2));
   await settle(net);
@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.7', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.7', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.8', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.8', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);

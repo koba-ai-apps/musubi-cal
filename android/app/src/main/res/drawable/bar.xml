@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 予定の左の色の帯（白を描いて setColorFilter で人の色に塗る） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#ffffff" />
+    <corners android:radius="2dp" />
+    <size android:width="4dp" android:height="18dp" />
+</shape>

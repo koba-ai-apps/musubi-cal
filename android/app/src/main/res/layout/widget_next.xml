@@ -1,59 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ウィジェット「次の予定」。字は 14sp 以上。地と字の色は values / values-night の widget_* -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/root"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/widget_bg"
-    android:orientation="vertical"
-    android:padding="12dp">
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:singleLine="true"
-            android:text="次の予定"
-            android:textColor="@color/widget_text"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/updated"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:singleLine="true"
-            android:textColor="@color/widget_sub"
-            android:textSize="14sp" />
+<!-- ウィジェット「次の予定」（2x1〜：1行目「あと30分・9:00」・2行目に題）。地は bg_img（透け具合は setImageAlpha）、中身は body。
+     字の大きさ・出す出さないは Render が置いた大きさで毎回書く。地と字の色は values / values-night -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/bg_img" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/w_bg_shape" android:importantForAccessibility="no" />
+    <LinearLayout android:id="@+id/body" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="horizontal" android:gravity="center_vertical"
+        android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="6dp" android:paddingBottom="6dp">
+        <ImageView android:id="@+id/bar" android:layout_width="5dp" android:layout_height="match_parent" android:src="@drawable/bar"
+            android:scaleType="fitXY" android:layout_marginEnd="10dp" android:layout_marginTop="4dp" android:layout_marginBottom="4dp"
+            android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <LinearLayout android:id="@+id/when_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView android:id="@+id/when" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                    android:textColor="@color/w_accent_text" android:textSize="12sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" />
+            </LinearLayout>
+            <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/w_fg" android:textSize="17sp" android:textStyle="bold" android:maxLines="2" android:ellipsize="end" />
+            <TextView android:id="@+id/sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/w_muted" android:textSize="14sp" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/empty"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="予定はありません"
-        android:textColor="@color/widget_text"
-        android:textSize="14sp" />
-
-    <TextView
-        android:id="@+id/row0"
-        style="@style/WidgetRow" />
-    <TextView
-        android:id="@+id/row1"
-        style="@style/WidgetRow" />
-    <TextView
-        android:id="@+id/row2"
-        style="@style/WidgetRow" />
-    <TextView
-        android:id="@+id/row3"
-        style="@style/WidgetRow" />
-    <TextView
-        android:id="@+id/row4"
-        style="@style/WidgetRow" />
-</LinearLayout>
+</FrameLayout>

@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const VERSION = '1.0.7';
+export const VERSION = '1.0.8';
 export const DEFAULT_PORT = 8793;
 // 許す頁の origin に既定は無い（住所を決め打ちしない）。設定ファイルの origins（アプリの -Ptsunagu.url と同じ origin）に書く。
 // 空のままなら、起動の時に「設定してください」と出して止まる。

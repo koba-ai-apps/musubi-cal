@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 今日の予定の1行（大きめの字の題を上・時刻〜終わりと人の点を下に＝横の欄で題が折れない） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/row"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="5dp" android:paddingBottom="5dp">
+    <ImageView android:id="@+id/bar" android:layout_width="5dp" android:layout_height="38dp" android:src="@drawable/bar"
+        android:scaleType="fitXY" android:layout_marginEnd="10dp" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/w_fg" android:textSize="17sp" android:maxLines="1" android:ellipsize="end" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:id="@+id/time" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textColor="@color/w_muted" android:textSize="14sp" android:maxLines="1" android:fontFeatureSettings="tnum" />
+            <TextView android:id="@+id/who" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textSize="11sp" android:maxLines="1" android:layout_marginStart="8dp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

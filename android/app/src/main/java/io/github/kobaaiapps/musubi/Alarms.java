@@ -146,7 +146,7 @@ final class Alarms {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
-                .setContentTitle(title.isEmpty() ? "(題なし)" : title)
+                .setContentTitle(title.isEmpty() ? "（タイトルなし）" : title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_REMINDER)

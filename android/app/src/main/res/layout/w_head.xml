@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一覧・今日の頭（題＝押すとアプリ・頁から受け取った時刻） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:minHeight="40dp" android:orientation="horizontal" android:gravity="center_vertical">
+    <TextView android:id="@+id/hd" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+        android:textColor="@color/w_fg" android:textSize="15sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/status" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:textColor="@color/w_muted" android:textSize="11sp" android:maxLines="1" android:layout_marginStart="4dp" />
+</LinearLayout>

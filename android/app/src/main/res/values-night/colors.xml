@@ -3,4 +3,19 @@
     <color name="widget_bg">#FF121315</color>
     <color name="widget_text">#FFECE8E0</color>
     <color name="widget_sub">#FFA9A49B</color>
+
+    <!-- ウィジェットと設定の画面の暗い色。役の色は Tokens.UD.dark の写し（CoreTest が見張る・ここで値を変えない）。土日祝・前後の月は予定表の決まりの色 -->
+    <color name="w_bg">#121315</color>
+    <color name="w_panel">#1e2025</color>
+    <color name="w_line">#3a3d45</color>
+    <color name="w_control_line">#828794</color>
+    <color name="w_pad">#17191d</color>
+    <color name="w_fg">#f3f1ed</color>
+    <color name="w_muted">#a09d97</color>
+    <color name="w_accent">#b8503a</color>
+    <color name="w_accent_text">#ee8a6f</color>
+    <color name="w_bad_text">#f07a72</color>
+    <color name="w_other">#5d6068</color>
+    <color name="w_sat">#86b5ec</color>
+    <color name="w_sun">#f08f80</color>
 </resources>

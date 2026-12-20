@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.7';
+export const APP_VERSION = '1.0.8';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -818,7 +818,7 @@ export function createEngine(env) {
   }
 
   // ---------- 受け取り ----------
-  const syncNote = { title: '家族の予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true };
+  const syncNote = { title: '予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true };
   const ign = (why) => ({ ok: false, ignored: why });
   const hasOwn = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
 
@@ -973,7 +973,7 @@ export function createEngine(env) {
     const verb = n.action === 'add' ? '追加' : n.action === 'delete' ? '削除' : '変更';
     return {
       title: `${n.byName || '誰か'}さんが予定を${verb}`,
-      body: `${n.title || '(題なし)'}\n${C.noticeWhen(n.start, n.end, n.allDay)}`,
+      body: `${n.title || '（タイトルなし）'}\n${C.noticeWhen(n.start, n.end, n.allDay)}`,
       tag: 'ev-' + n.eventId, silent: false,
     };
   }
@@ -2357,7 +2357,7 @@ export function createEngine(env) {
         const rk = typeof r.reminder === 'number' ? 'm' + r.reminder : 'd' + r.reminder.days + '@' + r.reminder.time;
         out.push({
           key: e.id + '|' + (e.occurrence || '') + '|' + rk, at: iso(r.at), eventId: e.id, occurrence: e.occurrence || null,
-          title: e.title || '(題なし)', when: C.noticeWhen(e.start, e.end, e.allDay), reminder: r.reminder,
+          title: e.title || '（タイトルなし）', when: C.noticeWhen(e.start, e.end, e.allDay), reminder: r.reminder,
         });
       }
     }
@@ -2634,10 +2634,108 @@ export function createEngine(env) {
     const names = {};
     for (const m of await st.getAll('members')) names[m.id] = m.name;
     const list = (await events(from, C.addDaysIso(from, 400)))
-      .map((e) => ({ title: e.title || '(題なし)', start: instantOf(e.start), by: names[e.updatedBy] || '' }))
+      .map((e) => ({ title: e.title || '（タイトルなし）', start: instantOf(e.start), by: names[e.updatedBy] || '' }))
       .filter((e) => Date.parse(e.start) >= t)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
     return list.slice(0, n);
+  }
+
+  /**
+   * ウィジェット用の「予定表の写し」（2026-12-20・アプリのウィジェットが端末の中だけで描く元）。
+   * 今日を含む月の前 1 か月〜先 3 か月の升目（日曜始まり・月曜始まりの両方の升目を覆う幅）を、日ごとでなく予定 1 件ずつに戻して渡す。
+   *   { v: 1, today, from, to, members: [{id, name, color}],
+   *     events: [{ id, title, date, end_date, start_time?, end_time?, color?, members, private?, birthday? }],
+   *     holidays: { 'YYYY-MM-DD': 名前 }, rokuyo: { 'YYYY-MM-DD': 名前 } }
+   * - 繰り返しの回・この日だけ直した回は id が「元の id~回の始まりの日」（重ならない）。複数日の予定は日をまたいでも 1 件（date〜end_date）。
+   * - 誕生日は設定 showBirthdays（既定オン）がオンの時だけ、祝日は showHolidays・六曜は showRokuyo がオンの時だけ載せる（画面の設定と同じ）。
+   * - 自分だけの予定は private: true で載せる（この端末の持ち主の物だけ。他の端末へは出ない）。メモ・リマインダー・コメント・写真・更新者は載せない。
+   * - 件数は limit（既定 1500）と、文字数 maxChars（既定 10 万字＝橋の 1 通がアプリの受け口で詰まらない大きさ）まで。
+   *   超える時は「今日から先」を日付順に優先し、過ぎた物は今日に近い順に余りの枠へ入れる（過去から落とす）。
+   *   削った時は from・to を残った範囲へ縮める＝削った予定のある日（一部だけ削れた日も）は範囲の外（アプリは範囲の外の日を「読み込まれていません」と出し、
+   *   予定が無い日と見分ける）。過去を落とした時は from を、未来を落とした時は to を縮める。
+   */
+  async function widgetFeed(opt = {}) {
+    const limit = Number.isInteger(opt.limit) && opt.limit > 0 ? opt.limit : 1500;
+    const maxChars = Number.isInteger(opt.maxChars) && opt.maxChars > 0 ? opt.maxChars : 100000;
+    const t = opt.now != null ? opt.now : now();
+    const d0 = new Date(t);
+    const today = d0.getFullYear() + '-' + C.pad(d0.getMonth() + 1) + '-' + C.pad(d0.getDate());
+    // 升目の幅: 今月の前月の升目の頭（日曜始まり・月曜始まりの早い方）〜 3 か月先の升目の終わり（遅い方）。android 側 core/Month.range と同じ
+    const monthRange = (y, m) => {
+      const first = C.dayNum(y + '-' + C.pad(m) + '-01');
+      const dow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(); // 0=日
+      const sun = first - dow, mon = first - ((dow + 6) % 7);
+      return [Math.min(sun, mon), Math.max(sun, mon) + 41];
+    };
+    const ym = (add) => { const d = new Date(d0.getFullYear(), d0.getMonth() + add, 1); return [d.getFullYear(), d.getMonth() + 1]; };
+    const from = C.isoOf(monthRange(...ym(-1))[0]);
+    const to = C.isoOf(monthRange(...ym(3))[1]);
+
+    const settings = await getSettings();
+    const mem = await members();
+    const out = [];
+    const seen = new Map();
+    for (const e of await events(from, to)) {
+      const occ = e.occurrence || '';
+      const key = e.id + '|' + occ;
+      if (seen.has(key)) continue; // 複数日の予定は日ごとに 1 件ずつ来る＝最初の 1 件だけ
+      const start = String(e.start), end = String(e.end || e.start);
+      const rec = {
+        id: occ ? e.id + '~' + occ : e.id, title: e.title || '（タイトルなし）', date: start.slice(0, 10), end_date: end.slice(0, 10),
+        members: e.members || [],
+      };
+      if (!e.allDay) { rec.start_time = start.slice(11, 16) || '09:00'; rec.end_time = end.slice(11, 16) || null; }
+      if (e.color) rec.color = e.color;
+      if (e.private) rec.private = true;
+      seen.set(key, true);
+      out.push(rec);
+    }
+    const info = await days(from, to);
+    const byId = new Map(mem.map((m) => [m.id, m]));
+    if (settings.showBirthdays !== false) {
+      for (const di of info) {
+        for (const b of di.birthdays || []) {
+          const m = byId.get(b.memberId);
+          if (!m) continue;
+          out.push({
+            id: 'birthday~' + b.memberId + '~' + di.date, title: m.name + 'の誕生日' + (b.age != null ? '（' + b.age + '歳）' : ''),
+            date: di.date, end_date: di.date, members: [b.memberId], birthday: true,
+          });
+        }
+      }
+    }
+    // 件数・大きさの上限（今日から先を日付順に優先・過ぎた物は今日に近い順）
+    const byDate = (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
+    const future = out.filter((r) => r.end_date >= today).sort(byDate);
+    const past = out.filter((r) => r.end_date < today).sort((x, y) => (x.end_date < y.end_date ? 1 : x.end_date > y.end_date ? -1 : 0));
+    const ranked = future.concat(past);
+    const holidays0 = {}, rokuyo0 = {};
+    for (const di of info) {
+      if (settings.showHolidays !== false && di.holiday) holidays0[di.date] = di.holiday;
+      if (settings.showRokuyo !== false && di.rokuyo) rokuyo0[di.date] = di.rokuyo;
+    }
+    const build = (n) => {
+      const picked = ranked.slice(0, n).sort(byDate);
+      // 削った予定のある日は範囲の外へ（過去を落としたら from を・未来を落としたら to を縮める。一部だけ削れた日も外）
+      let f = from, tt = to;
+      for (const r of ranked.slice(n)) {
+        if (r.end_date < today) { const nx = C.addDaysIso(r.end_date, 1); if (nx > f) f = nx; }
+        else { const pv = C.addDaysIso(r.date, -1); if (pv < tt) tt = pv; }
+      }
+      const within = (m) => Object.fromEntries(Object.entries(m).filter(([d]) => d >= f && d <= tt));
+      return {
+        v: 1, today, from: f, to: tt,
+        members: mem.map((m) => ({ id: m.id, name: m.name, color: m.color })),
+        events: picked, holidays: within(holidays0), rokuyo: within(rokuyo0),
+      };
+    };
+    let n = Math.min(limit, out.length);
+    let feed = build(n);
+    while (n > 0 && JSON.stringify(feed).length > maxChars) { // 大きすぎる時は、優先の低い物から 1 割ずつ減らす
+      n = Math.floor(n * 0.9);
+      feed = build(n);
+    }
+    return feed;
   }
 
   async function onOpen() {
@@ -2662,7 +2760,7 @@ export function createEngine(env) {
     checkUpdate: () => Promise.resolve({ latest: APP_VERSION, hasUpdate: false, url: '' }),
     comments: noList, addComment: noList, photos: noList,
     // 中身の入口
-    receive, afterPush, onOpen, sync, ensureSubscription, upcoming, idle, bg,
+    receive, afterPush, onOpen, sync, ensureSubscription, upcoming, widgetFeed, idle, bg,
     // 試験・点検用
     _lastError: () => lastError,
     _ensureSelf: ensureSelf,

@@ -147,7 +147,7 @@ try {
   });
 
   // アプリの橋のまね: アプリから最初に来る message（origin が android-app://・port 付き）を頁へ届け、頁がウィジェットへ渡す物を port で受ける
-  await t('ウィジェットへ頁から渡す: 橋が開いた時・予定が変わった時・頁へ戻った時に、今から先の 5 件（開始は ISO の瞬間）', async () => {
+  await t('ウィジェットへ頁から渡す: 橋が開いた時・予定が変わった時に、今から先の 5 件（開始は ISO の瞬間）と予定表の写し。同じ中身は送り直さない', async () => {
     await page.evaluate(() => {
       window.__w = [];
       const ch = new MessageChannel();
@@ -179,10 +179,44 @@ try {
     }
     assert.deepEqual(last.items.map((i) => Date.parse(i.start)), last.items.map((i) => Date.parse(i.start)).sort((a, b) => a - b), '開始の早い順');
     assert.equal(last.items.find((i) => i.title === 'ウィジェット試験').start, d.iso);
-    // 頁へ戻った時
+    // 約束の版2: 前の版のアプリのための items に加えて、予定表の写し feed（新しいアプリのウィジェットが端末の中で描く元）
+    assert.equal(last.v, 2);
+    assert.equal(last.feed.v, 1);
+    assert.match(last.feed.today, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(last.feed.from < last.feed.today && last.feed.today < last.feed.to, '今日を含む範囲（前 1 か月〜先 3 か月の升目）');
+    assert.deepEqual(last.feed.members.map((m) => m.name), ['パパ']);
+    const fe = last.feed.events.find((e) => e.title === 'ウィジェット試験');
+    assert.deepEqual([fe.date, fe.end_date, fe.start_time, fe.end_time, fe.members], [d.day, d.day, '10:00', '11:00', []]);
+    assert.ok(last.feed.events.some((e) => e.title === '結合試験の予定'), '今日の予定も写しに入る');
+    assert.ok(Object.keys(last.feed.rokuyo).length > 100 && last.feed.holidays && typeof last.feed.holidays === 'object', '六曜と祝日');
+    // 頁へ戻った時: 中身が変わっていなければ（同じ橋へ 30 分以内）送り直さない＝大きな写しを行き来のたびに送らない。変わっていれば送る
     const before = (await widgets()).length;
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(1500);
+    assert.equal((await widgets()).length, before, '同じ中身は送り直さない');
+    await page.evaluate(async () => {
+      const day = new Date(Date.now() + 86400000).toLocaleDateString('sv-SE');
+      await window.Store.saveEvent({ title: 'ウィジェット試験2', allDay: false, start: day + 'T12:00', end: day + 'T13:00', members: [], reminders: [] });
+    });
     await page.waitForFunction((n) => window.__w.filter((m) => m && m.type === 'widget').length > n, before, { timeout: 5000 });
+  });
+
+  await t('ウィジェットの写し: 自分だけの予定は private: true で載る・設定で六曜を切ると写しから消える・メモは載らない', async () => {
+    const day = await page.evaluate(async () => {
+      const d = new Date(Date.now() + 3 * 86400000).toLocaleDateString('sv-SE');
+      await window.Store.saveEvent({ title: '自分だけの試験', allDay: true, start: d, end: d, members: [], reminders: [], private: true, memo: 'ないしょのメモ' });
+      return d;
+    });
+    const lastFeed = () => page.evaluate(() => { const l = window.__w.filter((m) => m && m.type === 'widget' && m.feed); return l[l.length - 1].feed; });
+    await page.waitForFunction(() => window.__w.some((m) => m && m.type === 'widget' && m.feed && m.feed.events.some((e) => e.title === '自分だけの試験')), null, { timeout: 5000 });
+    const f1 = await lastFeed();
+    const pe = f1.events.find((e) => e.title === '自分だけの試験');
+    assert.deepEqual([pe.date, pe.private, pe.start_time], [day, true, undefined]);
+    assert.ok(!JSON.stringify(f1).includes('ないしょのメモ'), 'メモは載らない');
+    await page.evaluate(() => window.Store.setSettings({ showRokuyo: false }));
+    await page.waitForFunction(() => { const l = window.__w.filter((m) => m && m.type === 'widget' && m.feed); return l.length && Object.keys(l[l.length - 1].feed.rokuyo).length === 0; }, null, { timeout: 5000 });
+    await page.evaluate(() => window.Store.setSettings({ showRokuyo: true }));
+    await page.waitForFunction(() => { const l = window.__w.filter((m) => m && m.type === 'widget' && m.feed); return l.length && Object.keys(l[l.length - 1].feed.rokuyo).length > 100; }, null, { timeout: 5000 });
   });
 
   await t('リマインダー（版5）: 橋があれば、今から先の一覧（key・at はミリ秒・題・本文の日時）をアプリへ渡す。設定で切ると空の一覧', async () => {
@@ -204,6 +238,54 @@ try {
     await page.evaluate(() => window.Store.setSettings({ notify: { beforeEvent: false } }));
     await page.waitForFunction(() => { const l = window.__w.filter((m) => m && m.type === 'alarms'); return l.length && l[l.length - 1].items.length === 0; }, null, { timeout: 5000 });
     await page.evaluate(() => window.Store.setSettings({ notify: { beforeEvent: true } }));
+  });
+
+  // 直し14: 文字の大きさは設定の子ページだけで変える（設定の頁に調整バーを置かない＝指でなぞって勝手に変わらない）
+  const scaleRow = () => page.locator('button.kit-row', { hasText: '文字の大きさ' }).first();
+  await t('直し14 文字の大きさ: 設定の頁に調整バーが無く、子ページの3本で変えると戻った時の要約が変わる・［標準に戻す］で戻る', async () => {
+    await page.locator('button[aria-label="設定"]').first().click();
+    await scaleRow().waitFor({ timeout: 8000 });
+    assert.equal(await page.locator('.kit-set-wrap input[type="range"]').count(), 0, '設定の頁に調整バーがある');
+    assert.match(await scaleRow().innerText(), /標準/);
+    await scaleRow().click();
+    await page.waitForFunction(() => document.querySelectorAll('input[type="range"]').length === 3, null, { timeout: 8000 });
+    await page.evaluate(() => {
+      const r = document.querySelector('input[type="range"]');
+      r.value = '120';
+      r.dispatchEvent(new Event('input', { bubbles: true }));
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.locator('button', { hasText: '‹ 設定' }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll('button.kit-row')].some((b) => /見出し 120%/.test(b.innerText)), null, { timeout: 8000 });
+    await scaleRow().click();
+    await clickText('標準に戻す');
+    await page.locator('button', { hasText: '‹ 設定' }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll('button.kit-row')].some((b) => /文字の大きさ/.test(b.innerText) && /標準/.test(b.innerText)), null, { timeout: 8000 });
+  });
+
+  // 直し14: 招待は QR を読むのが主。共有できる端末は［LINE などで送る］が主ボタン、できない端末は［招待コードをコピー］が主ボタン
+  await t('直し14 招待: QR の上に手順2行・共有の有無で主ボタンが替わる（共有あり＝LINE などで送る／なし＝招待コードをコピー）', async () => {
+    const inviteRow = () => page.locator('button.kit-row', { hasText: '家族を招待' }).first();
+    const firstAction = async () => {
+      await page.waitForSelector('.invite-actions-stack button', { timeout: 8000 });
+      return page.evaluate(() => {
+        const b = document.querySelector('.invite-actions-stack button');
+        return { primary: b.classList.contains('primary'), text: b.innerText.trim(), steps: document.querySelectorAll('.invite-steps-box .invite-step-line').length };
+      });
+    };
+    for (const share of [true, false]) {
+      await page.evaluate((on) => {
+        Object.defineProperty(Navigator.prototype, 'share', { value: on ? async () => {} : undefined, configurable: true, writable: true });
+      }, share);
+      await inviteRow().click();
+      const a = await firstAction();
+      assert.equal(a.steps, 2, '手順の行');
+      assert.equal(a.primary, true, '先頭は主ボタン');
+      assert.equal(a.text, share ? 'LINE などで送る' : '招待コードをコピー');
+      await page.locator('button', { hasText: '‹ 設定' }).first().click();
+      await inviteRow().waitFor({ timeout: 8000 });
+    }
+    await page.keyboard.press('Escape');
   });
 
   await t('画面のエラー（pageerror・console.error）が 0 件', () => {

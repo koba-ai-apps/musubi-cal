@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12（API 31）以上のウィジェット。xml/next_widget_info.xml に、マス数の指定（targetCell*）と説明（description）を足した物。
-     大きさ・更新の間隔を替える時は両方を揃える -->
+<!-- Android 12 以上の次の予定。xml/next_widget_info.xml に、マス数の指定（targetCell*）・説明（description）・置いた直後に設定の画面を出さない
+     （configuration_optional）を足した物。大きさ・更新の間隔を替える時は両方を揃える -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
     android:initialLayout="@layout/widget_next"
-    android:minWidth="250dp"
-    android:minHeight="180dp"
-    android:minResizeWidth="180dp"
-    android:minResizeHeight="110dp"
+    android:minWidth="110dp"
+    android:minHeight="40dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="40dp"
     android:resizeMode="horizontal|vertical"
-    android:targetCellWidth="4"
-    android:targetCellHeight="3"
+    android:targetCellWidth="2"
+    android:targetCellHeight="1"
     android:updatePeriodMillis="1800000"
-    android:widgetCategory="home_screen" />
+    android:widgetCategory="home_screen"
+    android:configure="io.github.kobaaiapps.musubi.WSet"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

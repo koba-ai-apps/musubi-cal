@@ -2,8 +2,26 @@
 <resources>
     <!-- アプリアイコンの地（和紙） -->
     <color name="ic_bg">#FFF3EFE7</color>
-    <!-- ウィジェット（明るい地＝和紙）。暗い地は values-night -->
+    <!-- 入口 Main の案内の画面（明るい地＝和紙）。暗い地は values-night -->
     <color name="widget_bg">#FFF3EFE7</color>
     <color name="widget_text">#FF1F1D1A</color>
     <color name="widget_sub">#FF5A554D</color>
+
+    <!-- ホーム画面のウィジェットと設定の画面の明るい色。暗い色は values-night。
+         役の色（地・カード・線・字・薄い字・朱・朱の字）は android-common の Tokens.UD.light の写し＝ここで値を変えない
+         （試験 test/java/CoreTest.java の udColors が Tokens と同じかを見張る・レイアウトとウィジェットが色の名前で読むため写す）。
+         土・日祝・前後の月は予定表の決まりの色。 -->
+    <color name="w_bg">#f3efe7</color>
+    <color name="w_panel">#fbf8f2</color>
+    <color name="w_line">#d8d0c0</color>
+    <color name="w_control_line">#787064</color>
+    <color name="w_pad">#eae4d8</color>
+    <color name="w_fg">#222226</color>
+    <color name="w_muted">#5c574d</color>
+    <color name="w_accent">#b4472f</color>
+    <color name="w_accent_text">#a8402a</color>
+    <color name="w_bad_text">#9e1f2a</color>
+    <color name="w_other">#b9b2a4</color>
+    <color name="w_sat">#2f6db5</color>
+    <color name="w_sun">#c0392b</color>
 </resources>

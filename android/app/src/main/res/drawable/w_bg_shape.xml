@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ウィジェットの地。色は明暗に付いてくる（w_bg）。透け具合は ImageView の setImageAlpha で渡す（Android 11 でも使える） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/w_bg" />
+    <corners android:radius="@dimen/w_radius" />
+</shape>

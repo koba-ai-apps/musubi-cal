@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一覧の日の見出し（「今日 10/30(金)」）。色は5つの字から1つだけ出す（普通・今日の朱・日祝の赤・土の青・薄い字）＝
+     Android 11 でも明暗に付いてくる（字の色を後から数で替えない） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/row"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView android:id="@+id/day_fg" style="@style/WDay" android:textColor="@color/w_fg" />
+    <TextView android:id="@+id/day_acc" style="@style/WDay" android:textColor="@color/w_accent_text" android:visibility="gone" />
+    <TextView android:id="@+id/day_sun" style="@style/WDay" android:textColor="@color/w_sun" android:visibility="gone" />
+    <TextView android:id="@+id/day_sat" style="@style/WDay" android:textColor="@color/w_sat" android:visibility="gone" />
+    <TextView android:id="@+id/day_mut" style="@style/WDay" android:textColor="@color/w_muted" android:visibility="gone" />
+</LinearLayout>

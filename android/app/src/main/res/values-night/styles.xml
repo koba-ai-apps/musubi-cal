@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 暗い地の不透明な頁（values の WSetTheme と同じ形） -->
+    <style name="WSetTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/w_bg</item>
+        <item name="android:statusBarColor">@color/w_bg</item>
+        <item name="android:navigationBarColor">@color/w_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">@color/w_accent</item>
+    </style>
+</resources>

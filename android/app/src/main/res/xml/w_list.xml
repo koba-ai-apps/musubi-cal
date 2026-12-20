@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 予定の一覧（2x2〜・既定 4x3）。Android 12 以上は xml-v31/w_list.xml（マス数の指定・説明）が代わりに使われる。
+     Android 11 は置いた直後に設定の画面（WSet）が開く（configuration_optional が無い）＝WSet は開いた時に決定済みの答えを返す -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/w_list"
+    android:minWidth="250dp" android:minHeight="180dp"
+    android:minResizeWidth="110dp" android:minResizeHeight="110dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen"
+    android:configure="io.github.kobaaiapps.musubi.WSet"
+    android:widgetFeatures="reconfigurable" />

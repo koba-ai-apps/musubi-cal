@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 細い一覧（幅 220dp 未満）の予定1行: 時刻の欄を詰め・人の点を出さない（題の幅を取る）。Android 11 でも幅が決まるよう別のレイアウトにしてある -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/row"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="3dp" android:paddingBottom="3dp">
+    <ImageView android:id="@+id/bar" android:layout_width="4dp" android:layout_height="18dp" android:src="@drawable/bar"
+        android:layout_marginEnd="5dp" android:importantForAccessibility="no" />
+    <TextView android:id="@+id/time" android:layout_width="40dp" android:layout_height="wrap_content"
+        android:textColor="@color/w_muted" android:textSize="11sp" android:maxLines="1" android:fontFeatureSettings="tnum" />
+    <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+        android:textColor="@color/w_fg" android:textSize="14sp" android:maxLines="1" android:ellipsize="end" />
+</LinearLayout>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ウィジェットの地の角の丸み（Android 12 以上は values-v31 がホーム画面の決まりの丸みに替える） -->
+    <dimen name="w_radius">16dp</dimen>
+</resources>

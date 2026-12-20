@@ -12,7 +12,9 @@ import { createIdbStorage } from './sync/storage.js';
 const lock = (name, fn) => (self.navigator && self.navigator.locks && self.navigator.locks.request ? self.navigator.locks.request(name, fn) : fn());
 const engine = createEngine({ storage: createIdbStorage(), lock });
 
-const FALLBACK = { title: '家族の予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true };
+const FALLBACK = { title: '予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true };
+// 通知の小さなアイコン（白一色の PNG・test/make-icons.mjs が作る）。付けないと Chrome のマークで出る（アプリの委任でも Chrome は vector のアイコンを読めない）
+const BADGE = new URL('icons/badge-96.png', self.registration.scope).href;
 
 async function handlePush(event) {
   let result = null;
@@ -25,11 +27,11 @@ async function handlePush(event) {
     console.error('push の処理で例外', e);
   }
   // どの道でも、通知は必ず出す
-  const opts = { body: note.body || '', tag: note.tag, silent: !!note.silent, data: { url: './' } };
+  const opts = { body: note.body || '', tag: note.tag, silent: !!note.silent, badge: BADGE, data: { url: './' } };
   try {
     await self.registration.showNotification(note.title, opts);
   } catch (e) {
-    await self.registration.showNotification(FALLBACK.title, { tag: FALLBACK.tag, silent: true });
+    await self.registration.showNotification(FALLBACK.title, { tag: FALLBACK.tag, silent: true, badge: BADGE });
   }
   try {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -41,7 +43,7 @@ async function handlePush(event) {
 self.addEventListener('push', (event) => {
   event.waitUntil(handlePush(event).catch((e) => {
     console.error('push 処理で例外', e);
-    return self.registration.showNotification(FALLBACK.title, { tag: FALLBACK.tag, silent: true });
+    return self.registration.showNotification(FALLBACK.title, { tag: FALLBACK.tag, silent: true, badge: BADGE });
   }));
 });
 

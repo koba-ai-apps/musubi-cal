@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 以上の写しの決まり: 予定表の写し・今から先の5件（files の feed.json・items.json）と、ウィジェットの設定・前の版の控え・リマインダーの一覧
+     （SharedPreferences の widget_opts.xml・widget.xml・alarms.xml＝予定の題が入る）は、Google の写しにも機種変更の写し（device-transfer）にも入れない。
+     自分だけの予定の題が入るため。allowBackup=false では機種変更の写しは止まらない（12 以上の仕様）。
+     写った先では控えが無い＝頁を一度開くと写しが届いてウィジェットが出る。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="feed.json" />
+        <exclude domain="file" path="feed.json.tmp" />
+        <exclude domain="file" path="items.json" />
+        <exclude domain="file" path="items.json.tmp" />
+        <exclude domain="sharedpref" path="widget_opts.xml" />
+        <exclude domain="sharedpref" path="widget.xml" />
+        <exclude domain="sharedpref" path="alarms.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="feed.json" />
+        <exclude domain="file" path="feed.json.tmp" />
+        <exclude domain="file" path="items.json" />
+        <exclude domain="file" path="items.json.tmp" />
+        <exclude domain="sharedpref" path="widget_opts.xml" />
+        <exclude domain="sharedpref" path="widget.xml" />
+        <exclude domain="sharedpref" path="alarms.xml" />
+    </device-transfer>
+</data-extraction-rules>

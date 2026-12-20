@@ -26,6 +26,8 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/backup_rules"
+        android:fullBackupContent="@xml/backup_old"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="false"
@@ -52,18 +54,48 @@
             </intent-filter>
         </activity>
 
-        <!-- ホーム画面のウィジェット「次の予定」（頁が橋で送った予定を描く・押すと Main を開く） -->
-        <receiver
-            android:name=".NextWidget"
-            android:exported="false"
-            android:label="次の予定">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/next_widget_info" />
+        <!-- ホーム画面のウィジェット4つ（一覧・今日・次の予定・月のカレンダー）。頁が橋で渡した予定表の写しを端末の中で描く・押すと Main を開く。
+             NextWidget は前の版から置いてある物を消さないよう、クラス名をそのまま残してある -->
+        <receiver android:name=".WList" android:exported="false" android:label="@string/w_list">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_list" />
         </receiver>
+        <receiver android:name=".WToday" android:exported="false" android:label="@string/w_today">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_today" />
+        </receiver>
+        <receiver android:name=".NextWidget" android:exported="false" android:label="@string/w_next">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/next_widget_info" />
+        </receiver>
+        <receiver android:name=".WMonth" android:exported="false" android:label="@string/w_month">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_month" />
+        </receiver>
+        <!-- 一覧・今日の中の行（ホーム画面が束縛する・BIND_REMOTEVIEWS を持つシステムだけ） -->
+        <service
+            android:name=".ListService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <!-- 月のカレンダーの月送り（‹ ›・今月）・日付の変わり目と予定の始まり／終わりの描き直し（アプリの中の予約）・時間帯と時刻の変更（システムの知らせ。日付が変わった知らせは 8 以降の受け手に届かない） -->
+        <receiver android:name=".MonthStep" android:exported="false" />
+        <receiver android:name=".Tick" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ウィジェットの設定（透明度・文字サイズ・表示するメンバー・月のカレンダーの入り切り）。ホーム画面でウィジェットを長押し →「設定」から
+             （Android 12 以上は置く時は出さない・11 は置いた直後に開く） -->
+        <activity
+            android:name=".WSet"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/WSetTheme">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
 
         <!-- 予定のリマインダー: 予約の時刻が来た（アプリの中だけの宛先）・再起動やアプリの入れ替えの後に予約し直す（システムから） -->
         <receiver
