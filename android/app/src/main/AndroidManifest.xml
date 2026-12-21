@@ -86,6 +86,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- ウィジェットの ↻: 透明・触りも受けない・Main とは別の task（頁の task を前に出さない）。頁が生きていれば橋で sync-now を送って黙って閉じる -->
+        <activity
+            android:name=".Refresh"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleTask"
+            android:theme="@style/RefreshTheme" />
+
         <!-- ウィジェットの設定（透明度・文字サイズ・表示するメンバー・月のカレンダーの入り切り）。ホーム画面でウィジェットを長押し →「設定」から
              （Android 12 以上は置く時は出さない・11 は置いた直後に開く） -->
         <activity

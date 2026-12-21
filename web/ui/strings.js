@@ -76,6 +76,8 @@ export const STR = {
 
   // 同期ステータス
   sync: {
+    statusTitle: '同期の状態',
+    lampAria: (text) => `同期の状態: ${text}`,
     ok: (rel) => (rel ? `メンバーの端末とつながっています（最終受信 ${rel}）` : 'メンバーの端末とつながっています'),
     sending: (n) => (n > 0 ? `メンバーの端末へ送信中…（残り ${n}件）` : 'メンバーの端末へ送信中…'),
     offline: (n) => (n > 0 ? `オフライン（未送信 ${n}件・つながったら届きます）` : 'オフライン（つながったら同期します）'),
@@ -87,6 +89,7 @@ export const STR = {
     familyClosedInviteErr: 'このグループは作り直されました。招待はできません。「入り直す」を押してください',
     maybeStranded: 'メンバーの端末の多くに届かなくなっています。ほかの端末でグループが作り直されたかもしれません。メンバーに確かめて、作り直していれば QR を読んで入り直してください',
     maybeStrandedBar: 'メンバーの端末の多くに届かなくなっています（作り直されたかもしれません）',
+    bridgeDead: 'アプリとのつながりが切れました。ホーム画面のアイコンから開き直してください',
     rejoinBtn: '入り直す',
     keepUsingBtn: 'このまま使う',
     heldNotice: (n) => `時計がずれた端末からの予定を ${n} 件、時刻が来るまで保留しています`,
@@ -539,6 +542,10 @@ export const STR = {
     checkUpdateAvailable: (ver) => `新しいバージョン（${ver}）があります`,
     autoCheckUpdate: '起動時に確認して知らせる',
     autoCheckUpdateSub: '新しいバージョンがある時に案内を出します',
+    feedbackRow: '不具合・ご要望を送る',
+    feedbackRowSub: 'GitHub で送ります（GitHub のアカウントが必要です）',
+    feedbackTitle: '（ここに一言で）',
+    feedbackBody: (ver, ua) => `## 内容\n（どの画面で、何をした時に、どうなったか。ご要望もこちらへ）\n\n\n## 使っている環境\n- むす日のバージョン: ${ver}\n- 端末・ブラウザ: ${ua}\n`,
     licenseRow: '書体・ライセンス',
     licenseSub: 'BIZ UDPGothic（SIL OFL 1.1）・QR コード生成（Project Nayuki 方式参考・MIT License）・オープンソース',
     privacyNote: '予定のデータはすべてメンバーの端末だけで管理され、外部サーバーには保存されません。',

@@ -66,7 +66,7 @@ public final class Month {
         return rows(fit, true) >= Math.min(fit.rows, Plan.on(f, d).size()) ? h : null;
     }
 
-    // ---- 頭（‹ 10月 ›・今月・時刻）
+    // ---- 頭（‹ 10月 ›・今月・時刻・↻）
 
     /** ‹ › の押せる枠の下限（dp・Android の押せる大きさの目安）。 */
     public static final float HIT = 48f;
@@ -78,21 +78,23 @@ public final class Month {
     public static final float HEAD_TALL = 200f;
     /** ウィジェットの左右の余白の合計（w_month.xml の paddingStart＋paddingEnd）。 */
     public static final float HEAD_PAD = 10f;
+    /** ↻（アプリを開いて同期する）の押せる枠の幅（dp）。 */
+    public static final float REFRESH_W = 44f;
     /** 年の字の大きさ（月の字に対する割合・1.5）。「2026年」は少し小さく、「10月」を主に。 */
     public static final float YEAR_REL = 0.75f;
 
     /** 頭の並べ方（dp・sp）。arrow＝‹ › それぞれの枠の幅・rowH＝頭の高さ（‹ › の枠の高さも同じ）・titleW＝年月の枠の幅（「12月」が入る幅で固定）・
-     *  gap＝› と右のボタン（今月）の間・used＝頭が使う幅（入るか試験で見る）。
+     *  gap＝› と右のボタン（今月・↻）の間・used＝頭が使う幅（入るか試験で見る）。
      *  title＝出す字の全部（「2026年 10月」か「10月」）・year＝年の字（「2026年」・省いた時は null）・month＝月の字（「10月」）。 */
     public static final class Head {
         public final float arrow, rowH, arrowSp, titleSp, titleW, backSp, gap, used;
         public final String title, year, month;
-        public final boolean back, status;
+        public final boolean back, status, refresh;
         Head(float arrow, float rowH, float arrowSp, float titleSp, float titleW, float backSp, float gap, float used, String year, String month,
-             boolean back, boolean status) {
+             boolean back, boolean status, boolean refresh) {
             this.arrow = arrow; this.rowH = rowH; this.arrowSp = arrowSp; this.titleSp = titleSp; this.titleW = titleW; this.backSp = backSp;
             this.gap = gap; this.used = used; this.year = year; this.month = month; this.title = year == null ? month : year + " " + month;
-            this.back = back; this.status = status;
+            this.back = back; this.status = status; this.refresh = refresh;
         }
     }
 
@@ -106,35 +108,36 @@ public final class Month {
     /** 置いた幅 wDp・高さ hDp（ウィジェット全体）と字の大きさの倍率で頭を決める。
      *  ‹ › の枠は 66dp×56dp・字 34sp。低く置いた時（200dp 未満）は高さ 48dp。
      *  ‹ › は字の大きさに付いてくるが、押せる枠は 48dp 四方を削らない。入らない時は 時刻→‹ › の幅を 48dp まで→今月（題を押しても今月）→
-     *  月の字を小さく→年 の順に詰める。
+     *  月の字を小さく→年→↻ の順に詰める。
      *  年はいつも出す（「2026年 10月」・年の字は月の字の YEAR_REL）。scale は頭の字の倍率
-     *  （Opts.headScale・本文の字とは別）。狭い時に年を省く順は、見ている月が今年なら早く（時刻→年→‹ › の幅→今月→月の字）、
-     *  他の年なら遅く（時刻→‹ › の幅→今月→月の字→年＝他の年を見ている時は年が分かる方を残す）。 */
+     *  （Opts.headScale・本文の字とは別）。狭い時に年を省く順は、見ている月が今年なら早く（時刻→年→‹ › の幅→今月→月の字→↻）、
+     *  他の年なら遅く（時刻→‹ › の幅→今月→月の字→年→↻＝他の年を見ている時は年が分かる方を残す）。 */
     public static Head head(float wDp, float hDp, float scale, YearMonth ym, YearMonth cur) {
         boolean away = !ym.equals(cur), thisYear = ym.getYear() == cur.getYear();
         float arrowSp = clamp(34f * scale, 26f, 40f), arrow = ARROW_W, rowH = hDp > 0 && hDp < HEAD_TALL ? HIT : HEAD_H;
         float titleSp = clamp(19f * scale, 14f, 24f), backSp = clamp(12f * scale, 10f, 15f), gap = 12f;
         String year = ym.getYear() + "年", month = ym.getMonthValue() + "月";
         float inner = wDp > 0 ? wDp - HEAD_PAD : 320f;
-        boolean status = true, back = away, withYear = true;
+        boolean status = true, back = away, refresh = true, withYear = true;
         for (int step = 0; ; step++) {
             float yw = withYear ? textW(year + " ", titleSp * YEAR_REL) : 0f;
             float tw = yw + Math.max(textW(month, titleSp), textW("12月", titleSp)) + 8f;
             float backW = back ? gap + textW("今月", backSp) + 16f : 0f;
-            float right = status ? gap + textW("12:34", 11f * scale) + 4f : 0f;
+            float right = (refresh ? gap + REFRESH_W : 0f) + (status ? gap + textW("12:34", 11f * scale) + 4f : 0f);
             float used = 2 * arrow + tw + backW + right;
             String y = withYear ? year : null;
-            if (used <= inner || step > 40) return new Head(arrow, rowH, arrowSp, titleSp, tw, backSp, gap, used, y, month, back, status);
+            if (used <= inner || step > 40) return new Head(arrow, rowH, arrowSp, titleSp, tw, backSp, gap, used, y, month, back, status, refresh);
             if (status) status = false;
             else if (withYear && thisYear) withYear = false;          // 今年の年は早めに省く
             else if (arrow > HIT) arrow = Math.max(HIT, arrow - 6f);
             else if (back) back = false;
             else if (titleSp > 14f) titleSp = Math.max(14f, titleSp - 1f);
             else if (withYear) withYear = false;                      // 他の年の年は遅く省く
+            else if (refresh) refresh = false;                        // ↻ は最後まで残す（アプリを開いて同期する唯一の押し口）
             else if (titleSp > 11f) titleSp -= 1f;
             else {          // それでも入らない（2列より細い）: ‹ › は削らず、月の名前の枠を残りの幅に
                 float rest = Math.max(0f, inner - 2 * arrow);
-                return new Head(arrow, rowH, arrowSp, titleSp, rest, backSp, gap, 2 * arrow + rest, y, month, back, status);
+                return new Head(arrow, rowH, arrowSp, titleSp, rest, backSp, gap, 2 * arrow + rest, y, month, back, status, refresh);
             }
         }
     }

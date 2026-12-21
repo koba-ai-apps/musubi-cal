@@ -15,6 +15,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
+import io.github.kobaaiapps.musubi.core.NoticeEdit;
 import io.github.kobaaiapps.musubi.core.Opts;
 
 /**
@@ -70,7 +71,7 @@ final class Store {
 
     /**
      * 頭に出す時刻＝描いている控えを最後に頁から受け取った時（ミリ秒・0＝まだ）。
-     * 写し（feed.json）がある時は、それを頁から受け取った時刻（Widgets.feed が写しを先に使うのと同じ）。通知から1件足した時（addEvent）や、
+     * 写し（feed.json）がある時は、それを頁から受け取った時刻（Widgets.feed が写しを先に使うのと同じ）。通知から直した時（applyNotice）や、
      * 写しを作れない間に古い頁の「5件」だけが新しく来た時は進めない＝写しが古ければ頭の時刻も古いまま（古いと分かる）。
      * 写しが無い時は5件の控え（前の版の控えを含む）を受け取った時。
      */
@@ -83,11 +84,12 @@ final class Store {
     }
 
     /**
-     * 通知の本文から読んだ予定を1件、今の控えへ足す（頁を閉じている間に家族の変更が届いた時）。同じ題・同じ日・同じ開始は足さない。
-     * 写し（feed.json）があればその events へ、無ければ5件の控えへ。足したら true。頁を次に開けば頁の写しで置き換わる。
-     * date＝端末の日付・time＝"HH:MM"（終日は null）。
+     * 通知（頁を閉じている間に家族の変更が届いた時）から、今の控えを直す: 追加＝足す・変更＝同じ予定を新しい題・日・時刻に・削除＝消す（core/NoticeEdit が決める）。
+     * 写し（feed.json）があればその events を、無ければ5件の控え（id が無い＝題と開始で当てる）を直す。頁を次に開けば頁の写しで置き換わる。
+     * date＝端末の日付・time＝"HH:MM"（終日は null）・id＝通知の tag の予定の id（読めなければ null）。
+     * 戻り値: 何か直した時は、リマインダーを取り下げる予定の鍵の頭の一覧（消した予定・日や時刻が変わった予定・Alarms.dropByPrefix へ）。何も直さなければ null。
      */
-    static boolean addEvent(Context c, String title, java.time.LocalDate date, String time) {
+    static java.util.List<String> applyNotice(Context c, String action, String id, String title, java.time.LocalDate date, String time) {
         synchronized (LOCK) {
             try {
                 File ff = new File(c.getFilesDir(), FEED);
@@ -96,34 +98,69 @@ final class Store {
                     JSONObject f = new JSONObject(cur);
                     JSONArray evs = f.optJSONArray("events");
                     if (evs == null) evs = new JSONArray();
+                    java.util.List<NoticeEdit.Row> rows = new java.util.ArrayList<>();
                     for (int i = 0; i < evs.length(); i++) {
                         JSONObject e = evs.optJSONObject(i);
-                        if (e != null && title.equals(e.optString("title")) && date.toString().equals(e.optString("date"))
-                                && (time == null ? !e.has("start_time") : time.equals(e.optString("start_time")))) return false;
+                        java.time.LocalDate d = null;
+                        try { d = e == null ? null : java.time.LocalDate.parse(e.optString("date")); } catch (RuntimeException ignored) { /* 読めない行は当てない */ }
+                        rows.add(new NoticeEdit.Row(e == null ? "" : e.optString("id"), e == null ? "" : e.optString("title"),
+                                d == null ? java.time.LocalDate.MIN : d, e == null || !e.has("start_time") ? null : e.optString("start_time")));
                     }
-                    JSONObject add = new JSONObject().put("id", "note~" + date + "~" + time + "~" + title.hashCode())
-                            .put("title", title).put("date", date.toString()).put("end_date", date.toString())
-                            .put("members", new JSONArray());
-                    if (time != null) add.put("start_time", time);
-                    evs.put(add);
+                    java.util.List<NoticeEdit.Op> ops = NoticeEdit.decide(rows, action, id, title, date, time);
+                    if (ops.isEmpty()) return null;
+                    java.util.List<String> drop = new java.util.ArrayList<>();
+                    java.util.List<Integer> remove = new java.util.ArrayList<>();
+                    for (NoticeEdit.Op op : ops) {
+                        if (op.remove) { remove.add(op.index); drop.add(NoticeEdit.alarmKeyPrefix(op.id)); continue; }
+                        if (op.index < 0) {
+                            JSONObject add = new JSONObject().put("id", op.id).put("title", op.title).put("date", op.date.toString())
+                                    .put("end_date", op.date.toString()).put("members", new JSONArray());
+                            if (op.time != null) add.put("start_time", op.time);
+                            evs.put(add);
+                            continue;
+                        }
+                        JSONObject e = evs.getJSONObject(op.index);
+                        java.time.LocalDate old = rows.get(op.index).date, oldEnd = old;
+                        try { oldEnd = java.time.LocalDate.parse(e.optString("end_date", old.toString())); } catch (RuntimeException ignored) { /* 長さは 0 日 */ }
+                        long span = Math.max(0, java.time.temporal.ChronoUnit.DAYS.between(old, oldEnd));
+                        boolean moved = !op.date.equals(old) || (op.time == null ? e.has("start_time") : !op.time.equals(e.optString("start_time", null)));
+                        e.put("title", op.title).put("date", op.date.toString()).put("end_date", op.date.plusDays(span).toString());
+                        if (op.time == null) e.remove("start_time"); else e.put("start_time", op.time);
+                        if (moved) { e.remove("end_time"); drop.add(NoticeEdit.alarmKeyPrefix(op.id)); }
+                    }
+                    remove.sort(java.util.Collections.reverseOrder());
+                    for (int i : remove) evs.remove(i);
                     f.put("events", evs);
                     write(c, FEED, f.toString());
-                    return true;
+                    return drop;
                 }
-                // 写しがまだ無い（頁を一度も開いていない・前の版から入れ替えた直後）: 5件の控えへ
+                // 写しがまだ無い（頁を一度も開いていない・前の版から入れ替えた直後）: 5件の控え（id が無い＝題と開始で当てる）
                 String old = items(c);
                 JSONArray items = old == null ? new JSONArray() : new JSONArray(old);
-                String start = (time == null ? date.atStartOfDay() : date.atTime(java.time.LocalTime.parse(time)))
-                        .atZone(java.time.ZoneId.systemDefault()).toInstant().toString();
+                java.util.List<NoticeEdit.Row> rows = new java.util.ArrayList<>();
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject e = items.optJSONObject(i);
-                    if (e != null && title.equals(e.optString("title")) && start.equals(e.optString("start"))) return false;
+                    java.time.ZonedDateTime z = null;
+                    try { z = e == null ? null : java.time.Instant.parse(e.optString("start")).atZone(java.time.ZoneId.systemDefault()); } catch (RuntimeException ignored) { /* 当てない */ }
+                    String t = z == null || z.toLocalTime().equals(java.time.LocalTime.MIDNIGHT) ? null : String.format("%02d:%02d", z.getHour(), z.getMinute());
+                    rows.add(new NoticeEdit.Row("", e == null ? "" : e.optString("title"), z == null ? java.time.LocalDate.MIN : z.toLocalDate(), t));
                 }
-                items.put(new JSONObject().put("title", title).put("start", start));
+                java.util.List<NoticeEdit.Op> ops = NoticeEdit.decide(rows, action, null, title, date, time);
+                if (ops.isEmpty()) return null;
+                java.util.List<Integer> remove = new java.util.ArrayList<>();
+                for (NoticeEdit.Op op : ops) {
+                    if (op.remove) { remove.add(op.index); continue; }
+                    if (op.index >= 0) continue;
+                    String start = (op.time == null ? op.date.atStartOfDay() : op.date.atTime(java.time.LocalTime.parse(op.time)))
+                            .atZone(java.time.ZoneId.systemDefault()).toInstant().toString();
+                    items.put(new JSONObject().put("title", op.title).put("start", start));
+                }
+                remove.sort(java.util.Collections.reverseOrder());
+                for (int i : remove) items.remove(i);
                 write(c, ITEMS, items.toString());
-                return true;
+                return new java.util.ArrayList<>();
             } catch (JSONException | IOException | RuntimeException e) {
-                return false;       // 本文の形・控えが読めない時は足さない（頁を開いた時に直る）
+                return null;        // 本文の形・控えが読めない時は直さない（頁を開いた時に直る）
             }
         }
     }

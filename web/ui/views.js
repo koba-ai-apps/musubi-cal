@@ -105,7 +105,7 @@ function dayDiffIso(aIso, bIso) {
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
 }
 
-const KIND_RANK = { bday: 0, span: 1, all: 2, timed: 3 };
+const KIND_RANK = { bday: 0, bar: 1, timed: 2 };
 
 function eventOrigDates(ev) {
   const s = String(ev.start || ev.date || '').slice(0, 10);
@@ -155,7 +155,7 @@ function extractWeekItems({ events, bdByDate, weekStartDate, selectedMembers, se
   grouped.forEach(({ sample, origStart, origEnd, dates }) => {
     const sortedDates = Array.from(dates).sort();
     const span = origStart !== origEnd;
-    const kind = span ? 'span' : (sample.allDay ? 'all' : 'timed');
+    const kind = (span || sample.allDay) ? 'bar' : 'timed';
     if (!includeTimed && kind === 'timed') return;
 
     // 週の中で連続する日ごとの帯にまとめる（途中の日除外にも対応）
@@ -309,7 +309,9 @@ function buildSpanChip(it, { byId, settings, isPortrait, onSelectDay, onOpenDay,
 
   const ev = it.ev;
   const col = eventColor(ev, byId);
+  const isTimed = it.kind === 'timed';
   const cls = 'mchip'
+    + (isTimed ? ' is-timed' : '')
     + (it.isSpan ? ' is-span' : '')
     + (it.contLeft ? ' cont-left' : '')
     + (it.contRight ? ' cont-right' : '')
@@ -317,7 +319,7 @@ function buildSpanChip(it, { byId, settings, isPortrait, onSelectDay, onOpenDay,
   const chip = el('button', cls);
   chip.type = 'button';
   chip.style.setProperty('--ec', col);
-  chip.style.setProperty('--ec-fg', contrastFg(col));
+  if (!isTimed) chip.style.setProperty('--ec-fg', contrastFg(col));
   if (ev.id) chip.dataset.eventId = ev.id;
   if (ev.overridden) {
     chip.dataset.overridden = '1';
@@ -553,7 +555,7 @@ export function appendDayEventCards(container, { ds, events, dayMap, byId, selec
 }
 
 export function renderMonthAgenda(container, ctx) {
-  const { selectedDate, events, dayMap, byId, selectedMembers, settings, onOpenEvent, onQuickAdd } = ctx;
+  const { selectedDate, events, dayMap, byId, selectedMembers, settings, onOpenEvent } = ctx;
   const info = (dayMap && dayMap[selectedDate]) || {};
   const d = parseIso(selectedDate);
   const w = d.getDay();
@@ -567,14 +569,6 @@ export function renderMonthAgenda(container, ctx) {
   if (rk) titleWrap.appendChild(el('span', 'rokuyo', rk));
   if (hol) titleWrap.appendChild(el('span', 'list-hol', hol));
   head.appendChild(titleWrap);
-
-  const addBtn = el('button', 'tb-btn month-agenda-add', `＋ ${STR.addEventShort}`);
-  addBtn.type = 'button';
-  addBtn.onclick = (e) => {
-    e.stopPropagation();
-    onQuickAdd(selectedDate);
-  };
-  head.appendChild(addBtn);
   container.appendChild(head);
 
   const list = el('div', 'month-agenda-list');
@@ -666,8 +660,8 @@ export function renderMonth(container, ctx) {
       const numCls = 'day-num' + (isToday ? ' today' : (dow === 0 || hol) ? ' sun' : dow === 6 ? ' sat' : '');
       head.appendChild(el('span', numCls, d.getDate()));
       if (rk) head.appendChild(el('span', 'rokuyo', rk));
-      if (hol) head.appendChild(el('span', 'mcell-hol', hol));
       topEl.appendChild(head);
+      if (hol) topEl.appendChild(el('span', 'mcell-hol', hol));
 
       cell.addEventListener('click', (e) => {
         if (isPortrait) {
@@ -702,6 +696,7 @@ export function renderMonth(container, ctx) {
 
   // 実際の週の高さ・ヘッダー高・チップ高さを1回だけ計測し、週内の段数を決める
   let chipH = 0;
+  let timedH = 0;
   let moreH = 0;
   let rowGap = 1;
   const firstWeek = weekRows[0] && weekRows[0].weekEl;
@@ -717,20 +712,33 @@ export function renderMonth(container, ctx) {
       probeChip.appendChild(el('span', 'mchip-time', '00:00'));
     }
     probeChip.appendChild(el('span', 'mchip-title', 'あ'));
+    const probeTimed = el('button', 'mchip is-timed');
+    probeTimed.type = 'button';
+    probeTimed.style.visibility = 'hidden';
+    probeTimed.style.gridColumn = '2';
+    probeTimed.style.gridRow = '2';
+    probeTimed.style.alignSelf = 'start';
+    if (settings.showTimeInMonth) {
+      probeTimed.appendChild(el('span', 'mchip-time', '00:00'));
+    }
+    probeTimed.appendChild(el('span', 'mchip-title', 'あ'));
     const probeMore = el('button', 'mchip-more', STR.moreEvents(1));
     probeMore.type = 'button';
     probeMore.style.visibility = 'hidden';
-    probeMore.style.gridColumn = '2';
+    probeMore.style.gridColumn = '3';
     probeMore.style.gridRow = '2';
     probeMore.style.alignSelf = 'start';
     firstWeek.appendChild(probeChip);
+    firstWeek.appendChild(probeTimed);
     firstWeek.appendChild(probeMore);
     chipH = probeChip.getBoundingClientRect().height;
+    timedH = probeTimed.getBoundingClientRect().height;
     moreH = probeMore.getBoundingClientRect().height;
     probeChip.remove();
+    probeTimed.remove();
     probeMore.remove();
   }
-  const laneH = Math.ceil(Math.max(chipH, moreH, 11));
+  const laneH = Math.ceil(Math.max(chipH, timedH, moreH, 11));
   const fallbackFit = window.innerHeight <= 430 ? 1 : (window.innerHeight <= 560 ? 2 : 4);
   const padBottom = 1;
 

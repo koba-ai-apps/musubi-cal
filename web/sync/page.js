@@ -129,6 +129,21 @@ export async function createPageStore({ bridge, emit }) {
   setInterval(() => { planAlarms().catch(() => {}); }, 15 * 60 * 1000);
   if (bridge.onPort) bridge.onPort(() => scheduleWidget());
 
+  // アプリのウィジェットの ↻（アプリから {type:'sync-now'}）: 頁を前に出さず・読み込み直さずに同期する。
+  // 予定表の写しを先にすぐ渡し（同じ中身でも・アプリは受け取った時刻を進める＝ウィジェットの頭の時刻が新しくなる）、続けて確かめ合い。
+  // 確かめ合いで予定が変われば、いつもの 'change' → scheduleWidget が新しい写しを渡す。
+  transport.onSyncNow(async () => {
+    try {
+      const items = await engine.upcoming(5);
+      let feed = null;
+      try { feed = await engine.widgetFeed(); } catch (_) { /* 5件だけ渡す */ }
+      transport.postWidget(items, feed, { force: true });
+    } catch (_) { /* 次の機会に */ }
+    engine.bg(engine.sync({ force: true }));
+  });
+  // 橋が死んだ・戻った: 画面が「アプリとのつながりが切れました」の案内を出す・消す（アプリの外では橋が無いので起きない）
+  transport.onBridgeState((st) => emit('bridge', { dead: st === 'dead' }));
+
   // サービスワーカーが push を受けて反映した知らせ
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (e) => {

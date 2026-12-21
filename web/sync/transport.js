@@ -11,6 +11,9 @@
 //   ウィジェット・リマインダーの一覧も、アプリの受け取りの返事（widget-ok・alarms-ok）が ackTimeoutMs（既定 10 秒）来なければ
 //   その port を死んだと覚える（送る物が無くても早く見切る・2026-12-18 試験機 で一覧が死んだ port へ渡って届かず通知が出なかった）。
 //   受け取りの返事が来ていないリマインダーの一覧は覚えておき、橋が戻った時（新しい port・死んだ port の生き返り）に必ず渡し直す。
+//   アプリから来る {type:'sync-now'}（ウィジェットの ↻・2026-12-21）: 頁を前に出さず読み込み直さずに同期させたい時の頼み。onSyncNow の呼び手が、確かめ合いと写しの送り直しをする。
+//     受け取り口は橋が開いた時（新しい port）に付ける（何かを送る前でも受ける）。この頼みを知らない古い頁は黙って捨てる＝アプリは10秒来なければ頁を開き直す道へ落ちる。
+//   橋の死活は onBridgeState(cb) で知らせる（'dead'＝返事が来ないまま見切った・'alive'＝新しい port か死んだ port からの返事）。画面は「アプリとのつながりが切れました」の案内に使う。
 export const HELPER_URL = 'http://127.0.0.1:8793';
 // PC の送る係の入れる係（Windows の exe）の置き場: 公開リポジトリの Releases の最新版（版ごとに同じ名前で置く）
 export const HELPER_DOWNLOAD_URL = 'https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe';
@@ -40,6 +43,9 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
   let deadPort = null; // 返事が来ないまま待ち切った port（アプリの前の版の橋）
   let deadAt = 0;      // 死んだと覚えた時刻・最後に確かめの1通を通した時刻
   const readyCbs = [];
+  const syncNowCbs = [];
+  const stateCbs = [];
+  const tell = (st) => stateCbs.slice().forEach((cb) => { try { cb(st); } catch (_) { /* 呼び手の例外で止めない */ } });
   let lastWidget = null;    // アプリが受け取った（widget-ok の返事が来た）最後のウィジェットの中身（{port, key, at}）・同じ中身を続けて送らない
   let sentWidget = null;    // 渡したが、受け取りの返事がまだ来ていない中身（返事が来たら lastWidget になる）
   let alarmsMsg = null;     // 受け取りの返事（alarms-ok）がまだ来ていないリマインダーの一覧（橋が戻ったら渡し直す）
@@ -51,7 +57,7 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
   function markDead(port) {
     if (lastWidget && lastWidget.port === port) lastWidget = null; // 死んだ橋に渡した記録は、生き返っても使わない（送り直す）
     if (sentWidget && sentWidget.port === port) sentWidget = null;
-    if (bridge.getPort() === port && deadPort !== port) { deadPort = port; deadAt = Date.now(); }
+    if (bridge.getPort() === port && deadPort !== port) { deadPort = port; deadAt = Date.now(); tell('dead'); }
   }
   // 受け取りの返事を待つ（来なければ port を死んだと覚える）。同じ種類は最後の1つだけ待つ
   function expectAck(port, type) {
@@ -90,9 +96,14 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
         p.reject(new Error('アプリとの橋がつなぎ直されました'));
       }
       for (const [type, a] of [...acks]) if (a.port !== port) { clearTimeout(a.timer); acks.delete(type); }
+      const wasDead = deadPort !== null;
       if (deadPort !== port) deadPort = null;
+      hook(port);          // アプリからの頼み（sync-now）を、何かを送る前でも受けられるように
+      if (wasDead && deadPort === null) tell('alive');
       ready();
     });
+    const p0 = bridge.getPort();
+    if (p0) hook(p0);      // 頁の読み込みの最初に、橋がもう開いていた時
   }
 
   function hook(port) {
@@ -102,7 +113,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       let msg;
       try { msg = JSON.parse(e.data); } catch (_) { return; }
       const revived = deadPort === port;
-      if (revived) deadPort = null; // 返事が来た＝生きている
+      if (revived) { deadPort = null; tell('alive'); } // 返事が来た＝生きている
+      if (msg && msg.type === 'sync-now') syncNowCbs.slice().forEach((cb) => { try { cb(); } catch (_) { /* 呼び手の例外で止めない */ } });
       if (msg && msg.type === 'alarms-ok') { gotAck('alarms-ok'); alarmsMsg = null; }
       if (msg && msg.type === 'widget-ok') {
         gotAck('widget-ok');
@@ -189,12 +201,13 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
      *   feed … 予定表の写し（engine.widgetFeed の戻り・v:1）。作れなかった時は渡さない（アプリは前の写しを残す）
      * 中身が、アプリが受け取った（widget-ok の返事が来た）前の物と同じ（at を除く）で、同じ橋へ 30 分以内なら渡さない（編集や画面の行き来のたびに大きな写しを送らない）。
      */
-    postWidget(items, feed) {
+    postWidget(items, feed, { force = false } = {}) {
       const port = bridge && bridge.getPort();
       if (!port || port === deadPort) return false;
       const body = { type: 'widget', v: 2, items, ...(feed ? { feed } : {}) };
       const key = JSON.stringify(body);
-      if (lastWidget && lastWidget.port === port && lastWidget.key === key && Date.now() - lastWidget.at < WIDGET_SAME_MS) return true;
+      // force＝アプリから同期を頼まれた時（sync-now）: 同じ中身でも送る（アプリは受け取った時刻を進める＝頭の時刻が新しくなる）
+      if (!force && lastWidget && lastWidget.port === port && lastWidget.key === key && Date.now() - lastWidget.at < WIDGET_SAME_MS) return true;
       const ok = postTo(port, JSON.stringify({ ...body, at: new Date().toISOString() }), 'widget-ok');
       if (ok) sentWidget = { port, key, at: Date.now() };
       return ok;
@@ -216,6 +229,10 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
     },
     /** アプリの橋が（開き直して）使えるようになった時に呼ぶ（engine が送り待ちをすぐ送る） */
     onReady(cb) { readyCbs.push(cb); },
+    /** アプリから {type:'sync-now'} が来た時に呼ぶ（頁が確かめ合いと写しの送り直しをする） */
+    onSyncNow(cb) { syncNowCbs.push(cb); },
+    /** 橋の死活: cb('dead') ＝返事が来ないまま見切った・cb('alive') ＝新しい橋が開いた／死んだ橋から返事が来た */
+    onBridgeState(cb) { stateCbs.push(cb); },
     probeHelper,
   };
 }

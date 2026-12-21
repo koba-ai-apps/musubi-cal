@@ -75,6 +75,24 @@ final class Alarms {
         }
     }
 
+    /** 通知で知った変更・削除の予定のリマインダーを取り下げる（key の頭が prefix の物を一覧から外して予約し直す）。頁を次に開けば頁の一覧が正。 */
+    static void dropByPrefix(Context ctx, String prefix) {
+        try {
+            SharedPreferences sp = prefs(ctx);
+            JSONArray items = new JSONArray(sp.getString(KEY_ITEMS, "[]"));
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it != null && !it.optString("key", "").startsWith(prefix)) keep.put(it);
+            }
+            if (keep.length() == items.length()) return;
+            sp.edit().putString(KEY_ITEMS, keep.toString()).apply();
+            schedule(ctx);
+        } catch (Exception ignored) {
+            // 一覧が読めない時は何もしない（頁を開いた時に直る）
+        }
+    }
+
     /** 保存した一覧から、まだ鳴らしていない一番早い1つを予約する（無ければ予約を消す）。 */
     static void schedule(Context ctx) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);

@@ -47,6 +47,8 @@ public class Main extends Activity {
     private boolean restarted;
     /** この画面が前に居ない（TWA が前に出た・他のアプリへ移った）。 */
     private boolean paused;
+    /** onStop から onStart まで（画面が見えていない）。頁を開く頼みが通った時に、もう見えていなければ閉じる。 */
+    private boolean stopped;
     /** この画面が前に出ている間の見張り（段ごとに予約する）。TWA が前に出れば onPause で全部消える。 */
     private final Runnable hint = () -> {
         if (!front()) return;
@@ -57,7 +59,7 @@ public class Main extends Activity {
     private final Runnable refront = () -> {
         if (!front()) return;
         // 開く頼みの最中でも、Main が前に出ている＝頁は前に居ない。同じ session で出し直し、出せなければ開き直す
-        boolean again = Bridge.I.refront(() -> launched = true);
+        boolean again = Bridge.I.refront(this::onLaunched);
         Bridge.note("Main が前に出たまま・頁を前に出し直す 同じ接続で=" + again);
         if (!again) startOpen();
         handler.postDelayed(this.giveUp, GIVE_UP_DELAY_MS);
@@ -69,6 +71,17 @@ public class Main extends Activity {
     };
     private static final long REFRONT_DELAY_MS = 1500;
     private static final long GIVE_UP_DELAY_MS = 3000;
+
+    /** 頁を開く頼みが Chrome に通った。もう画面が見えていなければ（頼みの前にホームへ出た等）、ここで閉じる。 */
+    private void onLaunched() {
+        launched = true;
+        // 頼みが通った時にもう見えていない（頼みの前にホームへ出た・画面が消えた）時は、頁が本当に出たか分からない
+        // （裏からの起動を OS が止めることがある）＝まだ閉じない。頁の読み込みが終わった（＝頁は task の上に居る）時に閉じる
+        if (stopped) Bridge.I.whenPageLoaded(pageLoaded);
+    }
+
+    /** 頁の読み込みが終わった（Bridge から）。画面がもう見えていなければ、頁は task の上に居る＝ここで閉じる。 */
+    private final Runnable pageLoaded = this::closeWhenCovered;
 
     /** この画面が前に出ていて、終わろうとしていない（見張りが動いてよい）。 */
     private boolean front() {
@@ -100,13 +113,28 @@ public class Main extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        launched = b != null && b.getBoolean(STATE_LAUNCHED);      // 画面の作り直し（回転・明暗）をまたぐ
         // アプリのプロセスが止まった（強制終了・入れ直し・メモリ不足）のに、task には前のプロセスで開いた頁（Chrome の TWA の画面）が
         // 残っていると、Main はその上に作られる（isTaskRoot=false）。そのまま TWA を開くと Chrome が残った頁を前に出して Main を閉じ
         // （onDestroy isFinishing=true・finish() は呼ばれず）、頁は前のプロセスの死んだ port を持ったまま橋が開かなかった（2026-12-18 試験機）。
         // このプロセスでまだ頁を開いていない時だけ、task ごと片付けて Main を開き直す（頁は新しく読み込まれる）。
-        if (b == null && !isTaskRoot() && Bridge.I.isFresh() && !getIntent().getBooleanExtra(EXTRA_CLEAN, false)) {
-            Bridge.note("Main の onCreate isTaskRoot=false taskId=" + getTaskId()
-                    + "・前のプロセスの頁が task に残っている・task を片付けて開き直す");
+        //
+        // 2026-12-21（試験機「開いたと思ったら一度消えて、また表示される」）: Main は頁（TWA）が前に出たら自分で閉じる（onStop）＝task の底に残さない。
+        // 底に Main が居ると、アイコン・ウィジェット・通知で開くたびに singleTask が頁を片付けて（clear-task-stack）Main へ戻し、頁を開き直していた
+        // （開いている頁が一瞬見える → 消える → 和紙の画面 → 頁が読み込み直されて出る）。底に Main が居なければ singleTask は Main を頁の上に新しく作る＝
+        // ここで決める: このプロセスが開いた頁が生きていて（橋も開いている）、日の付かない開き方なら、何もせず閉じる（下の頁がそのまま前に出る）。
+        // 日の付いた開き方（ウィジェットの日）・橋が開いていない頁・前のプロセスの頁は、task ごと片付けて開き直す（頁を読み込み直す）。
+        if (b == null && !isTaskRoot() && !getIntent().getBooleanExtra(EXTRA_CLEAN, false)) {
+            boolean day = DayLink.dayOf(dataOf(getIntent())) != null;
+            if (!day && Bridge.I.keepPage()) {
+                Bridge.note("Main の onCreate isTaskRoot=false taskId=" + getTaskId() + " action=" + getIntent().getAction()
+                        + "・開いている（か読み込み中の）頁はそのまま・何もせず閉じる");
+                finish();
+                noTransition();
+                return;
+            }
+            Bridge.note("Main の onCreate isTaskRoot=false taskId=" + getTaskId() + " 日付き=" + day + " 新しいプロセス=" + Bridge.I.isFresh()
+                    + "・頁が task に残っている・task を片付けて開き直す");
             Intent i = new Intent(getIntent());
             i.setClass(this, Main.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -223,6 +251,39 @@ public class Main extends Activity {
         Bridge.note("Main の onStop launched=" + launched + " isFinishing=" + isFinishing() + " taskId=" + getTaskId()
                 + " isTaskRoot=" + isTaskRoot());
         super.onStop();
+        stopped = true;
+        closeWhenCovered();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        stopped = false;
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(STATE_LAUNCHED, launched);
+    }
+
+    private static final String STATE_LAUNCHED = "io.github.kobaaiapps.musubi.launched";
+
+    /** 何もせず閉じる時の窓の切り替えのアニメを消す（テーマで消してあるが、Android 14 の「閉じる」の既定の動きも念のため）。 */
+    private void noTransition() {
+        if (android.os.Build.VERSION.SDK_INT >= 34) overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
+        else overridePendingTransition(0, 0);
+    }
+
+    /**
+     * 頁（TWA）が前に出たら、この画面は閉じる（task の底に残さない・前の予定表 android-cal の入口と同じ作り）。底に残すと、アイコン・ウィジェット・通知で
+     * 開くたびに singleTask が頁を片付けて開き直す（上の onCreate の説明）。頁から戻る（Back）と task が空になり、次のアイコンは新しく開く。
+     * 画面の作り直し（回転・明暗）の時は閉じない。頁を開く頼みを出す前に他へ移った時は、頼みが通った所（launched）でも見る。
+     */
+    private void closeWhenCovered() {
+        if (!launched || !stopped || errorShown || isFinishing() || isDestroyed() || isChangingConfigurations()) return;
+        Bridge.note("Main の頁が前に出た・この画面は閉じる（task の底に残さない）");
+        finish();
     }
 
     @Override
@@ -244,6 +305,7 @@ public class Main extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        Bridge.I.dropPageLoaded(pageLoaded);
         Bridge.note("Main の onDestroy isFinishing=" + isFinishing() + " 頁から戻った=" + returned);
         // 橋は頁（TWA）が前に出ている間は要る。Main が理由の分からない所で終わった時に外すと、頁が生きたまま
         // 橋だけ放っておかれる（2026-12-18 試験機）。外すのは、頁から戻って終える時だけ（次の起動でも外れる）
@@ -269,8 +331,9 @@ public class Main extends Activity {
 
     /** 頁（TWA）を開く頼みを出す（Bridge が session ごと作り直す）。 */
     private void startOpen() {
+        launched = false;       // 新しく開く頼み＝通るまでは「頁が前に出た」とみなさない
         try {
-            Bridge.I.open(this, openUrl(), () -> launched = true);
+            Bridge.I.open(this, openUrl(), this::onLaunched);
         } catch (RuntimeException e) {
             show(R.string.open_failed, true);
         }

@@ -151,6 +151,7 @@ try {
     await page.evaluate(() => {
       window.__w = [];
       const ch = new MessageChannel();
+      window.__ch = ch;     // 後の試験（sync-now）でアプリからの頼みを送るのに使う
       // アプリ（Bridge.java）と同じく、受け取ったら widget-ok・alarms-ok を返す（返さないと頁が死んだ橋と見切る）
       ch.port1.onmessage = (e) => {
         try {
@@ -346,6 +347,202 @@ try {
       await inviteRow().waitFor({ timeout: 8000 });
     }
     await page.keyboard.press('Escape');
+  });
+
+  // 直し15: 月表示をウィジェットと同じ出し方に（終日・複数日は連続帯、時刻付き単日は縦線＋字・祝日段の下揃え）・同期ランプ化・追加ボタン1つ化
+  await t('直し15 月表示: 終日と複数日は連続の塗り帯・時刻あり単日は縦線＋字・帯が上で時刻あり単日が下・祝日段の下から揃う', async () => {
+    await page.evaluate(async () => {
+      await window.Store.saveEvent({ title: '複数日終日帯', allDay: true, start: '2027-04-12', end: '2027-04-14', members: [], reminders: [] });
+      await window.Store.saveEvent({ title: '単日終日帯', allDay: true, start: '2027-04-12', end: '2027-04-12', members: [], reminders: [] });
+      await window.Store.saveEvent({ title: '時刻あり単日', allDay: false, start: '2027-04-12T10:00', end: '2027-04-12T11:00', members: [], reminders: [] });
+      await window.Store.saveEvent({ title: '複数日時刻帯', allDay: false, start: '2027-04-15T09:00', end: '2027-04-16T18:00', members: [], reminders: [] });
+      await window.Store.saveEvent({ title: '祝日週の予定', allDay: false, start: '2027-04-28T14:00', end: '2027-04-28T15:00', members: [], reminders: [] });
+    });
+    await page.goto(srv.url + '?d=2027-04-12');
+    await page.waitForSelector('text=複数日終日帯', { timeout: 10000 });
+    await page.screenshot({ path: join(SHOTS, '6-month-pc.png') });
+    const res = await page.evaluate(() => {
+      const pane = document.querySelectorAll('.cal-pane')[1];
+      const byTitle = (t) => [...pane.querySelectorAll('.mchip')].filter((b) => b.innerText.includes(t));
+      const info = (t) => {
+        const list = byTitle(t);
+        const el = list[0];
+        if (!el) return null;
+        return {
+          count: list.length,
+          isTimed: el.classList.contains('is-timed'),
+          isSpan: el.classList.contains('is-span'),
+          col: el.style.gridColumn,
+          row: Number(el.style.gridRow),
+          bg: getComputedStyle(el).backgroundColor,
+        };
+      };
+      const holWeekEv = byTitle('祝日週の予定')[0];
+      const holEl = holWeekEv && holWeekEv.closest('.mweek')
+        ? holWeekEv.closest('.mweek').querySelector('.mcell-top.has-hol > .mcell-hol')
+        : null;
+      const holTop = holEl ? holEl.parentElement.getBoundingClientRect().bottom : 0;
+      const evTop = holWeekEv ? holWeekEv.getBoundingClientRect().top : 0;
+      return {
+        spanAll: info('複数日終日帯'),
+        singleAll: info('単日終日帯'),
+        singleTimed: info('時刻あり単日'),
+        spanTimed: info('複数日時刻帯'),
+        hasDirectHol: !!holEl,
+        alignedBelowHol: holEl && holWeekEv ? evTop >= holTop - 1 : false,
+      };
+    });
+    assert.equal(res.spanAll.count, 1, '複数日終日は1本に連結');
+    assert.equal(res.spanAll.isTimed, false);
+    assert.equal(res.spanAll.isSpan, true);
+    assert.equal(res.spanAll.col, '2 / 5');
+    assert.notEqual(res.spanAll.bg, 'rgba(0, 0, 0, 0)');
+    assert.equal(res.singleAll.isTimed, false);
+    assert.notEqual(res.singleAll.bg, 'rgba(0, 0, 0, 0)');
+    assert.equal(res.spanTimed.count, 1, '日をまたぐ時刻つき予定も1本の帯');
+    assert.equal(res.spanTimed.isTimed, false);
+    assert.equal(res.spanTimed.col, '5 / 7');
+    assert.equal(res.singleTimed.isTimed, true, '時刻あり単日は縦線＋字');
+    assert.equal(res.singleTimed.bg, 'rgba(0, 0, 0, 0)');
+    assert.ok(res.spanAll.row < res.singleAll.row && res.singleAll.row < res.singleTimed.row, '並び: 長い帯 → 短い帯 → 時刻あり単日');
+    assert.equal(res.hasDirectHol, true, '祝日名は mcell-top 直下の独立段');
+    assert.equal(res.alignedBelowHol, true, '祝日週は全日の予定が祝日段の下から始まる');
+  });
+
+  await t('直し15 同期ランプと追加ボタン1つ化: 下部バーが無く上部ランプを押すと状態が出る・縦長スマホでも追加ボタンは1つで横はみ出しなし', async () => {
+    const desk = await page.evaluate(() => {
+      const lamp = document.querySelector('.topbar .sync-lamp-btn');
+      const dot = lamp && lamp.querySelector('.sync-lamp-dot');
+      const fab = document.querySelector('.add-fab');
+      return {
+        hasBottombar: !!document.querySelector('.bottombar'),
+        lampH: lamp ? lamp.getBoundingClientRect().height : 0,
+        lampAria: lamp ? lamp.getAttribute('aria-label') : '',
+        dotAnim: dot ? getComputedStyle(dot).animationName : '',
+        fabCount: document.querySelectorAll('.add-fab').length,
+        fabH: fab ? fab.getBoundingClientRect().height : 0,
+        agendaAddCount: document.querySelectorAll('.month-agenda-add').length,
+      };
+    });
+    assert.equal(desk.hasBottombar, false, '下の帯は常時表示しない');
+    assert.ok(desk.lampH >= 44, `ランプ高さ ${desk.lampH}`);
+    assert.match(desk.lampAria, /オフライン/);
+    assert.equal(desk.dotAnim, 'none', 'ランプは点滅・アニメーションしない');
+    assert.equal(desk.fabCount, 1);
+    assert.ok(desk.fabH >= 44, `追加ボタン高さ ${desk.fabH}`);
+    assert.equal(desk.agendaAddCount, 0);
+
+    await page.locator('.sync-lamp-btn').click();
+    await page.waitForSelector('.sync-popover', { timeout: 5000 });
+    assert.match(await page.locator('.sync-popover').innerText(), /オフライン/);
+    assert.equal(await page.locator('.sync-lamp-btn').getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.sync-popover', { state: 'detached', timeout: 5000 });
+    assert.equal(await page.locator('.sync-lamp-btn').getAttribute('aria-expanded'), 'false');
+
+    // 縦長スマホ（375px・320px）で追加ボタンが1つだけ・横はみ出しなしを確かめる
+    for (const vp of [{ width: 375, height: 812 }, { width: 320, height: 659 }]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(400);
+      if (vp.width === 375) await page.screenshot({ path: join(SHOTS, '7-month-mobile.png') });
+      const mob = await page.evaluate(() => {
+        const fab = document.querySelector('.add-fab');
+        const lamp = document.querySelector('.sync-lamp-btn');
+        const agenda = document.querySelector('.month-agenda');
+        return {
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          agendaShown: !!(agenda && !agenda.hidden),
+          agendaAddCount: document.querySelectorAll('.month-agenda-add').length,
+          fabCount: document.querySelectorAll('.add-fab').length,
+          fabH: fab ? fab.getBoundingClientRect().height : 0,
+          lampH: lamp ? lamp.getBoundingClientRect().height : 0,
+        };
+      });
+      assert.equal(mob.overflowX, false, `${vp.width}px で横はみ出しなし`);
+      assert.equal(mob.agendaShown, true, `${vp.width}px 縦長月表示の下部一覧`);
+      assert.equal(mob.agendaAddCount, 0, `${vp.width}px で＋予定ボタンが無い`);
+      assert.equal(mob.fabCount, 1, `${vp.width}px で追加ボタンは1つ`);
+      assert.ok(mob.fabH >= 44, `${vp.width}px 追加ボタン高さ ${mob.fabH}`);
+      assert.ok(mob.lampH >= 44, `${vp.width}px ランプ高さ ${mob.lampH}`);
+    }
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.waitForTimeout(200);
+  });
+
+  // 不具合・ご要望を送る（2026-12-21）: 公開リポジトリの新しい issue の画面を、版と端末を書き入れて開く
+  await t('不具合・ご要望を送る: GitHub の新しい issue の画面を、版と端末の種類を書き入れて開く', async () => {
+    await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+    await page.locator('button[aria-label="設定"]').first().click();
+    const row = page.locator('button.kit-row', { hasText: '不具合・ご要望を送る' }).first();
+    await row.waitFor({ timeout: 8000 });
+    await row.click();
+    await page.waitForFunction(() => window.__opened.length > 0, null, { timeout: 5000 });
+    const u = new URL(await page.evaluate(() => window.__opened[0]));
+    assert.equal(u.origin + u.pathname, 'https://github.com/koba-ai-apps/musubi-cal/issues/new');
+    const body = u.searchParams.get('body');
+    assert.match(body, /むす日のバージョン: \d+\.\d+\.\d+/);
+    assert.match(body, /端末・ブラウザ: \S+/);
+    assert.ok(u.searchParams.get('title'));
+    await page.keyboard.press('Escape');
+  });
+
+  // ウィジェットの ↻（アプリから {type:'sync-now'}）: 頁を前に出さず・読み込み直さずに、写しをすぐ送り直す（同じ中身でも）。知らない頼みは無視する
+  await t('sync-now: アプリから頼まれたら、同じ中身でも予定表の写しを送り直す（受け取った時刻を進めるため）・知らない種類の頼みでは何も送らない・頁は読み込み直されない', async () => {
+    // 前の試験の後で頁が読み込み直されている事があるので、橋のまねをここで開く（アプリと同じく widget-ok・alarms-ok を返す）
+    await page.evaluate(() => {
+      window.__w = [];
+      const ch = new MessageChannel();
+      window.__ch = ch;
+      ch.port1.onmessage = (e) => {
+        try {
+          const m = JSON.parse(e.data);
+          window.__w.push(m);
+          if (m && (m.type === 'widget' || m.type === 'alarms')) ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
+        } catch (_) { /* 無視 */ }
+      };
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+      window.__marker = 'same-page';
+    });
+    await page.waitForFunction(() => window.__w.some((m) => m && m.type === 'widget'), null, { timeout: 5000 });
+    const count = () => page.evaluate(() => window.__w.filter((m) => m && m.type === 'widget').length);
+    await page.waitForTimeout(1500);               // 直前の送りが落ち着くまで
+    const before = await count();
+    await page.evaluate(() => window.__ch.port1.postMessage(JSON.stringify({ type: 'zzz-unknown' })));
+    await page.waitForTimeout(1200);
+    assert.equal(await count(), before, '知らない頼みでは何も送らない（古い頁・新しい頼みと同じ扱い）');
+    await page.evaluate(() => window.__ch.port1.postMessage(JSON.stringify({ type: 'sync-now' })));
+    await page.waitForFunction((n) => window.__w.filter((m) => m && m.type === 'widget').length > n, before, { timeout: 5000 });
+    const last = await page.evaluate(() => { const l = window.__w.filter((m) => m && m.type === 'widget'); return l[l.length - 1]; });
+    assert.equal(last.v, 2);
+    assert.ok(last.feed && last.feed.events.length > 0, '写しも一緒に送る');
+    assert.ok(last.at && Date.now() - Date.parse(last.at) < 6000, 'at は今（アプリが受け取った時刻を進める）');
+    assert.equal(await page.evaluate(() => window.__marker), 'same-page', '頁は読み込み直されない');
+    // もう一度頼んでも、また送る（30 分の重複よけを越える）
+    const n2 = await count();
+    await page.evaluate(() => window.__ch.port1.postMessage(JSON.stringify({ type: 'sync-now' })));
+    await page.waitForFunction((n) => window.__w.filter((m) => m && m.type === 'widget').length > n, n2, { timeout: 5000 });
+  });
+
+  // 橋が死んだ時の案内（transport の見切り＝受け取りの返事が来ない）: アプリの中の頁だけ（橋の無いブラウザーでは起きない）
+  await t('橋が死んだ時の案内: 返事が来ないと「アプリとのつながりが切れました」の帯が出る・押すと閉じる・同じ起動の間は1回だけ', async () => {
+    assert.equal(await page.locator('.bridge-banner:visible').count(), 0, '橋が生きている間は出ない');
+    // 返事をしない新しい橋（アプリのプロセスだけ入れ替わって、前の橋の受け手が死んだ形）
+    const deadBridge = () => page.evaluate(() => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { /* 返事をしない */ };
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+    });
+    await deadBridge();
+    await page.waitForSelector('.bridge-banner:visible', { timeout: 20000 });     // 受け取りの返事を 10 秒待って見切る
+    const msg = (await page.locator('.bridge-banner').innerText()).trim();
+    assert.equal(msg, 'アプリとのつながりが切れました。ホーム画面のアイコンから開き直してください');
+    assert.equal(await page.locator('.bridge-banner button').count(), 0, 'ボタンは無い');
+    await page.locator('.bridge-banner').click();
+    await page.waitForSelector('.bridge-banner', { state: 'hidden', timeout: 3000 });
+    // 同じ起動の間は1回だけ: また死んだ橋が来ても、もう出さない
+    await deadBridge();
+    await page.waitForTimeout(13000);
+    assert.equal(await page.locator('.bridge-banner:visible').count(), 0, '同じ起動の間は1回だけ');
   });
 
   await t('画面のエラー（pageerror・console.error）が 0 件', () => {

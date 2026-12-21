@@ -109,6 +109,13 @@ final class Widgets {
         });
     }
 
+    /** ↻ の待ち（Refresh）が付ける。頁から新しい写しを受け取って描き直した後に呼ぶ（呼ぶのは裏の thread）。null で外す。 */
+    private static volatile Runnable onFeedSaved;
+
+    static void onFeedSaved(Runnable r) {
+        onFeedSaved = r;
+    }
+
     /** 1つ描く。1つの描き損ねで残りのウィジェットを止めない・主 thread で落とさない。 */
     private static void draw(Context c, AppWidgetManager m, int kind, Feed f, LocalDate today, LocalTime now, int id) {
         try {
@@ -148,14 +155,18 @@ final class Widgets {
         try {
             JSONObject in = new JSONObject(message);
             JSONObject feed = in.optJSONObject("feed");
+            boolean fed = false;
             if (feed != null && feed.optInt("v", 1) == 1) {
                 String text = feed.toString();
                 Feed.parse(text);                       // 読めない写しは置かない（前の写しを残す）
                 Store.saveFeed(c, text);
+                fed = true;
             }
             JSONArray items = in.optJSONArray("items");
             if (items != null) Store.saveItems(c, items.toString());
             updateAll(c);
+            Runnable r = onFeedSaved;
+            if (fed && r != null) r.run();              // ↻ を待っている Refresh へ（写しを受け取った時刻が進んだ）
             return true;
         } catch (Exception e) {
             return false;
@@ -164,10 +175,11 @@ final class Widgets {
 
     /**
      * アプリが閉じている間に家族の変更が届いた時（Chrome が通知をこのアプリへ委任して FamilyDelegation が呼ばれた時）、
-     * 通知の本文（頁の sw.js が作る「題\n12月16日(水) 22:32〜23:32」・読み方は NoticeText）から予定を1件足して描き直す。
-     * 頁を次に開けば頁の写しで置き換わる。読めない本文は足さない。
+     * 通知（題＝追加／変更／削除・本文＝「題\n12月16日(水) 22:32〜23:32」・tag＝'ev-{予定の id}'）から控えの予定を足す・直す・消して描き直す。
+     * 直した予定のリマインダーも取り下げる（消した予定・日や時刻が変わった予定の分）。頁を次に開けば頁の写しで置き換わる。読めない本文は何もしない。
+     * action＝NoticeEdit.actionOf・platformTag＝Chrome が渡す tag（NoticeEdit.eventIdOf で予定の id を読む）。
      */
-    static void addFromNotification(Context c, CharSequence text) {
+    static void applyNotification(Context c, String action, String platformTag, CharSequence text) {
         Context app = c.getApplicationContext();
         SERIAL.execute(() -> {
             try {
@@ -175,7 +187,10 @@ final class Widgets {
                 if (parsed == null) return;
                 java.time.ZonedDateTime z = java.time.Instant.parse(parsed[1]).atZone(ZoneId.systemDefault());
                 String time = z.toLocalTime().equals(LocalTime.MIDNIGHT) ? null : String.format("%02d:%02d", z.getHour(), z.getMinute());
-                if (Store.addEvent(app, parsed[0], z.toLocalDate(), time)) updateAll(app);
+                java.util.List<String> drop = Store.applyNotice(app, action, io.github.kobaaiapps.musubi.core.NoticeEdit.eventIdOf(platformTag), parsed[0], z.toLocalDate(), time);
+                if (drop == null) return;
+                for (String prefix : drop) Alarms.dropByPrefix(app, prefix);
+                updateAll(app);
             } catch (RuntimeException ex) {
                 android.util.Log.w("Widgets", "notice failed", ex);
             }

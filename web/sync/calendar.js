@@ -323,6 +323,143 @@ export function isOccurrence(ev, date) {
   return occurrenceStarts({ ...ev, end: ev.start }, n, n).includes(n);
 }
 
+// ---------- 「すべての日」で繰り返しを直す時の、並びの動かし方と回の写し ----------
+// 前の予定表（Pi5 の cal_store.py）の決め（2026-11-08）と同じ考え:
+//  ・並びの形（種類・間隔・曜日・第n曜日）が同じで開始日だけ動く時は、開いた回を動かした分だけ全部の回も動く（毎日・毎週は日数・毎月は月と日・毎年は年と月日）。
+//    動かさない（日付が同じ）なら、元の予定も直した回・消した回も一切動かない。
+//  ・並びの形が変わる時は、開いた回が新しい並びに乗るように、元の始まり以降で一番早い回から並べ直す。
+const monthIdx = (s) => { const p = ymd(s); return p.y * 12 + p.m - 1; };
+/** mi 番目の月（年*12+月-1）の、決まりに当たる日。strict ならその月に day 日が無い時は null（開始日は暦に実在する日でないと、日付の決まりが縮む） */
+function monthDateIso(mi, rep, day, strict = false) {
+  const y = Math.floor(mi / 12), m = (mi % 12) + 1;
+  if (rep.nth != null) { const n = nthWeekdayNum(y, m, rep.nth, rep.weekday); return n === null ? null : isoOf(n); }
+  if (strict && day > daysInMonth(y, m)) return null;
+  return `${y}-${pad(m)}-${pad(Math.min(day, daysInMonth(y, m)))}`;
+}
+const shapeKey = (r) => { const n = normalizeRepeat(r); return n ? [n.freq, n.interval, (n.weekdays || []).join(','), n.nth ?? '', n.weekday ?? ''].join('|') : ''; };
+const dowOfIso = (s) => dowOf(dayNum(s));
+/** 毎週の曜日（0=日）。weekdays が無い毎週は開始日の曜日。start が無ければ空 */
+function weekdaysOf(r, start) { return r.weekdays && r.weekdays.length ? [...r.weekdays] : (start ? [dowOfIso(start)] : []); }
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const shiftWeekdays = (w, days) => w.map((x) => (((x + days) % 7) + 7) % 7).sort((a, b) => a - b);
+/**
+ * 2つの repeat が、回の並びの形（種類・間隔・曜日・第n曜日。終わりの日は含めない）として同じか。どちらも無しなら false。
+ * aStart・bStart（開始日）を渡すと毎週は曜日で見る: 曜日が無い毎週は開始日の曜日として数え、
+ * 開始日が動いた分だけ曜日が動いた（月曜1つ→火曜1つで開始日も1日動いた）形も同じ形とする。
+ */
+export function sameShape(a, b, aStart, bStart) {
+  const k = shapeKey(a);
+  if (!k) return false;
+  if (k === shapeKey(b)) return true;
+  const x = normalizeRepeat(a), y = normalizeRepeat(b);
+  if (!aStart || !bStart || !y || x.freq !== 'weekly' || y.freq !== 'weekly' || x.interval !== y.interval) return false;
+  const wo = weekdaysOf(x, String(aStart).slice(0, 10)), wn = weekdaysOf(y, String(bStart).slice(0, 10));
+  return sameList(wo, wn) || sameList(shiftWeekdays(wo, dayNum(String(bStart).slice(0, 10)) - dayNum(String(aStart).slice(0, 10))), wn);
+}
+
+/**
+ * 開いた回が「この日だけ直した回」で画面の日が shown（元の回 opened の日とは限らない）の時、画面で p へ直したのは、元の回の日でいうとどこか。
+ * 毎日・毎週は日数で・毎月・毎年は月と日で数える（31日の差を足して月をまたいでずれない）。直していなければ（shown が opened）p のまま。
+ */
+export function movedOpened(repeat, opened, shown, p) {
+  if (p === shown) return opened;
+  const rep = normalizeRepeat(repeat);
+  if (!rep || rep.freq === 'daily' || rep.freq === 'weekly') return addDaysIso(opened, dayNum(p) - dayNum(shown));
+  const mi = monthIdx(opened) + monthIdx(p) - monthIdx(shown);
+  const first = `${Math.floor(mi / 12)}-${pad((mi % 12) + 1)}-01`;
+  return addDaysIso(first, ymd(opened).d + ymd(p).d - ymd(shown).d - 1);
+}
+
+/**
+ * 「すべての日」で保存する時の、新しい開始日。
+ * oldStart・oldRepeat＝今の予定の開始日と繰り返し・newRepeat＝新しい繰り返し・opened＝開いた回の始まりの日・newDate＝その回の（直した後の）日。
+ * 繰り返しが無くなる時は newDate。動かした先の始まりの月（年）にその日が無い時（31日・2/29）は null（動かせない）。
+ */
+export function reanchorStart(oldStart, oldRepeat, newRepeat, opened, newDate) {
+  const rep = normalizeRepeat(newRepeat);
+  const B = String(oldStart).slice(0, 10);
+  if (!rep) return newDate;
+  const delta = dayNum(newDate) - dayNum(opened);
+  const old = normalizeRepeat(oldRepeat);
+  if (rep.freq === 'weekly' && old && old.freq === 'weekly' && old.interval === rep.interval) {
+    // 曜日つきの毎週: 曜日ごと動いた（月曜1つ→火曜1つ）なら開始日も同じだけ。曜日の決まりが同じなら、同じ週の別の曜日へ直しても並びは動かさず、週をまたぐ分だけ動かす
+    const wo = weekdaysOf(old, B), wn = weekdaysOf(rep, newDate);
+    if (sameList(shiftWeekdays(wo, delta), wn)) return addDaysIso(B, delta);
+    if (sameList(wo, wn)) return addDaysIso(B, 7 * Math.round(delta / 7));
+  } else if (sameShape(oldRepeat, newRepeat)) {
+    if (newDate === opened) return B;
+    if (rep.freq === 'daily' || rep.freq === 'weekly') return addDaysIso(B, delta);
+    if (rep.freq === 'monthly') {
+      // 日を変えていなければ（月だけ動かした）決まりの日（31日など）を保つ。2/28 に切り詰められた回から動かしても決まりが縮まない
+      const mi = monthIdx(B) + monthIdx(newDate) - monthIdx(opened);
+      const day = ymd(newDate).d === ymd(opened).d ? ymd(B).d : ymd(newDate).d;
+      return monthDateIso(mi, rep, day, true) || (rep.nth != null ? monthDateIso(mi, { ...rep, nth: null }, 1) : null);
+    }
+    const nd = ymd(newDate), od = ymd(opened);
+    const keep = nd.m === od.m && nd.d === od.d;
+    const y = ymd(B).y + nd.y - od.y, m = keep ? ymd(B).m : nd.m, d = keep ? ymd(B).d : nd.d;
+    return d > daysInMonth(y, m) ? null : `${y}-${pad(m)}-${pad(d)}`;
+  }
+  // 形が変わる: newDate に乗る並びの、元の始まり以降で一番早い回
+  const nd = dayNum(newDate), b = dayNum(B);
+  if (nd <= b) return newDate;
+  if (rep.freq === 'weekly' && rep.weekdays) {
+    const mon = (n) => n - ((dowOf(n) + 6) % 7);
+    const wds = [...rep.weekdays].sort((x, y) => ((x + 6) % 7) - ((y + 6) % 7));
+    for (let k = Math.floor((mon(nd) - mon(b)) / (7 * rep.interval)); k >= 0; k--) {
+      for (const wd of wds) { const c = mon(nd) - k * 7 * rep.interval + ((wd + 6) % 7); if (c >= b && c <= nd) return isoOf(c); }
+    }
+    return newDate;
+  }
+  if (rep.freq === 'daily' || rep.freq === 'weekly') {
+    const step = (rep.freq === 'daily' ? 1 : 7) * rep.interval;
+    return isoOf(nd - Math.floor((nd - b) / step) * step);
+  }
+  if (rep.freq === 'monthly') {
+    const d = ymd(newDate).d;
+    for (let k = Math.floor((monthIdx(newDate) - monthIdx(B)) / rep.interval); k >= 0; k--) {
+      const c = monthDateIso(monthIdx(newDate) - k * rep.interval, rep, d, true);
+      if (c && dayNum(c) >= b) return c;
+    }
+    return newDate;
+  }
+  const o = ymd(newDate);
+  for (let k = Math.floor((o.y - ymd(B).y) / rep.interval); k >= 0; k--) {
+    const y = o.y - k * rep.interval;
+    if (o.d > daysInMonth(y, o.m)) continue;
+    const c = `${y}-${pad(o.m)}-${pad(o.d)}`;
+    if (dayNum(c) >= b) return c;
+  }
+  return newDate;
+}
+
+/**
+ * 並びの形が同じまま開始日が oldStart → newStart に動いた時、元の回 occ は新しい並びのどの回か（無ければ null）。
+ * 毎日・毎週は何番目の回か・毎月・毎年は何か月目・何年目か（31日・2/29・第5曜日で回の無い月があるので番号ではなく月・年で見る）。
+ */
+export function mapOccurrence(oldStart, newStart, repeat, occ) {
+  const rep = normalizeRepeat(repeat);
+  if (!rep) return null;
+  const o = String(oldStart).slice(0, 10), n = String(newStart).slice(0, 10);
+  if (rep.freq === 'daily' || (rep.freq === 'weekly' && !rep.weekdays)) {
+    const step = (rep.freq === 'daily' ? 1 : 7) * rep.interval;
+    const k = (dayNum(occ) - dayNum(o)) / step;
+    return Number.isInteger(k) && k >= 0 ? isoOf(dayNum(n) + k * step) : null;
+  }
+  if (rep.freq === 'weekly') { // 曜日つき: 並びの形が同じ（曜日ごと動いた）なら、開始日が動いた日数だけ全部の回が動く
+    return dayNum(occ) >= dayNum(o) ? addDaysIso(occ, dayNum(n) - dayNum(o)) : null;
+  }
+  if (rep.freq === 'monthly') {
+    const ms = monthIdx(occ) - monthIdx(o);
+    if (ms < 0 || ms % rep.interval) return null;
+    return monthDateIso(monthIdx(n) + ms, rep, ymd(n).d);
+  }
+  const ys = ymd(occ).y - ymd(o).y;
+  if (ys < 0 || ys % rep.interval) return null;
+  const y = ymd(n).y + ys, nn = ymd(n);
+  return `${y}-${pad(nn.m)}-${pad(Math.min(nn.d, daysInMonth(y, nn.m)))}`;
+}
+
 /**
  * 予定1件を from〜to（両端を含む）の日ごとに広げる。複数日にまたがる予定は日ごとに1件。
  * 繰り返しは ev.repeat・除外した日は ev.exclude（['YYYY-MM-DD']・前の版の「この日だけ消す」）。

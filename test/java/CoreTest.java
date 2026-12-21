@@ -3,6 +3,7 @@ import java.time.LocalTime;
 import java.util.List;
 
 import io.github.kobaaiapps.musubi.core.Colors;
+import io.github.kobaaiapps.musubi.core.NoticeEdit;
 import io.github.kobaaiapps.musubi.core.DayLink;
 import io.github.kobaaiapps.musubi.core.Feed;
 import io.github.kobaaiapps.musubi.core.Json;
@@ -210,6 +211,8 @@ public class CoreTest {
 
         weekLanes(f, h4);
 
+        noticeEdit();
+
         // 頭の「‹ 10月 ›」
         java.time.YearMonth oct = java.time.YearMonth.of(2026, 10), jan27 = java.time.YearMonth.of(2027, 1);
         Month.Head hd4 = Month.head(320, 320, 1f, oct, oct), hd2 = Month.head(150, 150, 1f, oct, oct),
@@ -228,6 +231,9 @@ public class CoreTest {
         eq(true, hdAway.back && hdAway.used <= 320 - Month.HEAD_PAD, "4x4 で他の年は ‹ › を詰めても「今月」を残す");
         eq(true, Month.head(360, 360, 1f, oct, oct).status && Month.head(360, 360, 1f, oct, oct).year != null, "広い 4x4 は年と時刻も出す（1.5）");
         eq(true, hd4.gap >= 12, "› と隣のボタン（今月・↻）の間を空ける");
+        eq(true, hd4.refresh && Month.head(360, 360, 1f, oct, oct).refresh && Month.head(360, 360, 1f, oct, oct).status, "4x4 は ↻（アプリを開いて同期する）を出す・360dp 以上は時刻も");
+        eq(true, away4.refresh, "4x4 で他の月（今月つき）でも ↻ は残る");
+        eq(true, Month.head(110, 110, 1.4f, oct, oct).used <= 110 - Month.HEAD_PAD, "とても狭くて ↻ が入らない時も頭が幅に入る（↻ は最後に省く）");
         eq(true, Month.head(320, 320, 1.4f, oct, oct).titleSp > Month.head(320, 320, 0.7f, oct, oct).titleSp
                 && Month.head(320, 320, 1.4f, oct, oct).arrowSp > Month.head(320, 320, 0.7f, oct, oct).arrowSp, "頭の字のスライダーに頭の字が付いてくる");
         eq(true, hd2S.titleSp <= hd2L.titleSp, "2x2 も小さくすれば字は小さく");
@@ -248,7 +254,8 @@ public class CoreTest {
         eq("2026年 10月", hd4.title, "4x4 は今月でも年を出す");
         eq("2026年", hd4.year, "年の字");
         eq("10月", hd4.month, "月の字");
-        eq(true, hd4.status, "4x4（320dp）は年も時刻も出る（更新ボタンが無い分の幅）");
+        eq(false, hd4.status, "4x4（320dp）は ↻ の幅の分、時刻を先に省く（時刻→年の順・年は残る）");
+        eq(true, hd4.year != null && hd4.refresh, "（その時 年と ↻ は残る）");
         eq(false, Month.head(280, 280, 1f, oct, oct).status && Month.head(280, 280, 1f, oct, oct).year == null, "年のために時刻を先に省く（時刻→年の順）");
         eq(false, Month.head(260, 260, 1f, oct, oct).status, "260dp は時刻を省く");
         eq(Month.ARROW_W, hd4.arrow, "4x4（320dp）は年を出しても ‹ › は広いまま");
@@ -256,7 +263,7 @@ public class CoreTest {
         eq("10月", Month.head(234, 234, 1f, oct, oct).title, "3x3 も年を省く");
         Month.Head away3 = Month.head(280, 280, 1f, java.time.YearMonth.of(2026, 11), oct);
         eq(null, away3.year, "280dp で今年の他の月は ‹ › の幅・今月より先に年を省く");
-        eq(true, away3.back && away3.arrow == Month.ARROW_W, "（その時 ‹ › は広いまま・今月も残る）");
+        eq(true, away3.back && away3.arrow >= Month.HIT && away3.used <= 280 - Month.HEAD_PAD, "（その時 今月は残り、‹ › は 48dp まで詰めて頭が幅に入る）");
         eq("2027年", hdAway.year, "他の年は ‹ › を詰めても年を残す（他の年は年を遅く省く）");
         eq(true, Month.head(280, 280, 1f, jan27, oct).arrow < Month.ARROW_W && Month.head(280, 280, 1f, jan27, oct).year != null, "（他の年は ‹ › の幅を先に詰める）");
         eq(Month.head(400, 400, 1f, java.time.YearMonth.of(2026, 9), oct).titleW, Month.head(400, 400, 1f, java.time.YearMonth.of(2026, 12), oct).titleW,
@@ -525,6 +532,7 @@ public class CoreTest {
             udColors(a[0]);
             manifest(a[0]);
             api30(a[0]);
+            launchFlow(a[0]);
             asyncDraw(a[0]);
             backupRules(a[0]);
         }
@@ -702,6 +710,44 @@ public class CoreTest {
         }
     }
 
+    /**
+     * 起動の流れの決まり（2026-12-21・試験機「開いたと思ったら一度消えて、また表示される」）。Main が task の底に残ると、アイコン・ウィジェット・通知で開くたびに
+     * singleTask が頁（TWA）を片付けて開き直す。だから Main は頁が前に出たら自分で閉じ（onStop）、底に居ない Main は頁の上に新しく作られて、
+     * 生きている頁（橋も開いている）なら何もせず閉じる。この3つのどれかが外れると、また頁が一度消える。実際の動きはエミュレータで確かめる（README）。
+     */
+    static void launchFlow(String root) {
+        String dir = "app/src/main/java/" + PKG.replace('.', '/') + "/";
+        try {
+            String main = read(root, dir + "Main.java"), bridge = read(root, dir + "Bridge.java"), mf = read(root, "app/src/main/AndroidManifest.xml");
+            int a = mf.indexOf("android:name=\".Main\"");
+            int e = a < 0 ? -1 : mf.indexOf("</activity>", a);
+            eq(true, a >= 0 && e > a && mf.substring(a, e).contains("android:launchMode=\"singleTask\""),
+                    "Main は singleTask（底に Main が居ない時、頁の上に新しい Main が作られて決められる）");
+            int st = main.indexOf("protected void onStop()");
+            int stEnd = st < 0 ? -1 : main.indexOf("@Override", st);
+            eq(true, main.contains("private void closeWhenCovered()") && st >= 0 && stEnd > st && main.substring(st, stEnd).contains("closeWhenCovered();"),
+                    "Main は onStop で、頁が前に出ていれば自分を閉じる（task の底に残さない）");
+            eq(true, main.contains("this::onLaunched") && main.contains("private void onLaunched()"),
+                    "Main は頁を開く頼みが通った所でも、もう見えていなければ閉じる");
+            eq(true, main.contains("!isTaskRoot() && !getIntent().getBooleanExtra(EXTRA_CLEAN, false)") && main.contains("!day && Bridge.I.keepPage()"),
+                    "Main は底に頁が居て、日の付かない開き方で、頁が生きていれば何もせず閉じる（頁を片付けて開き直さない）");
+            eq(true, bridge.contains("boolean pageAlive()") && bridge.contains("boolean keepPage()") && bridge.contains("REOPEN_TAP_MS") && bridge.contains("launchAt != 0 && twa != null && session != null && channelReady && navSinceLaunch"),
+                    "Bridge.pageAlive は 開いた頁・接続・session・橋が開いている");
+            // ウィジェットの ↻: 頁が生きていれば頁を前に出さず橋で sync-now・Main とは別の task・落ちる道は今日の日を開く
+            String render = read(root, dir + "Render.java"), refresh = read(root, dir + "Refresh.java");
+            int ra = mf.indexOf("android:name=\".Refresh\"");
+            int re = ra < 0 ? -1 : mf.indexOf("/>", ra);
+            eq(true, ra >= 0 && re > ra && mf.substring(ra, re).contains("android:taskAffinity=\"\"") && mf.substring(ra, re).contains("android:excludeFromRecents=\"true\""),
+                    "Refresh は Main とは別の task（taskAffinity が空・頁の task を前に出さない）");
+            eq(true, render.contains("new Intent(c, Refresh.class)") && render.contains("static PendingIntent refresh(Context c)"), "↻ は Refresh へ");
+            eq(true, bridge.contains("boolean syncNow()") && bridge.contains("sync-now") && bridge.contains("if (!pageAlive()) return false;"), "Bridge.syncNow は頁が生きている時だけ橋で sync-now を送る");
+            eq(true, refresh.contains("Bridge.I.syncNow()") && refresh.contains("WAIT_MS = 10_000") && refresh.contains("DayLink.url("), "Refresh: 送れなければ・10 秒来なければ、今日の日を開く道へ落ちる");
+            eq(true, read(root, dir + "Widgets.java").contains("onFeedSaved"), "写しを受け取ったら ↻ の待ちへ知らせる");
+        } catch (java.io.IOException ex) {
+            eq("読める", String.valueOf(ex), "launchFlow");
+        }
+    }
+
     /** minSdk 30（Android 11）で動く: 31 以上だけの物をウィジェットの組み立てで使わない（使う時は SDK_INT >= 31 の中だけ）。 */
     static void api30(String root) {
         String dir = "app/src/main/java/" + PKG.replace('.', '/') + "/";
@@ -726,6 +772,44 @@ public class CoreTest {
                 eq("読める", String.valueOf(ex), f);
             }
         }
+    }
+
+    /** 通知から写しを直す決め方（core/NoticeEdit）: 追加・変更・削除・繰り返しの回・id が合わない時の題と日での当て方。 */
+    static void noticeEdit() {
+        LocalDate d24 = LocalDate.of(2026, 12, 24), d25 = LocalDate.of(2026, 12, 25);
+        java.util.List<NoticeEdit.Row> rows = java.util.Arrays.asList(
+                new NoticeEdit.Row("e1", "歯医者", d24, "10:00"),
+                new NoticeEdit.Row("e2", "終業式", d24, null),
+                new NoticeEdit.Row("r1~2026-12-24", "サッカー", d24, "17:00"),
+                new NoticeEdit.Row("r1~2026-12-25", "サッカー", d25, "17:00"));
+        eq("add", NoticeEdit.actionOf("あおいさんが予定を追加"), "通知の題: 追加");
+        eq("change", NoticeEdit.actionOf("あおいさんが予定を変更"), "通知の題: 変更");
+        eq("delete", NoticeEdit.actionOf("誰かさんが予定を削除"), "通知の題: 削除");
+        eq(null, NoticeEdit.actionOf("参加の申し込みがあります"), "通知の題: 予定の通知でない物は null");
+        eq(null, NoticeEdit.actionOf(null), "通知の題: null");
+        eq("evt123", NoticeEdit.eventIdOf("p#https://koba-ai-apps.github.io/#1ev-evt123"), "tag: Chrome の実際の形（エミュレータで確かめた）");
+        eq("x1", NoticeEdit.eventIdOf("p#https://dev-x.example/#1ev-x1"), "tag: 出元の名前に ev- が入っていても id を取り違えない");
+        eq("e1", NoticeEdit.eventIdOf("p#https://koba-ai-apps.github.io#0ev-e1;tsunagu"), "tag: 区切りが付いていても id だけ");
+        eq("abc-9", NoticeEdit.eventIdOf("ev-abc-9"), "tag: 印が無くても ev- から読む");
+        eq(null, NoticeEdit.eventIdOf("p#https://x#0tsunagu-sync"), "tag: ev- が無ければ null");
+        eq(null, NoticeEdit.eventIdOf(null), "tag: null");
+        eq("[SET#0:e1|歯医者（変更）|2026-12-24|11:30]", NoticeEdit.decide(rows, "change", "e1", "歯医者（変更）", d24, "11:30").toString(), "変更: id が合えばその予定を新しい題・時刻に");
+        eq("[SET#1:e2|終業式|2026-12-25|null]", NoticeEdit.decide(rows, "change", "e2", "終業式", d25, null).toString(), "変更: 日が動いても id で当てる");
+        eq("[]", NoticeEdit.decide(rows, "change", "e1", "歯医者", d24, "10:00").toString(), "変更: 同じ中身なら何もしない");
+        eq("[SET#2:r1~2026-12-24|サッカー（雨なら中止）|2026-12-24|17:00]", NoticeEdit.decide(rows, "change", "r1", "サッカー（雨なら中止）", d24, "17:00").toString(),
+                "変更: 繰り返しは通知の日の回だけ");
+        eq("[RM#0:e1|null|null|null]", NoticeEdit.decide(rows, "delete", "e1", "歯医者", d24, "10:00").toString(), "削除: id が合えばその予定を消す");
+        eq("[RM#2:r1~2026-12-24|null|null|null, RM#3:r1~2026-12-25|null|null|null]", NoticeEdit.decide(rows, "delete", "r1", "サッカー", d24, "17:00").toString(),
+                "削除: 繰り返しの予定の id は全部の回を消す");
+        eq("[RM#1:e2|null|null|null]", NoticeEdit.decide(rows, "delete", "zz", "終業式", d24, null).toString(), "削除: id が合わない時（この日だけ消す等）は題・日・時刻で当てる");
+        eq("[RM#3:r1~2026-12-25|null|null|null]", NoticeEdit.decide(rows, "delete", "cancel9", "サッカー", d25, "17:00").toString(), "削除: 繰り返しの1回だけ消す通知も題・日・時刻で当たる");
+        eq("[]", NoticeEdit.decide(rows, "delete", null, "無い予定", d24, null).toString(), "削除: 当たらなければ何もしない");
+        eq("[ADD:n1|新しい予定|2026-12-26|09:00]", NoticeEdit.decide(rows, "add", "n1", "新しい予定", LocalDate.of(2026, 12, 26), "09:00").toString(), "追加: 足す（tag の id を写しの id に）");
+        eq("[]", NoticeEdit.decide(rows, "add", null, "歯医者", d24, "10:00").toString(), "追加: 同じ題・日・時刻がもう写しに有れば足さない");
+        eq("[SET#0:e1|歯医者|2026-12-24|09:00]", NoticeEdit.decide(rows, "add", "e1", "歯医者", d24, "09:00").toString(), "追加の通知でも id が既に有れば二重に足さず直す");
+        eq("[ADD:n1|題を直した|2026-12-24|10:00]", NoticeEdit.decide(rows, "change", "n1", "題を直した", d24, "10:00").toString(), "変更: 写しに無い id（範囲の外だった等）は足す");
+        eq("e1|", NoticeEdit.alarmKeyPrefix("e1"), "リマインダーの鍵の頭: 1つの予定");
+        eq("r1|2026-12-24|", NoticeEdit.alarmKeyPrefix("r1~2026-12-24"), "リマインダーの鍵の頭: 繰り返しの回");
     }
 
     /** 12月の作り物の予定（何日も続く予定・誕生日・時刻つきが混んだ週。家族の本物の予定ではない）。 */

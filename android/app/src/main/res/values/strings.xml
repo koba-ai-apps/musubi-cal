@@ -13,6 +13,7 @@
     <string name="m_prev">前の月</string>
     <string name="m_next">次の月</string>
     <string name="m_back">今月</string>
+    <string name="refresh">更新</string>
     <string name="no_feed">アプリを一度開くと、予定が表示されます</string>
     <string name="empty_today">今日の予定はありません</string>
     <string name="empty_next">2週間以内に予定はありません</string>

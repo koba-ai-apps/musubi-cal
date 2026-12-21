@@ -266,8 +266,17 @@ async function boot() {
 
     const spacer = el('div', 'tb-spacer');
 
-    // 右端アイコン群（検索・設定）
+    // 右端アイコン群（同期状態ランプ・検索・設定）
     const actions = el('div', 'tb-actions');
+
+    const syncLampBtn = el('button', 'sync-lamp-btn');
+    syncLampBtn.type = 'button';
+    syncLampBtn.setAttribute('aria-haspopup', 'dialog');
+    syncLampBtn.setAttribute('aria-expanded', 'false');
+    syncLampBtn.setAttribute('aria-label', STR.sync.statusTitle);
+    const syncLampDot = el('span', 'sync-lamp-dot is-ok');
+    syncLampDot.setAttribute('aria-hidden', 'true');
+    syncLampBtn.appendChild(syncLampDot);
 
     const searchWrap = el('div', 'search-inline');
     const searchInput = el('input', '');
@@ -290,6 +299,7 @@ async function boot() {
     settingsBtn.setAttribute('aria-label', STR.settings);
     settingsBtn.innerHTML = ICONS.settings(20);
 
+    actions.appendChild(syncLampBtn);
     actions.appendChild(searchWrap);
     actions.appendChild(settingsBtn);
 
@@ -357,6 +367,21 @@ async function boot() {
     topbar.appendChild(rowSub);
     root.appendChild(topbar);
 
+    // グループ作り直し（familyClosed）バナー（常時表示で入り直しを見落とさない）
+    const closedBanner = el('div', 'closed-banner');
+    closedBanner.hidden = true;
+    const closedHead = el('div', 'closed-banner-msg');
+    closedHead.appendChild(iconEl('warn', 18));
+    const closedMsgText = el('span', '', '');
+    closedHead.appendChild(closedMsgText);
+    const closedActs = el('div', 'closed-banner-actions');
+    const closedRejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+    closedRejoinBtn.type = 'button';
+    closedActs.appendChild(closedRejoinBtn);
+    closedBanner.appendChild(closedHead);
+    closedBanner.appendChild(closedActs);
+    root.appendChild(closedBanner);
+
     // 取り残され疑い（maybeStranded）バナー（起動時／変化時に2択・session内「このまま使う」で閉じる）
     let strandedDismissed = false;
     const strandedBanner = el('div', 'stranded-banner');
@@ -374,6 +399,21 @@ async function boot() {
     strandedBanner.appendChild(strHead);
     strandedBanner.appendChild(strActs);
     root.appendChild(strandedBanner);
+
+    // アプリ（TWA）の橋が死んだ時の案内（押すと閉じる・ボタンなし・同じ起動の間は1回だけ）。アプリの外には橋が無いので出ない
+    let bridgeBannerShown = false;
+    const bridgeBanner = el('div', 'stranded-banner bridge-banner');
+    bridgeBanner.hidden = true;
+    bridgeBanner.setAttribute('role', 'button');
+    bridgeBanner.tabIndex = 0;
+    const bridgeHead = el('div', 'stranded-banner-msg');
+    bridgeHead.appendChild(iconEl('warn', 18));
+    bridgeHead.appendChild(el('span', '', STR.sync.bridgeDead));
+    bridgeBanner.appendChild(bridgeHead);
+    const closeBridgeBanner = () => { bridgeBanner.hidden = true; };
+    bridgeBanner.addEventListener('click', closeBridgeBanner);
+    bridgeBanner.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeBridgeBanner(); } });
+    root.appendChild(bridgeBanner);
 
     // ============================================================
     // ワークスペース（左: 表示本体 / 右: 1枚パネル）
@@ -405,9 +445,14 @@ async function boot() {
       panel.openEditor({ date: state.selectedDate });
     });
 
+    const addBtn = el('button', 'add-fab');
+    addBtn.type = 'button';
+    addBtn.textContent = `＋ ${STR.addEvent}`;
+
     stage.appendChild(monthDow);
     stage.appendChild(calViewport);
     stage.appendChild(monthAgenda);
+    stage.appendChild(addBtn);
 
     const sidePanel = el('aside', 'side-panel');
     sidePanel.innerHTML = `
@@ -423,36 +468,11 @@ async function boot() {
     workspace.appendChild(sidePanel);
     root.appendChild(workspace);
 
-    // ============================================================
-    // 下部バー（同期状態 ＋ 予定を追加）
-    // ============================================================
-    const bottombar = el('footer', 'bottombar');
-    const syncEl = el('div', 'sync-status');
-    const syncDot = el('span', 'sync-dot');
-    const syncText = el('span', 'sync-text');
-    const syncActionBtn = el('button', 'kit-btn sync-action-btn', STR.sync.rejoinBtn);
-    syncActionBtn.type = 'button';
-    syncActionBtn.hidden = true;
-    const syncHelperBtn = el('button', 'kit-btn sync-helper-btn', STR.helper.barBtn);
-    syncHelperBtn.type = 'button';
-    syncHelperBtn.hidden = true;
-    syncEl.appendChild(syncDot);
-    syncEl.appendChild(syncText);
-    syncEl.appendChild(syncActionBtn);
-    syncEl.appendChild(syncHelperBtn);
-
+    // PC ヘルパー案内カード（左下フローティング）
     const helperDock = el('aside', 'helper-dock');
     helperDock.hidden = true;
     helperDock.setAttribute('aria-label', STR.helper.secHeading);
-
-    const addBtn = el('button', 'add-fab');
-    addBtn.type = 'button';
-    addBtn.textContent = `＋ ${STR.addEvent}`;
-
-    bottombar.appendChild(syncEl);
-    bottombar.appendChild(addBtn);
     root.appendChild(helperDock);
-    root.appendChild(bottombar);
 
     // ============================================================
     // Android 戻るボタン・閉じる・Esc 共通の履歴スタック
@@ -781,6 +801,10 @@ async function boot() {
       state.selectedDate = ds;
     }
 
+    closedRejoinBtn.onclick = () => {
+      closePopover();
+      panel.openRejoin();
+    };
     strRejoinBtn.onclick = () => {
       closePopover();
       panel.openRejoin();
@@ -793,27 +817,8 @@ async function boot() {
         updateMonthAgenda();
       }
     };
-    syncActionBtn.onclick = (e) => {
-      e.stopPropagation();
-      closePopover();
-      panel.openRejoin();
-    };
-    syncHelperBtn.onclick = (e) => {
-      e.stopPropagation();
-      closePopover();
-      helperDismissed = false;
-      panel.openHelperGuide();
-      renderHelperDock();
-    };
-    syncEl.onclick = () => {
-      const s = state.syncStatus;
-      if (s && (s.familyClosed || s.maybeStranded)) {
-        closePopover();
-        panel.openRejoin();
-      }
-    };
 
-    // ポップオーバー（年月ジャンプ）
+    // ポップオーバー（年月ジャンプ・同期状態）
     let activePopover = null;
     const popoverLayer = {
       kind: 'popover',
@@ -822,6 +827,7 @@ async function boot() {
           activePopover.remove();
           activePopover = null;
         }
+        syncLampBtn.setAttribute('aria-expanded', 'false');
       },
     };
     function closePopover() {
@@ -830,6 +836,7 @@ async function boot() {
         activePopover = null;
         layerStack.removeEntry(popoverLayer);
       }
+      syncLampBtn.setAttribute('aria-expanded', 'false');
     }
 
     const searchInlineLayer = {
@@ -846,13 +853,97 @@ async function boot() {
     }
 
     document.addEventListener('click', (e) => {
-      if (activePopover && !activePopover.contains(e.target) && !periodBtn.contains(e.target)) {
+      if (activePopover && !activePopover.contains(e.target) && !periodBtn.contains(e.target) && !syncLampBtn.contains(e.target)) {
         closePopover();
       }
       if (searchWrap.classList.contains('open') && !searchWrap.contains(e.target) && !searchInput.value.trim()) {
         collapseSearchInline();
       }
     });
+
+    function openSyncPopover() {
+      if (activePopover && activePopover.dataset.popKind === 'sync') {
+        closePopover();
+        return;
+      }
+      closePopover();
+      const pop = el('div', 'popover sync-popover');
+      pop.dataset.popKind = 'sync';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', STR.sync.statusTitle);
+      pop.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
+      function positionSyncPop() {
+        const r = syncLampBtn.getBoundingClientRect();
+        const pr = pop.getBoundingClientRect();
+        pop.style.top = Math.max(8, Math.min(window.innerHeight - pr.height - 8, r.bottom + 6)) + 'px';
+        pop.style.left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, r.right - pr.width)) + 'px';
+      }
+
+      function drawSyncPop() {
+        pop.textContent = '';
+        const s = state.syncStatus || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
+        const pres = syncStatusPresentation(s);
+
+        const head = el('div', 'sync-pop-head');
+        const dot = el('span', `sync-lamp-dot is-${pres.tone}`);
+        dot.setAttribute('aria-hidden', 'true');
+        head.appendChild(dot);
+        head.appendChild(el('span', 'sync-pop-title', STR.sync.statusTitle));
+        pop.appendChild(head);
+
+        const msgText = s.familyClosed
+          ? STR.sync.familyClosedBar(s.familyClosed.byName)
+          : s.maybeStranded
+            ? STR.sync.maybeStranded
+            : pres.text;
+        pop.appendChild(el('p', 'sync-pop-msg' + (pres.isWarn ? ' is-warn' : ''), msgText));
+
+        if (s.heldCount >= 1) {
+          pop.appendChild(el('p', 'sync-pop-sub', STR.sync.heldNotice(s.heldCount)));
+        }
+
+        const hasRejoin = pres.action === 'rejoin';
+        const showHelper = !isMobileUa && !hasRejoin && !!(state.helperStatus && state.helperStatus.needed);
+        if (hasRejoin || showHelper) {
+          const acts = el('div', 'sync-pop-actions');
+          if (hasRejoin) {
+            const rejoinBtn = el('button', 'kit-btn primary', STR.sync.rejoinBtn);
+            rejoinBtn.type = 'button';
+            rejoinBtn.onclick = () => {
+              closePopover();
+              panel.openRejoin();
+            };
+            acts.appendChild(rejoinBtn);
+          }
+          if (showHelper) {
+            const hBtn = el('button', 'kit-btn', STR.helper.barBtn);
+            hBtn.type = 'button';
+            hBtn.onclick = () => {
+              closePopover();
+              helperDismissed = false;
+              panel.openHelperGuide();
+              renderHelperDock();
+            };
+            acts.appendChild(hBtn);
+          }
+          pop.appendChild(acts);
+        }
+
+        if (pop.isConnected) positionSyncPop();
+      }
+
+      pop._refresh = drawSyncPop;
+      document.body.appendChild(pop);
+      drawSyncPop();
+      activePopover = pop;
+      syncLampBtn.setAttribute('aria-expanded', 'true');
+      layerStack.push(popoverLayer);
+    }
+
+    syncLampBtn.onclick = () => openSyncPopover();
 
     function openJumpPopover() {
       if (activePopover && activePopover.dataset.popKind === 'jump') {
@@ -1286,26 +1377,41 @@ async function boot() {
       });
     }
 
+    function renderClosedBanner() {
+      const s = state.syncStatus || {};
+      const show = Boolean(s.familyClosed);
+      const changed = closedBanner.hidden === show;
+      closedBanner.hidden = !show;
+      if (show) {
+        closedMsgText.textContent = STR.sync.familyClosedBar(s.familyClosed.byName);
+      }
+      return changed;
+    }
+
     function renderStrandedBanner() {
       const s = state.syncStatus || {};
       const show = Boolean(s.maybeStranded && !s.familyClosed && !strandedDismissed);
+      const changed = strandedBanner.hidden === show;
       strandedBanner.hidden = !show;
+      return changed;
     }
 
     function renderSyncBar() {
       const s = state.syncStatus || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
       const pres = syncStatusPresentation(s);
-      syncDot.className = pres.dotClass;
-      const showFamilyHint = !s.joining && !s.familyClosed && !s.maybeStranded && s.state === 'ok' && state.view === 'family';
-      const mainText = showFamilyHint ? STR.familyLongPressHint : pres.text;
-      syncText.textContent = mainText;
-      syncText.title = mainText;
-      syncText.classList.toggle('is-warn', !!pres.isWarn);
-      const hasRejoinAction = pres.action === 'rejoin';
-      syncActionBtn.hidden = !hasRejoinAction;
-      syncHelperBtn.hidden = isMobileUa || hasRejoinAction || !(state.helperStatus && state.helperStatus.needed);
-      syncEl.classList.toggle('is-clickable', hasRejoinAction);
-      renderStrandedBanner();
+      syncLampDot.className = `sync-lamp-dot is-${pres.tone}`;
+      syncLampBtn.dataset.syncTone = pres.tone;
+      syncLampBtn.setAttribute('aria-label', STR.sync.lampAria(pres.text));
+      syncLampBtn.title = pres.text;
+      const cChanged = renderClosedBanner();
+      const sChanged = renderStrandedBanner();
+      if (activePopover && activePopover.dataset.popKind === 'sync' && typeof activePopover._refresh === 'function') {
+        activePopover._refresh();
+      }
+      if ((cChanged || sChanged) && state.view === 'month') {
+        drawAllPanes();
+        updateMonthAgenda();
+      }
     }
 
     function isPortraitMonth() {
@@ -1502,6 +1608,15 @@ async function boot() {
     store.on('change', () => {
       refreshAll();
     });
+    store.on('bridge', (st) => {
+      if (st && st.dead) {
+        if (bridgeBannerShown) return;
+        bridgeBannerShown = true;
+        bridgeBanner.hidden = false;
+      } else {
+        bridgeBanner.hidden = true;       // 橋が戻った（新しい橋が開いた・返事が来た）
+      }
+    });
     store.on('sync', async (nextSync) => {
       state.syncStatus = nextSync || (await store.syncStatus());
       renderSyncBar();
@@ -1551,6 +1666,9 @@ async function boot() {
       resizeTimer = setTimeout(() => {
         fitPeriodLabel();
         updateMemberFilterEdges();
+        if (activePopover && activePopover.dataset.popKind === 'sync' && typeof activePopover._refresh === 'function') {
+          activePopover._refresh();
+        }
         if (state.view === 'month' || state.view === 'week' || wChanged) {
           drawAllPanes();
           updateMonthAgenda();

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 月のカレンダー。升目（曜日の行・日・予定の文字）は Render が置いた大きさで絵に描いて month_imgs に入れる。日の升目を押すとアプリがその日を開く（押す場所は絵の上に重ねる）・他を押すとアプリが開く。
-     頭は「‹ 11月 ›」（月送り）・他の月を見ている時だけ「今月」・頁から受け取った時刻。‹ › は 66dp×56dp 前後の押せる枠。
+     頭は「‹ 11月 ›」（月送り）・他の月を見ている時だけ「今月」・頁から受け取った時刻・↻（アプリを開いて同期する）。‹ › は 66dp×56dp 前後の押せる枠。
      頭の高さ（head_h の上の余白）・‹ › の幅・月の名前の幅は Render が置いた幅で書く（Android 12 以上は幅を直に、11 は余白で近づける）。
      字の大きさ・出す出さないは core/Month.head が決める。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -31,6 +31,9 @@
             <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <TextView android:id="@+id/status" android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:textColor="@color/w_muted" android:textSize="11sp" android:maxLines="1" android:layout_marginStart="12dp" />
+            <TextView android:id="@+id/refresh" android:layout_width="44dp" android:layout_height="match_parent" android:gravity="center"
+                android:layout_marginStart="12dp"
+                android:text="↻" android:textColor="@color/w_muted" android:textSize="19sp" android:contentDescription="@string/refresh" />
         </LinearLayout>
         <FrameLayout android:id="@+id/month_area" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
             android:layout_marginStart="6dp">

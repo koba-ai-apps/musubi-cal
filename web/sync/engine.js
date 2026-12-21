@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.9';
+export const APP_VERSION = '1.0.10';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -2267,20 +2267,132 @@ export function createEngine(env) {
     const meId = await getMeId();
     const old = ev.id ? await st.get('events', ev.id) : null;
     const base = old && !old.deleted ? old : null;
-    if (opt && (opt.occurrence || opt.date) && base && base.repeat && !base.of) return saveOccurrence(base, ev, opt, meId);
+    if (opt && opt.scope !== 'all' && (opt.occurrence || opt.date) && base && base.repeat && !base.of) return saveOccurrence(base, ev, opt, meId);
     const pickv = (k, d) => (ev[k] !== undefined ? ev[k] : (base && base[k] !== undefined ? base[k] : d));
-    const start = String(pickv('start', ''));
+    let start = String(pickv('start', ''));
+    let end = pickv('end', start);
+    // 「すべての日」で保存する時（opt.scope === 'all'・opt.occurrence＝開いた回）: 画面の start・end は開いた回のもの。
+    // 繰り返しの予定の開始日は、開いた回を動かした分だけ動かす（日付を変えなければ動かさない＝過去の回が消えない）
+    const newRepeat = C.normalizeRepeat(pickv('repeat', null));
+    const askAll = !!(opt && opt.scope === 'all' && typeof opt.occurrence === 'string' && base && base.repeat && !base.of);
+    // 開いた回が今の並びに無い（別の端末が先に並びを変えた）: 開始日を開いた回の日で上書きしないよう止める
+    if (askAll && !C.isOccurrence(base, opt.occurrence)) throw new Error('この予定は別の端末で変わったようです。開き直してから、もう一度直してください');
+    const opened = askAll ? opt.occurrence : null;
+    // 開いた回を「この日だけ」直してあれば、画面の中身はその直した回のもの。直した回は直した回のまま残し、画面で直した所（題・時刻・日など）だけその回にも写す
+    // （前の予定表の決めと同じ: 何も直さなければ記録は書き換えない）。繰り返しを無くす時は、その回が元の予定の1回になるので直した回は片付ける
+    const start0 = start, end0 = end;
+    const ovOpenedRec = opened ? await st.get('events', overrideId(base.id, opened)) : null;
+    const ovOpened = ovOpenedRec && !ovOpenedRec.deleted && !ovOpenedRec.cancel ? ovOpenedRec : null;
+    if (opened && newRepeat && /^\d{4}-\d{2}-\d{2}/.test(start) && /^\d{4}-\d{2}-\d{2}/.test(String(end))) {
+      const span = Math.max(0, C.dayNum(String(end).slice(0, 10)) - C.dayNum(start.slice(0, 10)));
+      // 画面の日付はその直した日（元の回の日とは限らない）。元の回の日に直して動かした分を数える（毎月・毎年は月と日で）
+      const shown = ovOpened ? String(ovOpened.start).slice(0, 10) : opened;
+      const moved = C.movedOpened(newRepeat, opened, shown, start.slice(0, 10));
+      const s0 = C.reanchorStart(base.start, base.repeat, newRepeat, opened, moved);
+      if (!s0) throw new Error('この日へは動かせません（動かした先の始まりの月に、その日がありません）');
+      end = C.addDaysIso(s0, span) + String(end).slice(10);
+      start = s0 + start.slice(10);
+    }
     const rec = sanitizeEvent({
       id: ev.id || 'ev-' + rndHex(6),
-      title: pickv('title', ''), allDay: pickv('allDay', false), start, end: pickv('end', start),
+      title: pickv('title', ''), allDay: pickv('allDay', false), start, end,
       members: pickv('members', []), color: pickv('color', null), memo: pickv('memo', ''), repeat: pickv('repeat', null),
       reminders: pickv('reminders', []), exclude: base ? base.exclude : [], deleted: false, updatedBy: meId,
       hlc: H.format(1, 0, 'x'),
     });
     rec.private = !!pickv('private', false);
+    // 並びが動く・変わる時の、この日だけ直した回・消した回の持ち越し（決めた扱いは planCarry）
+    let patch = null;
+    if (ovOpened && rec.repeat) {
+      const c = sanitizeEvent({ ...ovOpened, title: pickv('title', ''), allDay: pickv('allDay', false), start: start0, end: end0, members: pickv('members', []), color: pickv('color', null), memo: pickv('memo', ''), reminders: pickv('reminders', []) });
+      const key = (r) => JSON.stringify([r.title, r.allDay, r.start, r.end, r.members, r.color, r.memo, r.reminders]);
+      if (c && key(c) !== key(ovOpened)) patch = c;
+    }
+    const carry = base && base.repeat ? await planCarry(base, rec, opened, ovOpened && !rec.repeat ? ovOpened.id : null) : null;
+    if (carry) rec.exclude = carry.exclude;
     const full = await commit('ev', 'events', rec);
+    if (ovOpened && !rec.repeat) await commit('ev', 'events', { ...ovOpened, deleted: true, updatedBy: meId });
+    if (carry) await applyCarry(base, carry, meId, rec.private, patch);
+    if (patch && !(carry && [...carry.moves.map((m) => m.o), ...carry.standalone.map((s) => s.o), ...carry.drops].some((o) => o.id === patch.id))) {
+      await commit('ev', 'events', { ...patch, private: rec.private, updatedBy: meId }); // 動かない直した回: 画面で直した所だけ写す
+    }
+    // 自分だけの切り替え: 残った直した回・消した回も同じにする（共有→自分だけで中身が残らない・自分だけ→共有で直した回が隠れたままにならない）
+    if (base && base.repeat && !!base.private !== rec.private) {
+      for (const o of (await st.getAll('events')).filter((r) => r.of === base.id && !r.deleted && !!r.private !== rec.private)) await commit('ev', 'events', { ...o, private: rec.private, updatedBy: meId });
+    }
     fire('change', { type: 'event', id: full.id });
     return pubEvent(full);
+  }
+
+  /**
+   * 繰り返しの予定 old を rec に直す時の、この日だけ直した回（of~日付）・消した回・前の版の除外（exclude）の持ち越しの計画。何も動かさないなら null。
+   *  ・並びの形（種類・間隔・曜日・第n曜日）が同じで開始日が動く: 回に付いて動く（calendar.js の mapOccurrence）。日付が同じなら何もしない（題・時刻・色・終わりの日だけの直しも）
+   *  ・並びの形が変わる・繰り返しが無くなる: 新しい並びの回に当たる日の物はそのまま。当たらなくなった「この日だけ直した回」は独立した1回の予定にして残す（消えない）。当たらなくなった消した回・除外は捨てる
+   * opened＝開いた回の始まりの日（無ければ元の開始日）。前の回が新しい並びに無くなる（第n曜日の無い月へ動かす）時は Error
+   */
+  async function planCarry(old, rec, opened, skipId = null) {
+    const oS = String(old.start).slice(0, 10), nS = String(rec.start).slice(0, 10);
+    const same = !!rec.repeat && C.sameShape(old.repeat, rec.repeat, oS, nS);
+    if (same && oS === nS) return null;
+    const ovs = (await st.getAll('events')).filter((r) => r.of === old.id && !r.deleted && r.id !== skipId);
+    const excl = Array.isArray(old.exclude) ? old.exclude : [];
+    const mapOf = same ? (occ) => C.mapOccurrence(oS, nS, rec.repeat, occ)
+      : rec.repeat ? (occ) => (C.isOccurrence(rec, occ) ? occ : null)
+        : () => null;
+    if (same) { // 開いた回までの前の回（消した回は除く）が、動かした先に無くなるなら止める
+      const gone = new Set([...excl, ...ovs.filter((o) => o.cancel).map((o) => o.occ)]);
+      const upto = opened || oS;
+      const list = C.occurrenceStarts({ start: oS, end: oS, repeat: { ...old.repeat, until: null } }, C.dayNum(oS), C.dayNum(upto));
+      for (const n of list) {
+        const d = C.isoOf(n);
+        if (!gone.has(d) && mapOf(d) === null) throw new Error('この日へは動かせません（動かした先に、前の回の日が無くなります）');
+      }
+    }
+    if (!ovs.length && !excl.length) return null;
+    const moves = [], standalone = [], drops = [];
+    // 行き先が新しい並びの外（until の先・第n曜日の無い月）になる直した回は、動く先の日の独立した予定にして残す
+    const fits = (to) => !!to && C.isOccurrence(rec, to);
+    for (const o of ovs) {
+      const to = mapOf(o.occ);
+      if (to === o.occ) continue;
+      if (fits(to)) moves.push({ o, to });
+      else if (o.cancel) drops.push(o);
+      else standalone.push({ o, days: to ? C.dayNum(to) - C.dayNum(o.occ) : 0 });
+    }
+    const exclude = [...new Set(excl.map(mapOf).filter(fits))];
+    if (!moves.length && !standalone.length && !drops.length && exclude.length === excl.length && exclude.every((x, i) => x === excl[i])) return null;
+    return { moves, standalone, drops, exclude };
+  }
+
+  async function applyCarry(old, carry, meId, priv, patch) {
+    const same = (o) => !!patch && patch.id === o.id; // 開いた直した回: 画面で直した中身（日付もそのまま）にする
+    const shiftIso = (s, days) => C.addDaysIso(String(s).slice(0, 10), days) + String(s).slice(10);
+    const content = (o) => ({
+      title: o.title, allDay: o.allDay, members: o.members, color: o.color, memo: o.memo, reminders: o.reminders,
+      deleted: false, updatedBy: meId, hlc: H.format(1, 0, 'x'),
+    });
+    // 片付ける記録（削除の印）は、自分だけの予定の物（今・前のどちらかが自分だけ）なら中身を出さない形で送る
+    const tomb = (o) => ({ ...o, deleted: true, updatedBy: meId, private: !!(o.private || priv) });
+    const keep = new Set(carry.moves.map((m) => overrideId(old.id, m.to)));
+    for (const { o: o0, to } of carry.moves) {
+      const o = same(o0) ? patch : o0, days = same(o0) ? 0 : C.dayNum(to) - C.dayNum(o0.occ);
+      const rec = sanitizeEvent({ ...content(o), id: overrideId(old.id, to), of: old.id, occ: to, cancel: !!o.cancel, start: shiftIso(o.start, days), end: shiftIso(o.end, days) });
+      rec.private = !!priv;
+      await commit('ev', 'events', rec);
+    }
+    for (const o of [...carry.standalone.map((s) => s.o), ...carry.drops]) {
+      if (!keep.has(o.id)) await commit('ev', 'events', tomb(o));
+    }
+    for (const o of carry.moves.map((m) => m.o)) {
+      if (!keep.has(o.id)) await commit('ev', 'events', tomb(o));
+    }
+    // 独立した予定の id は元の直した回から決まる（2 台が同時に独立させても同じ id＝1 件にそろう。あとで別の直した回が同じ日になっても、版（hlc）が違うので上書きしない）
+    for (const { o: o0, days: d0 } of carry.standalone) {
+      const o = same(o0) ? patch : o0, days = same(o0) ? 0 : d0;
+      const rec = sanitizeEvent({ ...content(o), id: old.id + '~s~' + o0.occ + '~' + String(o0.hlc).replace(/[^0-9a-zA-Z]/g, ''), start: shiftIso(o.start, days), end: shiftIso(o.end, days), repeat: null });
+      rec.private = !!priv;
+      await commit('ev', 'events', rec);
+    }
   }
 
   async function saveOccurrence(base, ev, opt, meId) {

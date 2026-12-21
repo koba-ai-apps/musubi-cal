@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 一覧・今日の頭（題＝押すとアプリ・頁から受け取った時刻） -->
+<!-- 一覧・今日の頭（題＝押すとアプリ・頁から受け取った時刻・↻＝押すとアプリを開いて同期する） -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:minHeight="40dp" android:orientation="horizontal" android:gravity="center_vertical">
@@ -7,4 +7,6 @@
         android:textColor="@color/w_fg" android:textSize="15sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" />
     <TextView android:id="@+id/status" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:textColor="@color/w_muted" android:textSize="11sp" android:maxLines="1" android:layout_marginStart="4dp" />
+    <TextView android:id="@+id/refresh" android:layout_width="44dp" android:layout_height="40dp" android:gravity="center"
+        android:text="↻" android:textColor="@color/w_muted" android:textSize="18sp" android:contentDescription="@string/refresh" />
 </LinearLayout>

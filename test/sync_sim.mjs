@@ -7,6 +7,7 @@ import { createECDH, randomBytes } from 'node:crypto';
 import * as sm from './send.mjs';
 import { createEngine } from '../web/sync/engine.js';
 import { createMemoryStorage } from '../web/sync/storage.js';
+import * as C0 from '../web/sync/calendar.js';
 import * as G from '../web/sync/group-crypto.js';
 import * as H from '../web/sync/hlc.js';
 import * as I from '../web/sync/identity.js';
@@ -601,8 +602,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.9', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.9', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.10', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.10', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2363,7 +2364,8 @@ await t('57 同じ回を 2 台で直すと後の方が残り、負けた端末�
   await assert.rejects(a.page.saveEvent({ id: base.id, title: 'x' }, { occurrence: '2027-07-20' }), /その日は繰り返しの予定の回ではありません/);
   await a.page.saveEvent({ id: base.id, repeat: { freq: 'weekly', interval: 1, until: null, weekdays: [1] } });
   await settle(n);
-  assert.deepEqual(await titlesOn(c, '2027-07-15', '2027-07-26'), ['2027-07-19 残す*', '2027-07-26 習い事']);
+  // 回でなくなった日（木曜）の「この日だけ直した回」は消えず、独立した1回の予定（* の付かない）として残る（2026-12-21 から。前は黙って出なかった）
+  assert.deepEqual(await titlesOn(c, '2027-07-15', '2027-07-26'), ['2027-07-15 B の案', '2027-07-19 残す*', '2027-07-22 戻した', '2027-07-26 習い事']);
   await sameState([a, b, c]);
 });
 
@@ -2943,6 +2945,397 @@ await t('65 renameDevice: 前後の空白を取って付け直し、ほかの端
   const D = new Device(new Net(), 'D', {});
   await D.page.saveMember({ name: 'D', color: '#445566', isMe: true });
   await assert.rejects(D.page.renameDevice('Dのスマホ'), /まだグループに入っていません/);
+});
+
+// ---------- 2026-12-21: 全員が同時に宛先を失った時（中継役が居ない） ----------
+// 2026-12-18 の実機: 互いの古い宛先へ送って 410 → 他人の記録（新しい宛先）を回す道が無いと永久に送り合えない。
+// 3台のうち2台が同時に失う形は試験 60（3台目が中継する）で直っている。ここは「中継できる端末が1台も無い」形:
+//  ・2台だけの家族で2台が同時に失う ・3台全員が同時に失う（どちらも、会話の道が1本も残らない＝プロトコルだけでは戻せない）
+// 戻す手は、画面の［入り直す］（取り残された見込み maybeStranded が 12 時間後に立つ → 作り直す側が recreateFamily・もう片方が QR で rejoinWithQr）。
+/** 2台（A・B）の家族 */
+async function twoFamily() {
+  const n = new Net();
+  const a = await createFamily(n, 'A', '#2f6db5');
+  const { X: b } = await joinFamily(n, a, 'B', '#b4472f');
+  await settle(n);
+  return { net: n, A: a, B: b };
+}
+const knows = async (x, y) => (await x.storage.get('devices', await y.id())).sub.endpoint === (await y.page._ensureSelf()).sub.endpoint;
+/** devs の全員が同時に宛先を作り直し（全員の古い宛先が 410）、頁を開いて送り合ってみる */
+async function allLoseSubs(n, devs) {
+  T.ms += 60 * 60000;
+  for (const d of devs) expireSub(n, d);
+  await Promise.all(devs.map((d) => d.page.ensureSubscription()));
+  await settle(n);
+  for (const d of devs) await d.page.sync({ force: true });
+  await settle(n);
+  T.ms += 6 * 60000;
+  for (const d of devs) await d.page.onOpen();
+  await settle(n);
+}
+
+await t('66 2台（A・B）が同時に宛先を作り直すと、互いに 410 で戻せない（中継役が居ない）。12 時間後に取り残された見込みが両方に立ち、A が作り直して B が QR で入り直すと、また送り合える（予定は残る）', async () => {
+  const { net: n, A: a, B: b } = await twoFamily();
+  const before = await a.page.saveEvent(ev('同時に失う前の予定', 7)); await settle(n);
+  await allLoseSubs(n, [a, b]);
+  assert.equal(await knows(b, a), false, '【再現】B は A の新しい宛先を知らない');
+  assert.equal(await knows(a, b), false, '【再現】A は B の新しい宛先を知らない');
+  assert.deepEqual((await st(a)).unreachable, [await b.id()], 'A は B を「届かない」と覚えた');
+  assert.deepEqual((await st(b)).unreachable, [await a.id()], 'B は A を「届かない」と覚えた');
+  await a.page.saveEvent(ev('届かない間の A', 8)); await settle(n);
+  assert.equal((await b.page.events(dayStr(8), dayStr(8))).length, 0, '届かない（中継役が居ない）');
+  // 画面へ出す印: 12 時間まではまだ出さず、超えたら両方に立つ
+  assert.equal((await st(a)).maybeStranded, false, '12 時間たつまでは出さない');
+  T.ms += 13 * 3600000;
+  assert.equal((await st(a)).maybeStranded, true, 'A に取り残された見込み');
+  assert.equal((await st(b)).maybeStranded, true, 'B に取り残された見込み');
+  // 戻す手: A が作り直し（B へ close は 410 で届かない）、B が A の QR で入り直す
+  await recreate(a, []); await settle(n);
+  await rejoin(n, a, b);
+  assert.equal((await grp(a)).groupId, (await grp(b)).groupId, '同じ新しい家族');
+  assert.equal((await st(a)).maybeStranded, false); assert.equal((await st(b)).maybeStranded, false);
+  assert.ok((await b.page.events(dayStr(7), dayStr(8))).length >= 1, 'B の手元の予定は残る');
+  await a.page.saveEvent(ev('戻った後の A', 9)); await settle(n);
+  await b.page.saveEvent(ev('戻った後の B', 10)); await settle(n);
+  assert.equal((await b.page.events(dayStr(9), dayStr(9))).length, 1, 'A の予定が B に届く');
+  assert.equal((await a.page.events(dayStr(10), dayStr(10))).length, 1, 'B の予定が A に届く');
+  assert.ok((await a.page.events(dayStr(7), dayStr(7))).some((e) => e.id === before.id), '前の予定は残る');
+  await sameState([a, b]);
+});
+
+await t('66 続き: 3台とも同時に宛先を作り直しても中継できる端末が居ない。取り残された見込みが全員に立ち、A が作り直して B・C が QR で入り直すと戻る。1台だけ（C）が宛先を替えない時は C が中継してそろう', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  await allLoseSubs(n, [a, b, c]);
+  for (const [x, y] of [[a, b], [a, c], [b, a], [b, c], [c, a], [c, b]]) assert.equal(await knows(x, y), false, `【再現】${x.name} は ${y.name} の新しい宛先を知らない`);
+  T.ms += 13 * 3600000;
+  for (const d of [a, b, c]) assert.equal((await st(d)).maybeStranded, true, `${d.name} に取り残された見込み`);
+  await recreate(a, []); await settle(n);
+  await rejoin(n, a, b); await rejoin(n, a, c);
+  await a.page.saveEvent(ev('3台が戻った後の A', 8)); await settle(n);
+  await c.page.saveEvent(ev('3台が戻った後の C', 9)); await settle(n);
+  assert.equal((await c.page.events(dayStr(8), dayStr(8))).length, 1);
+  assert.equal((await b.page.events(dayStr(9), dayStr(9))).length, 1);
+  await sameState([a, b, c]);
+  // 比べる: 同じ形で C だけ替えない（C の頁は閉じていて、宛先は今のまま受けられる）なら、中継で戻る（試験 60）
+  const { net: n2, A: a2, B: b2, C: c2 } = await threeFamily();
+  c2.pageOpen = false;
+  T.ms += 60 * 60000;
+  expireSub(n2, a2); expireSub(n2, b2);
+  await Promise.all([a2.page.ensureSubscription(), b2.page.ensureSubscription()]); await settle(n2);
+  await a2.page.sync({ force: true }); await b2.page.sync({ force: true }); await settle(n2);
+  c2.pageOpen = true; T.ms += 6 * 60000; await c2.page.onOpen(); await settle(n2);
+  assert.ok(await knows(b2, a2) && await knows(a2, b2), '3台目が居れば互いの新しい宛先がそろう');
+});
+
+// ---------- 2026-12-21: 繰り返しの予定を「すべての日」で直した時の、この日だけ直した回・消した回の持ち越し ----------
+// 画面（panels.js）は、開いた回の中身（start・end はその回のもの）に repeat を付けて saveEvent し、opt に { scope: 'all', occurrence: 開いた回の日 } を渡す。
+// 決め（前の予定表 cal_store.py の 2026-11-08 と同じ考え）: 日付を変えない直しは何も動かさない／並びの形が同じで開始日が動くなら全部の回が付いて動く／
+// 並びの形が変わるなら、当たる回の記録だけそのまま・当たらない「この日だけ直した回」は独立した1回の予定で残し・当たらない消した回は捨てる。
+const WK = '2027-03-01'; // 月曜
+const wkDay = (k) => C0.addDaysIso(WK, k);
+/** 画面と同じ形の「すべての日」の保存: item（events() の1件）の中身に patch を重ねて、繰り返しも渡す。legacy＝opt 無し（前の版の画面） */
+async function uiAll(d, item, patch = {}, { legacy = false } = {}) {
+  const payload = { id: item.id, title: item.title, allDay: item.allDay, start: item.start, end: item.end, members: item.members, color: item.color, memo: item.memo, reminders: item.reminders, repeat: item.repeat, private: item.private, ...patch };
+  return d.page.saveEvent(payload, legacy ? undefined : { scope: 'all', occurrence: item.occurrence });
+}
+const occItem = async (d, id, occ) => (await d.page.events(C0.addDaysIso(occ, -1), C0.addDaysIso(occ, 3))).find((e) => e.id === id && e.occurrence === occ);
+/** id の回の並び（occurrence・直した回は *）と、独立した1回の予定（別の id・題）。from〜to */
+const shape = async (d, id, from = '2027-02-01', to = '2027-06-30') => (await d.page.events(from, to)).filter((e) => e.id === id).map((e) => e.occurrence + (e.overridden ? '*' : ''));
+const loose = async (d, id, from = '2027-02-01', to = '2027-06-30') => (await d.page.events(from, to)).filter((e) => e.id !== id).map((e) => `${e.date} ${e.title}`);
+/** 毎週月曜 10:00（3/1 から）・3/8 と 3/15 を直した（3/15 は題だけ・3/8 も題だけ）・3/22 を消した・4/12 を翌日 11:00 へ動かした */
+async function weeklySeries(extra = {}) {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const base = await a.page.saveEvent({ title: '毎週', allDay: false, start: WK + 'T10:00', end: WK + 'T11:00', members: [], reminders: [], repeat: { freq: 'weekly', interval: 1, until: null }, ...extra });
+  await settle(n);
+  const at = (k, h) => ({ start: wkDay(k) + 'T' + h + ':00', end: wkDay(k) + 'T' + (Number(h) + 1) + ':00' });
+  await a.page.saveEvent({ id: base.id, title: '3/8 だけ', ...at(7, '10') }, { occurrence: wkDay(7) });
+  await a.page.saveEvent({ id: base.id, title: '3/15 だけ', ...at(14, '10') }, { occurrence: wkDay(14) });
+  await a.page.deleteEvent(base.id, { occurrence: wkDay(21) });
+  await a.page.saveEvent({ id: base.id, title: '4/12 は翌日', ...at(43, '11') }, { occurrence: wkDay(42) });
+  await settle(n);
+  return { n, a, b, c, id: base.id };
+}
+const WEEKLY_BEFORE = ['2027-03-01', '2027-03-08*', '2027-03-15*', '2027-03-29', '2027-04-05', '2027-04-12*', '2027-04-19'];
+
+await t('67 すべての日: 題だけ直す（日付を変えない）なら、元の予定の開始日も直した回・消した回も動かず、過去の回も消えない（開いたのが後ろの回でも）', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  assert.deepEqual((await shape(a, id)).slice(0, 7), WEEKLY_BEFORE);
+  const recs = async () => JSON.stringify((await a.storage.getAll('events')).map((r) => [r.id, r.hlc]).sort());
+  const before = await recs();
+  const item = await occItem(a, id, wkDay(35)); // 4/5 を開いて「すべての日」で題だけ
+  await uiAll(a, item, { title: '毎週（題を直した）' }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, WK + 'T10:00', '開始日は動かない');
+  assert.deepEqual((await shape(b, id)).slice(0, 7), WEEKLY_BEFORE, '過去の回も直した回も消えた回もそのまま');
+  const after = JSON.parse(await recs()).filter(([i]) => i !== id), was = JSON.parse(before).filter(([i]) => i !== id);
+  assert.deepEqual(after, was, '直した回・消した回の記録は書き換えない');
+  assert.equal((await occItem(c, id, wkDay(0))).title, '毎週（題を直した）');
+  // 直した回（4/12 の回＝4/13 へ動かしてある）を開いて題だけ直しても、元の回の日がずれない
+  const ov = await occItem(a, id, wkDay(42));
+  assert.equal(ov.date, wkDay(43), '直した回は翌日に出る');
+  await uiAll(a, ov, { title: '毎週（直した回から）' }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, WK + 'T11:00', '時刻は画面の値のまま（直した回の時刻）');
+  assert.deepEqual((await shape(b, id)).slice(0, 7), WEEKLY_BEFORE, '直した回から開いても日付は動かない');
+  await sameState([a, b, c]);
+});
+
+await t('67 続き: opt の無い保存（前の版の画面）は今まで通り start を開始日にする。記録の無い繰り返しは、何も持ち越さずに今まで通り', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  const item = await occItem(a, id, wkDay(35));
+  await uiAll(a, item, {}, { legacy: true }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, wkDay(35) + 'T10:00', 'start がそのまま開始日');
+  await sameState([a, b, c]);
+  const e = await a.page.saveEvent({ title: '記録なし', allDay: true, start: WK, end: WK, repeat: { freq: 'weekly', interval: 1, until: null }, reminders: [] });
+  const before = (await a.storage.getAll('events')).length;
+  await uiAll(a, await occItem(a, e.id, wkDay(14)), { start: wkDay(15), end: wkDay(15) }); await settle(n);
+  assert.equal((await a.storage.getAll('events')).length, before, '直した回が無ければ記録は増えない');
+  assert.equal((await a.storage.get('events', e.id)).start, wkDay(1), '14日目を15日目へ → 開始日も1日動く');
+});
+
+await t('67 続き2: 開いた回を後ろへ1日動かす → 全部の回（過去も）・直した回・消した回が1日動く。前へ5日動かしても同じ。2台目・3台目も同じ結果', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  const item = await occItem(a, id, wkDay(35)); // 4/5
+  await uiAll(a, item, { start: wkDay(36) + 'T10:00', end: wkDay(36) + 'T11:00' }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, wkDay(1) + 'T10:00');
+  for (const d of [a, b, c]) {
+    assert.deepEqual((await shape(d, id)).slice(0, 7), ['2027-03-02', '2027-03-09*', '2027-03-16*', '2027-03-30', '2027-04-06', '2027-04-13*', '2027-04-20'], `${d.name}: 1 日ずれる`);
+    const moved = await occItem(d, id, wkDay(43));
+    assert.equal(moved.title, '4/12 は翌日'); assert.equal(moved.date, wkDay(44), '直した中身も1日動く');
+    assert.equal(moved.start, wkDay(44) + 'T11:00');
+    assert.ok(!(await shape(d, id)).includes('2027-03-23'), '消した回は動いた先でも消えたまま（3/23 は出ない）');
+    assert.deepEqual(await loose(d, id), [], '独立した予定は増えない');
+  }
+  assert.equal((await b.storage.get('events', id + '~' + wkDay(21))).deleted, true, '古い日付の消した回の記録は片付く');
+  await sameState([a, b, c]);
+  // 前へ 5 日（3/15 の回を 3/10 へ）
+  const x = await weeklySeries();
+  await uiAll(x.a, await occItem(x.a, x.id, wkDay(14)), { start: wkDay(9) + 'T10:00', end: wkDay(9) + 'T11:00' }); await settle(x.n);
+  for (const d of [x.a, x.b, x.c]) {
+    assert.deepEqual((await shape(d, x.id, '2027-02-01', '2027-04-30')).slice(0, 7), ['2027-02-24', '2027-03-03*', '2027-03-10*', '2027-03-24', '2027-03-31', '2027-04-07*', '2027-04-14'], `${d.name}: 前へ 5 日`);
+  }
+});
+
+await t('67 続き3: 間隔を 1→2 週ごとにする → 新しい並びに当たる直した回はそのまま・当たらない直した回は独立した1回の予定で残り・当たらない消した回は捨てる', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  await uiAll(a, await occItem(a, id, wkDay(14)), { repeat: { freq: 'weekly', interval: 2, until: null } }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, WK + 'T10:00', '3/15 は 3/1 の2週後＝開始日はそのまま（過去の回は消えない）');
+  for (const d of [a, b, c]) {
+    assert.deepEqual((await shape(d, id)).slice(0, 5), ['2027-03-01', '2027-03-15*', '2027-03-29', '2027-04-12*', '2027-04-26'], `${d.name}: 2 週ごと・当たる直した回は残る`);
+    assert.deepEqual((await loose(d, id, '2027-03-01', '2027-03-10')), ['2027-03-08 3/8 だけ'], `${d.name}: 当たらない 3/8 の直した回は独立した1回の予定になる`);
+  }
+  assert.equal((await a.storage.get('events', id + '~' + wkDay(21))).deleted, true, '当たらない消した回の記録は捨てる');
+  assert.equal((await a.storage.get('events', id + '~' + wkDay(7))).deleted, true, '直した回の古い記録は片付く（独立した予定へ移った）');
+  await sameState([a, b, c]);
+  // 2週ごとから間隔を戻しても、独立した予定は独立のまま（二重に出ない・消えない）
+  await uiAll(a, await occItem(a, id, wkDay(14)), { repeat: { freq: 'weekly', interval: 1, until: null } }); await settle(n);
+  assert.ok((await shape(a, id)).includes('2027-03-08'), '毎週に戻ると 3/8 の回がまた出る（直した回ではない）');
+  assert.deepEqual(await loose(a, id, '2027-03-01', '2027-03-10'), ['2027-03-08 3/8 だけ'], '独立した予定は残る');
+});
+
+await t('67 続き4: 間隔を変えた時の開始日は、開いた回に乗る新しい並びの、元の開始日以降で一番早い回（3/29 を開いて 3 週ごと → 3/8 から。元の 3/1 は 3 週ごとに乗らないので過去の回の一部は変わる）', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  await uiAll(a, await occItem(a, id, wkDay(28)), { repeat: { freq: 'weekly', interval: 3, until: null } }); await settle(n);
+  // 3/29（28日目）に乗る 3 週ごとで、3/1 以降の一番早い回 ＝ 28 - 21 = 7 日目（3/8）
+  assert.equal((await a.storage.get('events', id)).start.slice(0, 10), wkDay(7), '3/29 から 3 週ずつ戻って 3/8');
+  for (const d of [a, b, c]) assert.deepEqual((await shape(d, id)).slice(0, 4), ['2027-03-08*', '2027-03-29', '2027-04-19', '2027-05-10'], `${d.name}: 3 週ごと`);
+  await sameState([a, b, c]);
+});
+
+await t('67 続き5: 毎週→毎月（日付）に替える → 開いた回の日が毎月の日になり、当たらない直した回は独立した予定・消した回は捨てる。繰り返しを無くすと直した回は全部独立した予定になる', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  await uiAll(a, await occItem(a, id, wkDay(14)), { repeat: { freq: 'monthly', interval: 1, until: null } }); await settle(n);
+  assert.equal((await a.storage.get('events', id)).start, wkDay(14) + 'T10:00', '3/15 から毎月 15 日');
+  for (const d of [a, b, c]) {
+    assert.deepEqual((await shape(d, id)).slice(0, 4), ['2027-03-15*', '2027-04-15', '2027-05-15', '2027-06-15'], `${d.name}: 毎月 15 日`);
+    assert.deepEqual(await loose(d, id, '2027-03-01', '2027-04-30'), ['2027-03-08 3/8 だけ', '2027-04-13 4/12 は翌日'], `${d.name}: 当たらない直した回は独立した予定`);
+  }
+  await sameState([a, b, c]);
+  // 繰り返しを無くす（1回の予定にする）: 直した回は全部独立した予定・消した回は捨てる
+  const x = await weeklySeries();
+  await uiAll(x.a, await occItem(x.a, x.id, wkDay(35)), { repeat: null }); await settle(x.n);
+  for (const d of [x.a, x.b, x.c]) {
+    assert.deepEqual((await d.page.events('2027-02-01', '2027-06-30')).map((e) => `${e.date} ${e.title}`), ['2027-03-08 3/8 だけ', '2027-03-15 3/15 だけ', '2027-04-05 毎週', '2027-04-13 4/12 は翌日'], `${d.name}: 1回の予定と独立した予定`);
+  }
+  await sameState([x.a, x.b, x.c]);
+});
+
+await t('67 続き6: 毎月（日付）: 開いた回の日を変えなければ動かない（1/31 始まりの 2 月の回を開いても）。日を変えると月と日で動く。動かした先の始まりの月にその日が無いと止める。第5曜日の無い月へ動かす時も止める', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const m = await a.page.saveEvent({ title: '月末', allDay: true, start: '2027-01-31', end: '2027-01-31', repeat: { freq: 'monthly', interval: 1, until: null }, reminders: [] });
+  await a.page.saveEvent({ id: m.id, title: '3/31 だけ' }, { occurrence: '2027-03-31' });
+  await a.page.deleteEvent(m.id, { occurrence: '2027-04-30' });
+  await settle(n);
+  const feb = await occItem(a, m.id, '2027-02-28');
+  await uiAll(a, feb, { title: '月末（直した）' }); await settle(n);
+  assert.equal((await a.storage.get('events', m.id)).start, '2027-01-31', '2 月の 28 日を開いて題だけ → 開始日は 1/31 のまま（毎月 28 日にならない）');
+  assert.deepEqual((await shape(b, m.id, '2027-01-01', '2027-05-31')), ['2027-01-31', '2027-02-28', '2027-03-31*', '2027-05-31']);
+  // 3/31 の回を 3/30 へ → 毎月 30 日（1/30・2/28・3/30*）。直した回・消した回も付いて動く
+  await uiAll(a, await occItem(a, m.id, '2027-03-31'), { start: '2027-03-30', end: '2027-03-30' }); await settle(n);
+  assert.equal((await a.storage.get('events', m.id)).start, '2027-01-30');
+  assert.deepEqual((await shape(c, m.id, '2027-01-01', '2027-05-31')), ['2027-01-30', '2027-02-28', '2027-03-30*', '2027-05-30'], '4/30 の消した回は同じ回（4/30）のまま');
+  // 2/28 を開いて 3/1 へ動かす → 開始日は 1/31 + 1 か月… 2 月に 31 日は無い → 止める（何も変わらない）
+  const before = JSON.stringify(await a.storage.getAll('events'));
+  await assert.rejects(uiAll(a, await occItem(a, m.id, '2027-02-28'), { start: '2027-03-31', end: '2027-03-31' }), /動かせません/);
+  assert.equal(JSON.stringify(await a.storage.getAll('events')), before, '止めた時は何も書かない');
+  await sameState([a, b, c]);
+  // 第5火曜（毎月）: 1 か月後ろへ動かすと、前の回（3/30）の動かした先の月（4 月）に第5火曜が無い → 止める（過去の回が消えるので）
+  const q = await a.page.saveEvent({ title: '第5火', allDay: true, start: '2027-03-30', end: '2027-03-30', repeat: { freq: 'monthly', interval: 1, until: null, nth: 5, weekday: 2 }, reminders: [] });
+  await settle(n);
+  assert.deepEqual((await shape(a, q.id, '2027-03-01', '2027-09-30')), ['2027-03-30', '2027-06-29', '2027-08-31']);
+  await assert.rejects(uiAll(a, await occItem(a, q.id, '2027-08-31'), { start: '2027-09-07', end: '2027-09-07' }), /動かせません/);
+  assert.equal((await a.storage.get('events', q.id)).start, '2027-03-30', '止めた時は何も変わらない');
+  await uiAll(a, await occItem(a, q.id, '2027-08-31'), { start: '2027-09-07', end: '2027-09-07', repeat: { freq: 'monthly', interval: 1, until: null, nth: 1, weekday: 2 } }); await settle(n);
+  assert.equal((await a.storage.get('events', q.id)).start, '2027-04-06', '並びの形が変わる（第5→第1火曜）なら、元の始まり（3/30）以降で新しい並びに乗る一番早い回（4/6）から並べ直す');
+});
+
+await t('67 続き7: 前の版が残した除外（exclude）の日も、回に付いて動く（当たらなくなれば捨てる）。自分だけの予定の直した回は、独立した予定になっても自分だけのまま', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const e = await a.page.saveEvent({ title: '毎日', allDay: true, start: WK, end: WK, repeat: { freq: 'daily', interval: 1, until: null }, reminders: [] });
+  await a.storage.update('events', e.id, (r) => ({ ...r, exclude: [wkDay(3), wkDay(10)] })); // 前の版の「この日だけ消す」
+  await uiAll(a, await occItem(a, e.id, wkDay(5)), { start: wkDay(6), end: wkDay(6) }); await settle(n);
+  assert.deepEqual((await a.storage.get('events', e.id)).exclude, [wkDay(4), wkDay(11)], '除外の日も 1 日動く');
+  assert.ok(!(await shape(a, e.id, wkDay(0), wkDay(12))).includes(wkDay(4)));
+  await uiAll(a, await occItem(a, e.id, wkDay(5)), { repeat: { freq: 'weekly', interval: 1, until: null } }); await settle(n);
+  assert.deepEqual((await a.storage.get('events', e.id)).exclude, [wkDay(4), wkDay(11)].filter((d) => C0.isOccurrence({ start: wkDay(1), repeat: { freq: 'weekly', interval: 1, until: null } }, d)), '毎週にすると当たる除外だけ残る');
+  const p = await a.page.saveEvent({ title: '秘密', allDay: true, start: WK, end: WK, repeat: { freq: 'weekly', interval: 1, until: null }, reminders: [], private: true });
+  await a.page.saveEvent({ id: p.id, title: '秘密の直し' }, { occurrence: wkDay(7) });
+  await uiAll(a, await occItem(a, p.id, wkDay(14)), { repeat: { freq: 'monthly', interval: 1, until: null } }); await settle(n);
+  const mine = (await a.page.events(wkDay(5), wkDay(9))).find((x) => x.title === '秘密の直し');
+  assert.ok(mine && mine.private === true && !mine.overridden, '独立した予定も自分だけ');
+  assert.ok(!JSON.stringify(await b.storage.getAll('events')).includes('秘密の直し'), 'B の保存に中身は無い');
+});
+
+// ---------- 2026-12-21 査読（Antigravity）の指摘 7 件の確かめ ----------
+const ovRec = async (d, id, occ) => d.storage.get('events', id + '~' + occ);
+const leaks = async (d, text) => JSON.stringify(await d.storage.getAll('events')).includes(text);
+
+await t('68-1 自分だけ（private）: 「すべての日」で自分だけにすると、直した回・消した回・動かした先・独立した予定も自分だけになる（他の端末の保存に中身が残らない）。共有へ戻すと全部共有に戻る', async () => {
+  // (a) 日付も形も変えず自分だけにする
+  const { n, a, b, c, id } = await weeklySeries();
+  assert.ok(await leaks(b, '3/15 だけ'), '準備: 共有のうちは B に中身がある');
+  await uiAll(a, await occItem(a, id, wkDay(35)), { private: true }); await settle(n);
+  assert.equal((await ovRec(a, id, wkDay(14))).private, true, '直した回も自分だけ');
+  assert.equal((await ovRec(a, id, wkDay(21))).private, true, '消した回も自分だけ');
+  for (const d of [b, c]) { assert.ok(!(await leaks(d, '3/15 だけ')) && !(await leaks(d, '4/12 は翌日')), `${d.name}: 直した回の中身が残らない`); }
+  // (b) 共有へ戻す（B は直した回を受け取れる）
+  await uiAll(a, await occItem(a, id, wkDay(35)), { private: false }); await settle(n);
+  assert.equal((await ovRec(a, id, wkDay(14))).private, false);
+  assert.equal((await occItem(b, id, wkDay(14))).title, '3/15 だけ', '共有に戻ると B にも直した回が出る');
+  // (c) 日付を動かしながら自分だけにする → 動かした先も、独立した予定も自分だけ
+  const x = await weeklySeries();
+  await uiAll(x.a, await occItem(x.a, x.id, wkDay(35)), { start: wkDay(36) + 'T10:00', end: wkDay(36) + 'T11:00', private: true }); await settle(x.n);
+  assert.equal((await ovRec(x.a, x.id, wkDay(15))).private, true, '動かした先の直した回も自分だけ');
+  assert.ok(!(await leaks(x.b, '3/15 だけ')), '動かした先の中身も B に出ない');
+  const y = await weeklySeries();
+  await uiAll(y.a, await occItem(y.a, y.id, wkDay(14)), { repeat: { freq: 'weekly', interval: 2, until: null }, private: true }); await settle(y.n);
+  const lone = (await y.a.storage.getAll('events')).filter((r) => r.title === '3/8 だけ' && !r.of && !r.deleted);
+  assert.equal(lone.length, 1); assert.equal(lone[0].private, true, '独立した予定も自分だけ');
+  assert.ok(!(await leaks(y.b, '3/8 だけ')), '独立した予定の中身も B に出ない');
+});
+
+await t('68-2 開いた回が「この日だけ直した回」だった時: 繰り返しを無くしても 1 件だけ・題を直せばその回にも反映・月をまたぐ動かしでも日がずれない', async () => {
+  // 重複: 3/15 の直した回を開いて「繰り返しなし」
+  const { n, a, b, c, id } = await weeklySeries();
+  await uiAll(a, await occItem(a, id, wkDay(14)), { repeat: null, title: '3/15 を単発に' }); await settle(n);
+  for (const d of [a, b, c]) assert.equal((await d.page.events(wkDay(14), wkDay(14))).filter((e) => e.date === wkDay(14)).length, 1, `${d.name}: 3/15 は 1 件`);
+  // 未反映: 直した回を開いて題を直す → その回にも新しい題が出る（他の回にも）
+  const x = await weeklySeries();
+  await uiAll(x.a, await occItem(x.a, x.id, wkDay(14)), { title: '全部の新しい題' }); await settle(x.n);
+  for (const d of [x.a, x.b, x.c]) {
+    assert.equal((await occItem(d, x.id, wkDay(14))).title, '全部の新しい題', `${d.name}: 開いた回にも反映`);
+    assert.equal((await occItem(d, x.id, wkDay(0))).title, '全部の新しい題');
+    assert.equal((await occItem(d, x.id, wkDay(7))).title, '3/8 だけ', 'ほかの直した回はそのまま残る');
+  }
+  // 月をまたぐ: 毎月 15 日（1/15 から）の 2/15 を 3/1 へ直してあり、それを開いて 4/1 へ → 1 か月後ろ（日は 15 のまま）
+  const y = await threeFamily();
+  const m = await y.A.page.saveEvent({ title: '毎月15日', allDay: true, start: '2027-01-15', end: '2027-01-15', repeat: { freq: 'monthly', interval: 1, until: null }, reminders: [] });
+  await y.A.page.saveEvent({ id: m.id, title: '2/15 は 3/1', start: '2027-03-01', end: '2027-03-01' }, { occurrence: '2027-02-15' });
+  await settle(y.net);
+  const ov = (await y.A.page.events('2027-03-01', '2027-03-01')).find((e) => e.id === m.id);
+  assert.equal(ov.occurrence, '2027-02-15');
+  await uiAll(y.A, ov, { start: '2027-04-01', end: '2027-04-01' }); await settle(y.net);
+  assert.equal((await y.A.storage.get('events', m.id)).start, '2027-02-15', '31 日の差を足さず、1 か月後ろの 2/15 から');
+});
+
+await t('68-3 毎週の曜日つき: 画面が付ける weekdays と元の予定（weekdays 無し）は同じ形・1 つの曜日を動かすと全部が付いて動く。複数曜日で同じ週の別の曜日へ直しても並びは動かない（雪崩れない）・週ごとの移動は付いて動く', async () => {
+  // (a) 画面は weekdays を付ける。月曜の 4/5 を火曜の 4/6 へ（曜日が 1 つなので weekdays も [2] になる）→ 全部が 1 日動く
+  const { n, a, b, c, id } = await weeklySeries();
+  await uiAll(a, await occItem(a, id, wkDay(35)), { start: wkDay(36) + 'T10:00', end: wkDay(36) + 'T11:00', repeat: { freq: 'weekly', interval: 1, until: null, weekdays: [2] } }); await settle(n);
+  for (const d of [a, b, c]) {
+    assert.deepEqual((await shape(d, id)).slice(0, 7), ['2027-03-02', '2027-03-09*', '2027-03-16*', '2027-03-30', '2027-04-06', '2027-04-13*', '2027-04-20'], `${d.name}: 曜日つきでも直した回・消した回が付いて動く`);
+    assert.deepEqual(await loose(d, id), [], '独立した予定は増えない');
+  }
+  // (a2) 題だけ（weekdays [1] を付けて）→ 何も動かない
+  const x = await weeklySeries();
+  await uiAll(x.a, await occItem(x.a, x.id, wkDay(35)), { title: '題だけ', repeat: { freq: 'weekly', interval: 1, until: null, weekdays: [1] } }); await settle(x.n);
+  assert.deepEqual((await shape(x.b, x.id)).slice(0, 7), WEEKLY_BEFORE);
+  assert.deepEqual(await loose(x.b, x.id), []);
+  // (b) 月・水: 同じ週の別の曜日（月→水）へ直しても曜日の決まりが同じなら並びは動かない。1 週後ろへなら全部 1 週動く
+  const { net: n2, A: a2, B: b2 } = await threeFamily();
+  const wd = { freq: 'weekly', interval: 1, until: null, weekdays: [1, 3] };
+  const m = await a2.page.saveEvent({ title: '月水', allDay: true, start: wkDay(0), end: wkDay(0), repeat: wd, reminders: [] });
+  await a2.page.saveEvent({ id: m.id, title: '水曜だけ' }, { occurrence: wkDay(9) });
+  await a2.page.deleteEvent(m.id, { occurrence: wkDay(14) });
+  await settle(n2);
+  const before = (await shape(a2, m.id)).slice(0, 8);
+  assert.deepEqual(before, ['2027-03-01', '2027-03-03', '2027-03-08', '2027-03-10*', '2027-03-17', '2027-03-22', '2027-03-24', '2027-03-29']);
+  await uiAll(a2, await occItem(a2, m.id, wkDay(7)), { start: wkDay(9), end: wkDay(9) }); await settle(n2);   // 3/8（月）を 3/10（水）へ
+  assert.deepEqual((await shape(b2, m.id)).slice(0, 8), before, '同じ決まりの別の曜日へは動かない');
+  assert.equal((await a2.storage.get('events', m.id)).start, wkDay(0));
+  await uiAll(a2, await occItem(a2, m.id, wkDay(7)), { start: wkDay(14), end: wkDay(14) }); await settle(n2); // 3/8（月）を 3/15（月）へ＝1 週後ろ
+  assert.equal((await a2.storage.get('events', m.id)).start, wkDay(7));
+  assert.deepEqual((await shape(b2, m.id)).slice(0, 7), ['2027-03-08', '2027-03-10', '2027-03-15', '2027-03-17*', '2027-03-24', '2027-03-29', '2027-03-31'].map((s) => s), '全部が 1 週動く（直した回は 3/17 の水曜・消した回は 3/22 の月曜）');
+});
+
+await t('68-4 同時編集: 2 台が同じ直した回を同時に独立した予定にしても 1 件だけ（元の直した回から決まる ID）。開いた回が見つからない（別の端末で並びが変わった）時は、開始日を書き換えずに止める', async () => {
+  const { n, a, b, c, id } = await weeklySeries();
+  n.hold = [];
+  await uiAll(a, await occItem(a, id, wkDay(14)), { repeat: { freq: 'weekly', interval: 2, until: null } });
+  await uiAll(b, await occItem(b, id, wkDay(14)), { repeat: { freq: 'weekly', interval: 2, until: null } });
+  await n.release(); await settle(n);
+  await sameState([a, b, c]);
+  for (const d of [a, b, c]) assert.equal((await d.storage.getAll('events')).filter((r) => r.title === '3/8 だけ' && !r.of && !r.deleted).length, 1, `${d.name}: 独立した予定は 1 件`);
+  // 開いた回が今の並びに無い（別の端末が先に並びを変えた）
+  const x = await weeklySeries();
+  await assert.rejects(x.a.page.saveEvent({ id: x.id, title: 'x', start: wkDay(36) + 'T10:00', end: wkDay(36) + 'T11:00', repeat: { freq: 'weekly', interval: 1, until: null } }, { scope: 'all', occurrence: wkDay(36) }), /開き直して/);
+  assert.equal((await x.a.storage.get('events', x.id)).start, WK + 'T10:00', '開始日はそのまま');
+});
+
+await t('68-5 毎月 31 日・毎年 2/29 を、切り詰められた回（2/28）から月・年だけ動かしても、決まりの日を縮めない（動かせないと止める）。日を自分で変えた時は、その日が新しい決まりになる', async () => {
+  const { net: n, A: a } = await threeFamily();
+  const m = await a.page.saveEvent({ title: '月末', allDay: true, start: '2027-01-31', end: '2027-01-31', repeat: { freq: 'monthly', interval: 1, until: null }, reminders: [] });
+  await settle(n);
+  await assert.rejects(uiAll(a, await occItem(a, m.id, '2027-02-28'), { start: '2027-03-28', end: '2027-03-28' }), /動かせません/);
+  assert.equal((await a.storage.get('events', m.id)).start, '2027-01-31', '毎月 28 日にならない');
+  await uiAll(a, await occItem(a, m.id, '2027-03-31'), { start: '2027-03-30', end: '2027-03-30' }); await settle(n); // 日を変えた（31→30）
+  assert.equal((await a.storage.get('events', m.id)).start, '2027-01-30', '日を変えた時は、その日が新しい決まり');
+  const y = await a.page.saveEvent({ title: 'うるう日', allDay: true, start: '2024-02-29', end: '2024-02-29', repeat: { freq: 'yearly', interval: 1, until: null }, reminders: [] });
+  await assert.rejects(uiAll(a, await occItem(a, y.id, '2026-02-28'), { start: '2027-02-28', end: '2027-02-28' }), /動かせません/);
+  assert.equal((await a.storage.get('events', y.id)).start, '2024-02-29', '毎年 2/28 にならない');
+});
+
+await t('68-6 until のある繰り返しを後ろへ動かすと、until を超える先へ動く直した回は独立した予定で残り（消えない）、消した回は捨てる', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const d = await a.page.saveEvent({ title: '毎日', allDay: true, start: WK, end: WK, repeat: { freq: 'daily', interval: 1, until: wkDay(9) }, reminders: [] });
+  await a.page.saveEvent({ id: d.id, title: '8 日目の直し' }, { occurrence: wkDay(8) });
+  await settle(n);
+  await uiAll(a, await occItem(a, d.id, wkDay(2)), { start: wkDay(5), end: wkDay(5) }); await settle(n);   // 3 日後ろへ（until はそのまま）
+  assert.equal((await a.storage.get('events', d.id)).start, wkDay(3));
+  const out = (await b.page.events(wkDay(0), wkDay(30))).filter((e) => e.title === '8 日目の直し');
+  assert.equal(out.length, 1, '直した回は消えない');
+  assert.equal(out[0].date, wkDay(11), '3 日動いた先（until の外）の独立した予定として残る');
+  assert.ok(!out[0].overridden && out[0].id !== d.id);
+});
+
+await t('68-7 毎月第5曜日: 開始月に第5曜日が無い月へ動かしても、回の並びは正しい（開始日は月の初めになるが、並びの計算の起点にだけ使う）', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const nth = { freq: 'monthly', interval: 1, until: null, nth: 5, weekday: 1 };
+  const m = await a.page.saveEvent({ title: '第5月曜', allDay: true, start: '2026-03-30', end: '2026-03-30', repeat: nth, reminders: [] });
+  await a.page.deleteEvent(m.id, { occurrence: '2026-03-30' });
+  await settle(n);
+  await uiAll(a, await occItem(a, m.id, '2026-06-29'), { start: '2026-08-31', end: '2026-08-31' }); await settle(n);
+  const got = (await b.page.events('2026-01-01', '2026-12-31')).filter((e) => e.id === m.id).map((e) => e.occurrence);
+  assert.deepEqual(got, ['2026-06-29', '2026-08-31', '2026-11-30'], '第5月曜のある月だけ（日付で決まる並びなので、動かしても 6/29 は第5月曜のまま）');
+  assert.equal((await a.storage.get('events', m.id)).start, '2026-05-01', '開始月（5 月）に第5月曜は無いので月の初め＝並びの起点だけに使う');
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

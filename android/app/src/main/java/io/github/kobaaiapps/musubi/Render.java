@@ -95,6 +95,14 @@ final class Render {
         return PendingIntent.getActivity(c, (int) d.toEpochDay(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    /**
+     * ↻: 頁に同期してもらう（サーバーが無いので、頁が予定表の写しを橋で渡し直す＝頭の時刻が新しくなる）。Refresh が、頁が生きていれば橋で sync-now を送って
+     * 頁を前に出さず黙って済ませ、そうでなければ（頁が無い・10 秒来ない）アプリを開いて今日の日を開く道（読み込み直す）へ落ちる。
+     */
+    static PendingIntent refresh(Context c) {
+        return PendingIntent.getActivity(c, 0x5e1f, new Intent(c, Refresh.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     /** 月のカレンダーの ‹（-1）・›（+1）・今月（0）。ウィジェットごと・向きごとに別の PendingIntent（data で分ける）。 */
     private static PendingIntent monthStep(Context c, int id, int delta) {
         Intent i = new Intent(c, MonthStep.class).setAction(MonthStep.ACTION)
@@ -110,6 +118,7 @@ final class Render {
         rv.setTextViewText(R.id.hd, title);
         rv.setOnClickPendingIntent(R.id.hd, day == null ? open(c) : open(c, day));
         rv.setTextViewText(R.id.status, stamp(c));
+        rv.setOnClickPendingIntent(R.id.refresh, refresh(c));
     }
 
     /** 頭の右の小さい字＝頁から最後に受け取った時刻（今日なら「9:30」・前の日なら「12/19 9:30」）。まだ無ければ空。 */
@@ -331,6 +340,8 @@ final class Render {
         rv.setOnClickPendingIntent(R.id.back, monthStep(c, id, 0));
         rv.setViewVisibility(R.id.back, hd.back ? View.VISIBLE : View.GONE);
         rv.setViewVisibility(R.id.status, hd.status ? View.VISIBLE : View.GONE);
+        rv.setViewVisibility(R.id.refresh, hd.refresh ? View.VISIBLE : View.GONE);
+        rv.setOnClickPendingIntent(R.id.refresh, refresh(c));
         rv.setTextViewText(R.id.status, stamp(c));
         Feed g = f != null ? f : Feed.unread(today);       // まだ何も受け取っていない＝升目は薄く日付だけ
         float gw = Math.max(40, w - 16), gh = Math.max(40, h - 8 - hd.rowH);    // 余白（左10・右6・下8）と頭（48 か 56）を引いた升目の場所

@@ -206,5 +206,75 @@ await t('通知の本文の日時: 同じ日・日をまたぐ・終日・何日
   assert.ok(!/T\d\d:\d\d|Z\b|\d{4}-\d\d-\d\d/.test(C.noticeWhen('2026-12-16T22:32', '2026-12-16T23:32', false)), 'ISO の形を含まない');
 });
 
+
+// ---- 「すべての日」で繰り返しを直す時の、並びの動かし方と回の写し（2026-12-21） ----
+await t('reanchorStart: 日付を変えなければ動かさない・同じ形なら開いた回を動かした分だけ（毎日・毎週は日数・毎月は月と日・毎年は年）・形が変われば開いた回に乗る一番早い回', () => {
+  const wk = { freq: 'weekly', interval: 1, until: null };
+  assert.equal(C.reanchorStart('2027-03-01T10:00', wk, wk, '2027-04-05', '2027-04-05'), '2027-03-01', '日付が同じなら元の開始日のまま');
+  assert.equal(C.reanchorStart('2027-03-01', wk, wk, '2027-04-05', '2027-04-06'), '2027-03-02');
+  assert.equal(C.reanchorStart('2027-03-01', wk, wk, '2027-03-15', '2027-03-10'), '2027-02-24');
+  const mo = { freq: 'monthly', interval: 1, until: null };
+  assert.equal(C.reanchorStart('2027-01-31', mo, mo, '2027-02-28', '2027-02-28'), '2027-01-31', '2/28 に切り詰められた回を開いても 31 日のまま');
+  assert.equal(C.reanchorStart('2027-01-31', mo, mo, '2027-03-31', '2027-03-30'), '2027-01-30');
+  assert.equal(C.reanchorStart('2027-01-31', mo, mo, '2027-02-28', '2027-03-31'), null, '動かした先の 2 月に 31 日が無い');
+  const ye = { freq: 'yearly', interval: 1, until: null };
+  assert.equal(C.reanchorStart('2024-02-29', ye, ye, '2027-02-28', '2027-03-01'), '2024-03-01');
+  assert.equal(C.reanchorStart('2024-02-29', ye, ye, '2027-02-28', '2028-02-29'), null, '動かした先の年に 2/29 が無い');
+  const nth = { freq: 'monthly', interval: 1, until: null, nth: 5, weekday: 2 };
+  assert.equal(C.reanchorStart('2027-03-30', nth, nth, '2027-08-31', '2027-09-07'), '2027-04-01', '動かした先の月に第5火曜が無い時は月の初め（mapOccurrence が止める）');
+  // 形が変わる
+  assert.equal(C.reanchorStart('2027-03-01', wk, { ...wk, interval: 2 }, '2027-03-15', '2027-03-15'), '2027-03-01');
+  assert.equal(C.reanchorStart('2027-03-01', wk, { ...wk, interval: 3 }, '2027-03-29', '2027-03-29'), '2027-03-08');
+  assert.equal(C.reanchorStart('2027-03-01', wk, mo, '2027-03-15', '2027-03-15'), '2027-03-15');
+  assert.equal(C.reanchorStart('2027-03-20', wk, { ...wk, interval: 2 }, '2027-03-27', '2027-03-13'), '2027-03-13', '元の始まりより前へ動かした時は動かした日');
+  assert.equal(C.reanchorStart('2027-03-01', wk, null, '2027-03-15', '2027-03-15'), '2027-03-15', '繰り返しが無くなる時は動かした日');
+});
+
+await t('mapOccurrence: 同じ形で開始日が動いた時の、元の回の行き先（毎日・毎週は番号・曜日つきの毎週は並びの番号・毎月は月・毎年は年）。回の無い月・年は null', () => {
+  const wk = { freq: 'weekly', interval: 2, until: null };
+  assert.equal(C.mapOccurrence('2027-03-01', '2027-03-02', wk, '2027-03-15'), '2027-03-16');
+  assert.equal(C.mapOccurrence('2027-03-01', '2027-03-02', wk, '2027-03-08'), null, '並びに乗らない日');
+  assert.equal(C.mapOccurrence('2027-03-01', '2027-03-02', wk, '2027-02-22'), null, '開始より前');
+  const wd = { freq: 'weekly', interval: 1, until: null, weekdays: [1, 3] };
+  assert.equal(C.mapOccurrence('2027-03-01', '2027-03-08', wd, '2027-03-10'), '2027-03-17', '月・水の 2 番目＝水曜は 1 週後ろの水曜');
+  const mo = { freq: 'monthly', interval: 1, until: null };
+  assert.equal(C.mapOccurrence('2027-01-31', '2027-01-30', mo, '2027-02-28'), '2027-02-28');
+  assert.equal(C.mapOccurrence('2027-01-31', '2027-01-30', mo, '2027-03-31'), '2027-03-30');
+  const nth = { freq: 'monthly', interval: 1, until: null, nth: 5, weekday: 2 };
+  assert.equal(C.mapOccurrence('2027-03-30', '2027-04-01', nth, '2027-03-30'), null, '4 月に第5火曜は無い');
+  assert.equal(C.mapOccurrence('2027-03-30', '2027-06-01', nth, '2027-03-30'), '2027-06-29');
+  const ye = { freq: 'yearly', interval: 2, until: null };
+  assert.equal(C.mapOccurrence('2024-02-29', '2024-03-01', ye, '2026-02-28'), '2026-03-01');
+  assert.equal(C.mapOccurrence('2024-02-29', '2024-03-01', ye, '2025-02-28'), null, '2 年ごとの並びに乗らない年');
+  assert.ok(C.sameShape(wk, { ...wk, until: '2030-01-01' }), '終わりの日は形に含めない');
+  assert.ok(!C.sameShape(wk, { ...wk, interval: 1 }));
+  assert.ok(!C.sameShape(null, null));
+});
+
+
+await t('査読の直し（2026-12-21）: 曜日つきの毎週の形・直した回を開いた時の動かした分・日を変えない月（年）の移動・形が変わる時の曜日つき毎週の最初の回', () => {
+  const wk = { freq: 'weekly', interval: 1, until: null };
+  assert.ok(C.sameShape(wk, { ...wk, weekdays: [1] }, '2027-03-01', '2027-03-01'), '曜日の無い毎週＝開始日の曜日');
+  assert.ok(C.sameShape(wk, { ...wk, weekdays: [2] }, '2027-03-01', '2027-03-02'), '月曜1つ→火曜1つで開始日も1日動いた形は同じ形');
+  assert.ok(!C.sameShape(wk, { ...wk, weekdays: [2] }, '2027-03-01', '2027-03-01'), '開始日が動かないのに曜日だけ変わったら別の形');
+  assert.ok(!C.sameShape(wk, { ...wk, weekdays: [2] }), '開始日が無ければ今まで通り（曜日の有無で別）');
+  const wd = { ...wk, weekdays: [1, 3] };
+  assert.equal(C.reanchorStart('2027-03-01', wd, wd, '2027-03-08', '2027-03-10'), '2027-03-01', '同じ週の別の曜日へは動かさない');
+  assert.equal(C.reanchorStart('2027-03-01', wd, wd, '2027-03-08', '2027-03-15'), '2027-03-08', '1週後ろへは動かす');
+  assert.equal(C.reanchorStart('2027-03-01', wk, { ...wk, weekdays: [2] }, '2027-04-05', '2027-04-06'), '2027-03-02');
+  // 毎日（日曜 2/28 始まり）の水曜 3/17 を開いて「毎週 月・水」に → 元の始まり以降で一番早い回は 3/1（月曜）。開いた回と同じ水曜の 3/3 から始めない
+  assert.equal(C.reanchorStart('2027-02-28', { freq: 'daily', interval: 1, until: null }, { ...wk, weekdays: [1, 3] }, '2027-03-17', '2027-03-17'), '2027-03-01');
+  const mo = { freq: 'monthly', interval: 1, until: null };
+  assert.equal(C.reanchorStart('2027-01-31', mo, mo, '2027-02-28', '2027-03-28'), null, '2/28 に切り詰められた回の月だけ動かしても決まりの 31 日を縮めない');
+  assert.equal(C.reanchorStart('2027-01-15', mo, mo, '2027-02-15', '2027-03-15'), '2027-02-15');
+  const ye = { freq: 'yearly', interval: 1, until: null };
+  assert.equal(C.reanchorStart('2024-02-29', ye, ye, '2026-02-28', '2027-02-28'), null, '毎年 2/29 を 2/28 の年だけ動かしても縮めない');
+  assert.equal(C.reanchorStart('2024-02-29', ye, ye, '2028-02-29', '2029-02-28'), '2025-02-28', '日を変えたら、その日が決まり');
+  assert.equal(C.movedOpened(mo, '2027-02-15', '2027-03-01', '2027-04-01'), '2027-03-15', '直した回（3/1）を 4/1 へ＝1 か月後ろ・日は 15 のまま');
+  assert.equal(C.movedOpened(wk, '2027-03-08', '2027-03-09', '2027-03-12'), '2027-03-11', '毎週は日数');
+  assert.equal(C.movedOpened(mo, '2027-02-15', '2027-02-15', '2027-03-20'), '2027-03-20', '直していない回は画面の日のまま');
+  assert.equal(C.mapOccurrence('2027-03-01', '2027-03-02', { ...wk, weekdays: [2] }, '2027-03-15'), '2027-03-16', '曜日つき毎週の回は開始日が動いた日数のまま');
+});
+
 console.log(`\n${pass} 通過 / ${fail} 失敗`);
 process.exit(fail ? 1 : 0);

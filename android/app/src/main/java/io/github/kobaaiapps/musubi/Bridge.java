@@ -109,6 +109,64 @@ final class Bridge {
         return launchAt == 0;
     }
 
+    /**
+     * このプロセスが開いた頁（TWA）が、橋も開き読み込みも終わったまま生きている（頁は task の中で下に居る）。Main が「開くだけ」の呼ばれ方で来た時に、
+     * 頁を片付けて開き直さず、そのまま前に出すかを決めるのに使う。橋が開いていない頁（頼み直しの最中・開かなかった）は生きているとみなさない
+     * ＝開き直して橋を作り直す（アイコンを押せば直る）。
+     */
+    boolean pageAlive() {
+        return launchAt != 0 && twa != null && session != null && channelReady && navSinceLaunch;
+    }
+
+    /** 頁を開く頼みを出してから、橋が開くまで「読み込み中」とみなす長さ（これを過ぎても開かなければ、開き直してよい）。 */
+    private static final long LOADING_KEEP_MS = 15000;
+    /** 同じ頁を「そのまま前に出した」後、この間にもう一度押されたら、今出ている頁は使えないとみなして開き直す。 */
+    private static final long REOPEN_TAP_MS = 8000;
+    private long keptAt;
+
+    /**
+     * アイコン・日の付かないウィジェット・通知で開かれた時（Main が頁の上に作られた時）、下の頁をそのまま前に出してよいか。
+     *  - 読み込み中の頁（頼みを出して 15 秒以内で橋がまだ）: 出す（潰して開き直すと、遅い Chrome では何度でも最初から）
+     *  - 橋が開いて頁の読み込みも終わった頁（pageAlive）: 出す。ただし前に「そのまま出した」から 8 秒以内にまた押されたら、今出ている頁は使えない
+     *    （Chrome のタブだけ落ちた・別のサイトへ移った・エラーの画面）とみなして開き直す＝復旧の道
+     *  - それ以外（前のプロセスの頁・橋が開かなかった頁）: 出さない（片付けて開き直す）
+     */
+    boolean keepPage() {
+        long now = SystemClock.elapsedRealtime();
+        if (launchAt != 0 && twa != null && (!channelReady || !navSinceLaunch) && now - launchAt < LOADING_KEEP_MS) return true;
+        if (!pageAlive()) return false;
+        if (keptAt != 0 && now - keptAt < REOPEN_TAP_MS) {
+            keptAt = 0;
+            return false;
+        }
+        keptAt = now;
+        return true;
+    }
+
+    /**
+     * ウィジェットの ↻: 頁が生きていて橋が開いていれば、頁へ {type:'sync-now'} を送る（頁を前に出さず・読み込み直さない）。送れたら true。
+     * 頁がこの頼みを知らない（古い頁）時は何も起きない＝呼び手（Refresh）が10秒待って、アプリを開く道へ落ちる。
+     */
+    boolean syncNow() {
+        if (!pageAlive()) return false;
+        try {
+            return session.postMessage("{\"type\":\"sync-now\"}", null) == androidx.browser.customtabs.CustomTabsService.RESULT_SUCCESS;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 頁の読み込みが終わった時に1回だけ呼ぶ（Main が「見えていない間に頼みが通った」時に、閉じてよいか見るため）。 */
+    private Runnable pageLoadedCb;
+
+    void whenPageLoaded(Runnable r) {
+        pageLoadedCb = r;
+    }
+
+    void dropPageLoaded(Runnable r) {
+        if (pageLoadedCb == r) pageLoadedCb = null;
+    }
+
     /** TWA を開いている途中か（開く頼みを出してから、Chrome が頁を出す所まで進むまで）。Main が開き直しを無視するのに使う。 */
     boolean isLaunching() {
         long since = SystemClock.elapsedRealtime() - launchAt;
@@ -189,6 +247,7 @@ final class Bridge {
         retryPending = false;
         resultState = 0;
         launching = true;
+        keptAt = 0;
         // どの道（「起動した」が来ない・頁が読み込まれない・session が取れない…）でも、最後に必ず結果の行を出す
         main.postDelayed(() -> {
             if (g != gen || resultState != 0) return;
@@ -429,6 +488,9 @@ final class Bridge {
         public void onNavigationEvent(int navigationEvent, @Nullable Bundle extras) {
             if (navigationEvent != NAVIGATION_FINISHED) return;
             navSinceLaunch = true;
+            Runnable cb = pageLoadedCb;
+            pageLoadedCb = null;
+            if (cb != null) cb.run();
             // 頁を読み込み直すたびに橋も作り直し（頁は最初の連絡の port を取り直す）
             channelReady = false;
             retries = 0;

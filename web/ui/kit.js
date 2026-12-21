@@ -330,21 +330,22 @@ export function renderQrSvg(qrText, sizePx = 240) {
   return box;
 }
 
-// SyncStatus の表示用ドット種別とテキスト
+// SyncStatus の表示用ドット種別・ランプ色（ok / sending / offline / warn）とテキスト
 export function syncStatusPresentation(s) {
   const st = s || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
   if (st.joining === 'rejected') {
-    return { dotClass: 'sync-dot offline', text: STR.sync.joiningRejected, isWarn: false, action: null };
+    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningRejected, isWarn: true, action: null };
   }
   if (st.joining === 'expired') {
-    return { dotClass: 'sync-dot offline', text: STR.sync.joiningExpired, isWarn: false, action: null };
+    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningExpired, isWarn: true, action: null };
   }
   if (st.joining === 'waiting') {
-    return { dotClass: 'sync-dot sending', text: STR.sync.joiningWaiting, isWarn: false, action: null };
+    return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.joiningWaiting, isWarn: false, action: null };
   }
   if (st.familyClosed) {
     return {
       dotClass: 'sync-dot offline',
+      tone: 'warn',
       text: STR.sync.familyClosedBar(st.familyClosed.byName),
       isWarn: true,
       action: 'rejoin',
@@ -353,19 +354,21 @@ export function syncStatusPresentation(s) {
   if (st.maybeStranded) {
     return {
       dotClass: 'sync-dot sending',
+      tone: 'warn',
       text: STR.sync.maybeStrandedBar,
       isWarn: false,
       action: 'rejoin',
     };
   }
   if (st.state === 'sending') {
-    return { dotClass: 'sync-dot sending', text: STR.sync.sending(st.pendingCount || 0), isWarn: false, action: null };
+    return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.sending(st.pendingCount || 0), isWarn: false, action: null };
   }
   if (st.state === 'offline') {
-    return { dotClass: 'sync-dot offline', text: STR.sync.offline(st.pendingCount || 0), isWarn: false, action: null };
+    return { dotClass: 'sync-dot offline', tone: 'offline', text: STR.sync.offline(st.pendingCount || 0), isWarn: false, action: null };
   }
   return {
     dotClass: 'sync-dot',
+    tone: 'ok',
     text: STR.sync.ok(formatRelativeTime(st.lastReceivedAt)),
     isWarn: false,
     action: null,

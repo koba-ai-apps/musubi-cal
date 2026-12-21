@@ -40,6 +40,8 @@ import {
 import { appendDayEventCards } from './views.js';
 
 const AUTO_UPDATE_KEY = 'tsunagu.autoCheckUpdate';
+/** 不具合・ご要望を送る先（公開リポジトリの新しい issue の画面） */
+const FEEDBACK_ISSUE_URL = 'https://github.com/koba-ai-apps/musubi-cal/issues/new';
 
 function buildSmartScreenSvg() {
   const wrap = el('div', 'helper-ss-wrap');
@@ -793,10 +795,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             if (isThisOnly) {
               saved = await store.saveEvent(basePayload, { occurrence: event.occurrence });
             } else {
+              // 開いた回の日を渡す（繰り返しの開始日を、開いた回を動かした分だけ動かす・日付を変えなければ動かさない）
               saved = await store.saveEvent(Object.assign(basePayload, {
                 repeat: rep,
                 private: form.private,
-              }));
+              }), event && event.occurrence ? { scope: 'all', occurrence: event.occurrence } : undefined);
             }
             note(STR.toastSaved);
             await refresh();
@@ -1744,6 +1747,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         };
         updRow.appendChild(updBtn);
         appCard.appendChild(updRow);
+
+        // 不具合・ご要望: GitHub の新しい issue の画面を、版と端末の種類を書き入れた形で開く（送るには GitHub のアカウントが要る・2026-12-21）
+        addNavRow(appCard, STR.set.feedbackRow, STR.set.feedbackRowSub, async () => {
+          let ver = STR.appVersionFallback;
+          try { const info = typeof store.appInfo === 'function' ? await store.appInfo() : null; if (info && info.version) ver = info.version; } catch (_) { /* 版が分からなくても開く */ }
+          const body = STR.set.feedbackBody(ver, navigator.userAgent || '');
+          const url = FEEDBACK_ISSUE_URL + '?title=' + encodeURIComponent(STR.set.feedbackTitle) + '&body=' + encodeURIComponent(body);
+          window.open(url, '_blank', 'noopener');
+        });
 
         const autoUpd = localStorage.getItem(AUTO_UPDATE_KEY) !== '0';
         appCard.appendChild(makeSwitchRow({
