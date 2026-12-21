@@ -393,7 +393,8 @@ public final class Updater {
                 s.fsync(out);
             }
             Intent done = new Intent(c, Done.class).setAction(Done.action(c));
-            PendingIntent cb = PendingIntent.getBroadcast(c, sid, done, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent cb = PendingIntent.getBroadcast(c, sid, done, PendingIntent.FLAG_UPDATE_CURRENT
+                    | (android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));   // FLAG_MUTABLE は API 31 から（Android 11 には無い）
             waitingAt = android.os.SystemClock.elapsedRealtime();
             waiting = sid;   // 1.28（査読 R6 軽微7）: commit より先（Done が先に来ても下ろせる）
             s.commit(cb.getIntentSender());

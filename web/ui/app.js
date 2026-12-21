@@ -101,6 +101,26 @@ function saveView(vk) {
   } catch (_) {}
 }
 
+/**
+ * 起動の URL の ?d=YYYY-MM-DD（ホーム画面のウィジェットで押した日）を読み、URL から外す（開き直しや共有に残さない・他の値と # は残す）。
+ * 日付として読めない値・存在しない日は無視（null）。外す処理は読めない値でもする。
+ */
+function takeLaunchDay() {
+  try {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.has('d')) return null;
+    const v = u.searchParams.get('d');
+    u.searchParams.delete('d');
+    history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return null;
+    const y = Number(v.slice(0, 4));
+    if (y < 1970 || y > 2100 || iso(parseIso(v)) !== v) return null;
+    return v;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function boot() {
   const store = window.Store;
   const root = document.getElementById('app');
@@ -745,16 +765,21 @@ async function boot() {
         onRequestBack: () => layerStack.requestBack(),
       },
       jumpToDate: (ds) => {
-        const parsed = parseIso(ds);
-        state.curDate = state.view === 'year'
-          ? new Date(parsed.getFullYear(), 0, 1)
-          : state.view === 'month'
-            ? new Date(parsed.getFullYear(), parsed.getMonth(), 1)
-            : startOfWeek(parsed);
-        state.selectedDate = ds;
+        placeOnDate(ds);
         loadAndRender({ keepCache: true });
       },
     });
+
+    // 今の表示でその日を含む所（月ならその月・年ならその年・他はその週）を開く日にして、その日を選ぶ（描き直しは呼ぶ側）
+    function placeOnDate(ds) {
+      const parsed = parseIso(ds);
+      state.curDate = state.view === 'year'
+        ? new Date(parsed.getFullYear(), 0, 1)
+        : state.view === 'month'
+          ? new Date(parsed.getFullYear(), parsed.getMonth(), 1)
+          : startOfWeek(parsed);
+      state.selectedDate = ds;
+    }
 
     strRejoinBtn.onclick = () => {
       closePopover();
@@ -1534,7 +1559,15 @@ async function boot() {
     });
 
     renderMemberFilter();
+    // ホーム画面のウィジェットで押した日（起動の URL の ?d=）: 最初の描き直しの前にその日へ移る。リストならその日の所まで送る
+    const launchDay = takeLaunchDay();
+    if (launchDay) placeOnDate(launchDay);
     await loadAndRender();
+    if (launchDay && state.view === 'list') {
+      const groups = Array.from(calPanes[1].el.querySelectorAll('[data-list-date]'));
+      const hit = groups.find((g) => g.dataset.listDate >= launchDay);    // その日に予定が無ければ、次に予定のある日
+      if (hit) hit.scrollIntoView({ block: 'start' });
+    }
     maybeOpenPickSelf(state.syncStatus);
     checkHelperStatus({ recheck: false });
   }

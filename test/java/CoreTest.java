@@ -3,6 +3,7 @@ import java.time.LocalTime;
 import java.util.List;
 
 import io.github.kobaaiapps.musubi.core.Colors;
+import io.github.kobaaiapps.musubi.core.DayLink;
 import io.github.kobaaiapps.musubi.core.Feed;
 import io.github.kobaaiapps.musubi.core.Json;
 import io.github.kobaaiapps.musubi.core.Month;
@@ -496,6 +497,30 @@ public class CoreTest {
         eq("", Msg.typeOf("壊れた"), "壊れた連絡は空");
         eq("", Msg.typeOf(null), "null は空");
 
+        // 押した日を開く（ウィジェット → Main → 頁）: 日付は厳密に読み、開く住所は起動の URL から作り直す
+        eq(LocalDate.of(2026, 12, 21), DayLink.parse("2026-12-21"), "DayLink: 日付");
+        for (String bad : new String[]{null, "", "2026-1-1", "20261221", "2026-12-21x", " 2026-12-21", "2026-12-2", "2026-02-29", "2026-13-01", "2026-12-32",
+                "1969-12-31", "2101-01-01", "9999-01-01", "\uff12\uff10\uff12\uff16-12-21", "2026/12/21", "abcd-ef-gh"})
+            eq(null, DayLink.parse(bad), "DayLink: 読めない値は null " + bad);
+        eq(LocalDate.of(2028, 2, 29), DayLink.parse("2028-02-29"), "DayLink: うるう日");
+        eq("https://example.com/?d=2026-12-21", DayLink.url("https://example.com/", LocalDate.of(2026, 12, 21)), "DayLink: 住所に日を付ける");
+        eq("https://example.com/a/?x=1&d=2026-12-21", DayLink.url("https://example.com/a/?x=1", LocalDate.of(2026, 12, 21)), "DayLink: 問い合わせがあれば & で足す");
+        eq("https://example.com/?d=2026-12-21", DayLink.url("https://example.com/#top", LocalDate.of(2026, 12, 21)), "DayLink: # 以降は付けない");
+        eq(LocalDate.of(2026, 12, 21), DayLink.dayOf("https://example.com/?d=2026-12-21"), "DayLink: 住所から日付");
+        eq(LocalDate.of(2026, 12, 21), DayLink.dayOf("https://example.com/?x=1&d=2026-12-21&y=2"), "DayLink: ほかの値があっても読む");
+        eq(LocalDate.of(2026, 12, 21), DayLink.dayOf("https://example.com/?d=2026-12-21&d=2026-12-22"), "DayLink: 最初の d");
+        eq(null, DayLink.dayOf("https://example.com/"), "DayLink: 問い合わせが無ければ null");
+        eq(null, DayLink.dayOf("https://example.com/?d=abc"), "DayLink: 壊れた値は null");
+        eq(null, DayLink.dayOf("https://example.com/?dd=2026-12-21"), "DayLink: d で始まる別の名前は読まない");
+        eq(null, DayLink.dayOf("https://example.com/?x=1#d=2026-12-21"), "DayLink: # の後ろは読まない");
+        eq(null, DayLink.dayOf("not a uri ?d=2026-12-21"), "DayLink: 住所でない物は null");
+        eq(null, DayLink.dayOf(null), "DayLink: null は null");
+        eq(null, DayLink.dayOf("https://example.com/?d=2026-12-21" + "a".repeat(3000)), "DayLink: 長すぎる住所は読まない");
+        eq("https://example.com/?d=2026-12-21", DayLink.target("https://example.com/", "https://evil.example/x?d=2026-12-21"),
+                "DayLink: 開く住所は起動の URL から作り直す（渡された住所の host・道は使わない）");
+        eq("https://example.com/", DayLink.target("https://example.com/", "https://evil.example/x?d=abc"), "DayLink: 壊れた日は起動の URL のまま");
+        eq("https://example.com/", DayLink.target("https://example.com/", null), "DayLink: 住所が無ければ起動の URL のまま");
+
         if (a.length > 0) {
             udColors(a[0]);
             manifest(a[0]);
@@ -642,6 +667,10 @@ public class CoreTest {
                     eq(false, a.hasAttributeNS(ns, x), "xml/" + d + " に 31 以上だけの " + x + " を書かない");
                     eq(true, b.hasAttributeNS(ns, x) == !"previewLayout".equals(x), "xml-v31/" + d + " の " + x);
                 }
+                // ウィジェットを選ぶ時の見本の絵（Android 11 は previewImage だけ・12 以上も同じ絵＝previewLayout は使わない）。絵は test/preview/make-previews.sh で撮る
+                String pv = "@drawable/pv_" + (d.startsWith("next") ? "next" : d.substring(2, d.length() - 4));
+                eq(pv, a.getAttributeNS(ns, "previewImage"), d + ": 見本の絵（Android 11）");
+                eq(pv, b.getAttributeNS(ns, "previewImage"), d + ": 見本の絵（Android 12 以上）");
                 eq(PKG + ".WSet", a.getAttributeNS(ns, "configure"), d + ": 置いた直後の設定の画面（Android 11）");
                 eq(PKG + ".WSet", b.getAttributeNS(ns, "configure"), d + ": 設定の画面（Android 12 以上）");
                 eq(true, a.getAttributeNS(ns, "widgetFeatures").contains("reconfigurable") && !a.getAttributeNS(ns, "widgetFeatures").contains("configuration_optional"),

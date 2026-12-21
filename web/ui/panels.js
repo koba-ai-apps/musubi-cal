@@ -390,7 +390,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
         // 競合（同時編集で上書きされた時）
         if (ev.conflict) {
-          const who = (byId[ev.conflict.by] && byId[ev.conflict.by].name) || '家族';
+          const who = (byId[ev.conflict.by] && byId[ev.conflict.by].name) || 'メンバー';
           const when = formatRelativeTime(ev.conflict.at);
           const box = el('div', 'conflict-box');
           const msg = el('div', 'conflict-msg');

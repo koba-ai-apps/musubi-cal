@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.kobaaiapps.musubi.core.Colors;
+import io.github.kobaaiapps.musubi.core.DayLink;
 import io.github.kobaaiapps.musubi.core.Feed;
 import io.github.kobaaiapps.musubi.core.Month;
 import io.github.kobaaiapps.musubi.core.Opts;
@@ -62,7 +63,7 @@ final class Render {
         RemoteViews rv;
         switch (kind) {
             case NEXT: rv = next(c, f, today, now, opts, o); break;
-            case MONTH: rv = month(c, f, today, opts, o, id); break;
+            case MONTH: rv = month(c, f, today, opts, o, id, preview); break;
             default: rv = list(c, kind, f, today, opts, o, preview, id); break;
         }
         // 地の透け具合: 地の絵の濃さ（色は明暗に付いてくる）。不透明の時も毎回書く
@@ -77,10 +78,21 @@ final class Render {
 
     // ---- 押した時
 
-    /** 押すとアプリ（頁）を開く。日付を指して開く事はまだしない。 */
+    /** 押すとアプリ（頁）を開く。 */
     static PendingIntent open(Context c) {
         Intent i = new Intent(c, Main.class);
         return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** 日を押した時に Main へ渡す住所（起動 URL に ?d=YYYY-MM-DD・頁がその日を開く・core/DayLink）。 */
+    static Uri dayUrl(Context c, LocalDate d) {
+        return Uri.parse(DayLink.url(c.getString(R.string.start_url), d));
+    }
+
+    /** 押すとアプリを開いて、その日を表示する。日ごとに別の PendingIntent（住所が違う）。 */
+    static PendingIntent open(Context c, LocalDate d) {
+        Intent i = new Intent(Intent.ACTION_VIEW, dayUrl(c, d)).setClass(c, Main.class);
+        return PendingIntent.getActivity(c, (int) d.toEpochDay(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     /** 月のカレンダーの ‹（-1）・›（+1）・今月（0）。ウィジェットごと・向きごとに別の PendingIntent（data で分ける）。 */
@@ -93,9 +105,10 @@ final class Render {
 
     // ---- 部品
 
-    private static void head(Context c, RemoteViews rv, String title) {
+    /** day＝頭が日を表す時（今日の予定の「今日 12/21(月)」）はその日を開く・無ければアプリを開くだけ。 */
+    private static void head(Context c, RemoteViews rv, String title, LocalDate day) {
         rv.setTextViewText(R.id.hd, title);
-        rv.setOnClickPendingIntent(R.id.hd, open(c));
+        rv.setOnClickPendingIntent(R.id.hd, day == null ? open(c) : open(c, day));
         rv.setTextViewText(R.id.status, stamp(c));
     }
 
@@ -171,7 +184,7 @@ final class Render {
             h.setViewVisibility(id, id == which ? View.VISIBLE : View.GONE);
         h.setTextViewText(which, t);
         sp(h, which, 14, o);
-        h.setOnClickFillInIntent(R.id.row, new Intent());
+        h.setOnClickFillInIntent(R.id.row, new Intent().setData(dayUrl(c, r.day.date)));
         return h;
     }
 
@@ -194,14 +207,14 @@ final class Render {
             sp(r, R.id.time, narrow ? 11 : 12, o);
             sp(r, R.id.title, 14, o);
         }
-        r.setOnClickFillInIntent(R.id.row, new Intent());
+        r.setOnClickFillInIntent(R.id.row, new Intent().setData(dayUrl(c, d)));
         return r;
     }
 
     private static RemoteViews list(Context c, int kind, Feed f, LocalDate today, Bundle opts, Opts o, boolean preview, int id) {
         boolean big = kind == TODAY, narrow = !big && Month.narrowList(width(opts));
         RemoteViews rv = new RemoteViews(c.getPackageName(), preview ? R.layout.w_list_pv : R.layout.w_list);
-        head(c, rv, big ? Plan.label(today, today) : c.getString(R.string.app_name));
+        head(c, rv, big ? Plan.label(today, today) : c.getString(R.string.app_name), big ? today : null);
         sp(rv, R.id.empty, 14, o);
         if (f == null) {
             rv.setViewVisibility(R.id.list, View.GONE);
@@ -217,7 +230,7 @@ final class Render {
         rv.setViewVisibility(R.id.empty, empty ? View.VISIBLE : View.GONE);
         if (empty) {
             rv.setTextViewText(R.id.empty, first.unread ? c.getString(R.string.unread) : c.getString(R.string.empty_today));
-            rv.setOnClickPendingIntent(R.id.empty, open(c));
+            rv.setOnClickPendingIntent(R.id.empty, open(c, today));
         }
         if (preview) {
             rv.removeAllViews(R.id.list);
@@ -263,6 +276,7 @@ final class Render {
             return rv;
         }
         LocalDate d = e.date.isBefore(today) ? today : e.date;
+        rv.setOnClickPendingIntent(android.R.id.background, open(c, d));      // 押すとその予定の日（続いている予定は今日）を開く
         String when = Plan.until(e, today, now);
         String t = Plan.timeText(e, d, true);
         rv.setInt(R.id.bar, "setColorFilter", Colors.argb(Plan.colorOf(f, e)));
@@ -279,7 +293,7 @@ final class Render {
 
     // ---- 月のカレンダー（升目は Canvas で絵に描く＝置いた大きさで字・行数を変える・core/Month）
 
-    private static RemoteViews month(Context c, Feed f, LocalDate today, Bundle opts, Opts o, int id) {
+    private static RemoteViews month(Context c, Feed f, LocalDate today, Bundle opts, Opts o, int id, boolean preview) {
         RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.w_month);
         // 見ている月（‹ › で送った月・日付が変わったら今月）。予定表の写しは1つ（前1か月〜先3か月）＝送った月も同じ写しから描く
         YearMonth ym = Month.view(today, Store.monthView(c, id)), cur = YearMonth.from(today);
@@ -329,7 +343,24 @@ final class Render {
         if (need > cap) px *= (float) Math.sqrt(cap / need);
         rv.setImageViewBitmap(R.id.img_light, MonthDraw.draw(c, false, g, today, ym, o, fit, gw, gh, px));
         rv.setImageViewBitmap(R.id.img_dark, MonthDraw.draw(c, true, g, today, ym, o, fit, gw, gh, px));
-        rv.setOnClickPendingIntent(R.id.month_area, open(c));        // 日付を指して開く事はまだしない（升目全体を押すとアプリ）
+        rv.setOnClickPendingIntent(R.id.month_area, open(c));        // 曜日の行など、日の升目でない所を押すとアプリを開くだけ
+        // 日の升目を押すと、アプリがその日を開く: 押す場所（透明の升目）を絵の升目に重ねる。曜日の行の高さは余白で決める（11 でも同じ）。
+        // 設定の画面の見本は押せなくてよい（置かない）
+        rv.setViewPadding(R.id.dow_space, 0, Math.round(fit.dowH * density), 0, 0);
+        rv.removeAllViews(R.id.grid);
+        if (!preview) {
+            LocalDate day = Plan.gridStart(ym.getYear(), ym.getMonthValue(), o.monday);
+            for (int wk = 0; wk < weeks; wk++) {
+                RemoteViews week = new RemoteViews(c.getPackageName(), R.layout.row_week);
+                for (int k = 0; k < 7; k++, day = day.plusDays(1)) {
+                    RemoteViews cell = new RemoteViews(c.getPackageName(), R.layout.cell_hit);
+                    cell.setOnClickPendingIntent(R.id.cell, open(c, day));
+                    cell.setContentDescription(R.id.cell, day.getMonthValue() + "月" + day.getDayOfMonth() + "日");
+                    week.addView(R.id.week, cell);
+                }
+                rv.addView(R.id.grid, week);
+            }
+        }
         return rv;
     }
 }

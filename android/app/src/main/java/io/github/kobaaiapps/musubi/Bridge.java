@@ -120,6 +120,11 @@ final class Bridge {
         return session != null && since < 10000;
     }
 
+    /** 今の起動で開いた起動 URL と同じ住所か（押した日の付いた住所は日ごとに違う）。Main が「同じ起動の二重」か「別の日を押した」かを見分けるのに使う。 */
+    boolean opens(String url) {
+        return startUri != null && startUri.toString().equals(url);
+    }
+
     /**
      * TWA が前に出ていない時（Main が前に出たまま）の、前に出し直し。session が生きていれば同じ launcher で
      * 開く頼みをもう一度出す（橋は外さない・session も作り直さない）。出せない時は false＝呼ぶ側が普通に開き直す。

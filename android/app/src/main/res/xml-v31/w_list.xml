@@ -11,4 +11,5 @@
     android:widgetCategory="home_screen"
     android:configure="io.github.kobaaiapps.musubi.WSet"
     android:widgetFeatures="reconfigurable|configuration_optional"
-    android:description="@string/w_list_desc" />
+    android:description="@string/w_list_desc"
+    android:previewImage="@drawable/pv_list" />

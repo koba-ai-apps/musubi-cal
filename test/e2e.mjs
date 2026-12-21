@@ -240,6 +240,66 @@ try {
     await page.evaluate(() => window.Store.setSettings({ notify: { beforeEvent: true } }));
   });
 
+  // ホーム画面のウィジェットで押した日: アプリは起動の URL に ?d=YYYY-MM-DD を付けて開く。頁はその日を選んで開き、URL から d を外す
+  await t('押した日を開く（?d=）: 月ならその月を開いてその日を選ぶ・リストならその日の所まで送る・d は URL から外れ他の値は残る・壊れた値は無視', async () => {
+    const label = () => page.locator('.tb-period-text').first().innerText();
+    const ready = () => page.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    const urlOf = () => new URL(page.url());
+    const view = async (name) => {
+      await page.locator('.view-seg button', { hasText: name }).click();
+      await page.waitForSelector(`.view-seg button.on:text-is("${name}")`, { timeout: 8000 });
+    };
+    await page.goto(srv.url);
+    await ready();
+    const now = await page.evaluate(() => { const n = new Date(); return `${n.getFullYear()}年${n.getMonth() + 1}月`; });
+
+    // 月: その月を開き、その日が選ばれる。d だけが外れ、ほかの値と # は残る
+    await view('月');
+    await page.goto(srv.url + '?d=2027-03-15&x=1#h');
+    await ready();
+    await page.waitForSelector('.mcell.sel', { timeout: 8000 });
+    assert.equal(await label(), '2027年3月');
+    assert.equal(await page.locator('.mcell.sel').first().getAttribute('data-date'), '2027-03-15');
+    assert.equal(urlOf().search, '?x=1');
+    assert.equal(urlOf().hash, '#h');
+    await page.reload();                                    // 外れているので、開き直しては移らない
+    await ready();
+    assert.equal(await label(), now);
+
+    // リスト: その日の週のリストを開き、その日を選ぶ。その日に予定が無ければ次に予定のある日の所まで送る
+    await page.evaluate(async () => {
+      for (let i = -5; i < 24; i++) {                       // 15〜16 日と 20 日から先（17〜19 日は予定なし）
+        if (i < 0 && i > -4) continue;
+        const d = new Date(2027, 2, 20 + i).toLocaleDateString('sv-SE');
+        await window.Store.saveEvent({ title: `日の予定${i + 5}`, allDay: true, start: d, end: d, members: [], reminders: [] });
+      }
+    });
+    await view('リスト');
+    await page.goto(srv.url + '?d=2027-03-18');            // 18 日は予定なし・次は 20 日
+    await ready();
+    await page.waitForSelector('[data-list-date="2027-03-20"]', { timeout: 8000 });
+    assert.equal(urlOf().search, '');
+    assert.equal(await page.locator('.cal-pane').nth(1).locator('.strip-day.sel .strip-num').innerText(), '18');
+    const pos = await page.evaluate(() => {
+      const pane = document.querySelectorAll('.cal-pane')[1];             // 3 枚並びの真ん中
+      const sc = pane.querySelector('.list-scroll');
+      const g = pane.querySelector('[data-list-date="2027-03-20"]').getBoundingClientRect().top;
+      return { gap: g - sc.getBoundingClientRect().top, scrollTop: sc.scrollTop };
+    });
+    assert.ok(pos.scrollTop > 0 && Math.abs(pos.gap) <= 8, `その日の所まで送られる ${JSON.stringify(pos)}`);
+
+    // 壊れた値・存在しない日・範囲の外は無視（今のまま開く）。どれも URL から外れる
+    await view('月');
+    for (const bad of ['abc', '2027-13-40', '2027-02-30', '20270315', '0001-01-01', '99999-01-01', '2027-03-15x', '']) {
+      await page.goto(srv.url + '?d=' + encodeURIComponent(bad));
+      await ready();
+      assert.equal(await label(), now, `壊れた値 ${bad}`);
+      assert.equal(urlOf().search, '', `壊れた値 ${bad} も URL から外す`);
+    }
+    await page.goto(srv.url);
+    await ready();
+  });
+
   // 直し14: 文字の大きさは設定の子ページだけで変える（設定の頁に調整バーを置かない＝指でなぞって勝手に変わらない）
   const scaleRow = () => page.locator('button.kit-row', { hasText: '文字の大きさ' }).first();
   await t('直し14 文字の大きさ: 設定の頁に調整バーが無く、子ページの3本で変えると戻った時の要約が変わる・［標準に戻す］で戻る', async () => {
@@ -265,7 +325,7 @@ try {
 
   // 直し14: 招待は QR を読むのが主。共有できる端末は［LINE などで送る］が主ボタン、できない端末は［招待コードをコピー］が主ボタン
   await t('直し14 招待: QR の上に手順2行・共有の有無で主ボタンが替わる（共有あり＝LINE などで送る／なし＝招待コードをコピー）', async () => {
-    const inviteRow = () => page.locator('button.kit-row', { hasText: '家族を招待' }).first();
+    const inviteRow = () => page.locator('button.kit-row', { hasText: 'メンバーを招待' }).first();
     const firstAction = async () => {
       await page.waitForSelector('.invite-actions-stack button', { timeout: 8000 });
       return page.evaluate(() => {

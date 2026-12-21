@@ -601,8 +601,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.8', buildDate: '2026-12-18' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.8', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.9', buildDate: '2026-12-18' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.9', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -742,7 +742,7 @@ await t('⑭ welcome が落ちても、加わる側が頁を開くたびに join
   await Y.page.onOpen(); await settle(n);
   assert.equal(n.log.slice(m2).filter((l) => l.from === 'E' && l.kind === 'join').length, 0, '24 時間を過ぎたら送り直さない');
   assert.equal((await Y.page.syncStatus()).joining, 'expired');
-  await assert.rejects(X.page.joinWithQr((await a.page.createInvite()).qrText), /すでに家族の組に入っています/); // 入り終わった端末は断る
+  await assert.rejects(X.page.joinWithQr((await a.page.createInvite()).qrText), /すでにグループに入っています/); // 入り終わった端末は断る
   // 24 時間たって諦めた端末は、新しい QR でやり直せる
   const jY = await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   const pY = (await a.page.pendingJoins()).find((p) => p.code === jY.code);
@@ -1387,7 +1387,7 @@ await t('㉙ 作り直しの知らせ（close）が古い家族へ回る。外�
     const r = d.results.find((x1) => x1.kind === 'close');
     assert.equal(r.from, aOld, `${d.name}: close の送り手は A の古い id`);
     assert.equal(r.notification.silent, false);
-    assert.equal(r.notification.title, '家族が作り直されました');
+    assert.equal(r.notification.title, 'グループが作り直されました');
   }
   assert.equal((await st(x)).familyClosed, null, 'X は知らないまま');
   // 以後は家族へ送らない（予定は手元に書ける）
@@ -1401,7 +1401,7 @@ await t('㉙ 作り直しの知らせ（close）が古い家族へ回る。外�
   assert.ok(b.results.some((r1) => r1.ignored === 'closed'), '閉じた家族の中身は捨てる');
   // 招待できない・作り直しは警告（force が要る）
   await assert.rejects(b.page.createInvite(), /作り直されました/);
-  await assert.rejects(b.page.recreateFamily({ lost: [xId] }), /もう家族を作り直しています/);
+  await assert.rejects(b.page.recreateFamily({ lost: [xId] }), /もうグループを作り直しています/);
   // 回すのは1回だけ
   const m3 = n.log.length;
   T.ms += 11 * 60000; await b.page.sync(); await c.page.sync(); await settle(n);
@@ -1618,7 +1618,7 @@ await t('㉟ 2台が同時に作り直すと、家族は2つに分かれる（�
   // 先に close を受けた端末が作り直す時は force が要る
   const { net: n2, A: a2, B: b2, X: x2 } = await fourFamily();
   await recreate(a2, [await x2.id()]); await settle(n2);
-  await assert.rejects(b2.page.recreateFamily({ lost: [await x2.id()] }), /もう家族を作り直しています/);
+  await assert.rejects(b2.page.recreateFamily({ lost: [await x2.id()] }), /もうグループを作り直しています/);
   b2.oldGroups.push(await grp(b2));
   await b2.page.recreateFamily({ lost: [await x2.id()], force: true }); await settle(n2);
   assert.notEqual((await grp(b2)).groupId, (await grp(a2)).groupId);
@@ -1633,12 +1633,12 @@ await t('㊱ 閉じた家族（作り直す前の家族）の QR は断る（入
   n.gate = null;
   await rejoin(n, a, b);
   const oldQr = (await x.page.createInvite()).qrText;        // X は古い家族のまま招待を作れる
-  await assert.rejects(b.page.rejoinWithQr(oldQr), /作り直す前の家族/, '入り直した B は古い家族へ戻らない');
-  await assert.rejects(b.page.joinWithQr(oldQr), /作り直す前の家族/);
-  await assert.rejects(a.page.rejoinWithQr(oldQr), /作り直す前の家族/, '作り直した A も古い家族へ戻らない');
-  await assert.rejects(c.page.rejoinWithQr(oldQr), /もうこの家族に入っています/, '取り残された C には今いる家族の QR');
+  await assert.rejects(b.page.rejoinWithQr(oldQr), /作り直す前のグループ/, '入り直した B は古い家族へ戻らない');
+  await assert.rejects(b.page.joinWithQr(oldQr), /作り直す前のグループ/);
+  await assert.rejects(a.page.rejoinWithQr(oldQr), /作り直す前のグループ/, '作り直した A も古い家族へ戻らない');
+  await assert.rejects(c.page.rejoinWithQr(oldQr), /もうこのグループに入っています/, '取り残された C には今いる家族の QR');
   const newQr = (await a.page.createInvite()).qrText;
-  await assert.rejects(b.page.rejoinWithQr(newQr), /もうこの家族に入っています/);
+  await assert.rejects(b.page.rejoinWithQr(newQr), /もうこのグループに入っています/);
 });
 
 await t('㊲ 作り直し・入り直しが途中で落ちても、開いた時に続きから終わる（組を先に消す・lwPending は welcome を受けた印より先に書く）', async () => {
@@ -2080,9 +2080,9 @@ await t('㊾ setMe: B が自分を X に付け替えると、全員の devices�
   assert.ok((await a.page.members()).some((m) => m.id === X.id), 'X は残る');
   await assert.rejects(b.page.removeMember(X.id), /自分は外せません/);
   // 存在しない・消された・空の id は Error（何も変わらない）
-  await assert.rejects(b.page.setMe('m-nothing'), /家族に居ない人/);
-  await assert.rejects(b.page.setMe(prev.id), /家族に居ない人/);
-  await assert.rejects(b.page.setMe(''), /家族に居ない人/);
+  await assert.rejects(b.page.setMe('m-nothing'), /グループに居ない人/);
+  await assert.rejects(b.page.setMe(prev.id), /グループに居ない人/);
+  await assert.rejects(b.page.setMe(''), /グループに居ない人/);
   assert.equal(await b.storage.get('meta', 'meId'), X.id, 'Error の後も変わらない');
   // 送り直しても付け替えは戻らない（署名つきの本人の記録・自分の記録を回す道）
   T.ms += 6 * 60000;
@@ -2094,7 +2094,7 @@ await t('㊾ setMe: B が自分を X に付け替えると、全員の devices�
 await t('㊿ setMe: 組を作る前は付け替え先が無いので Error。ほかの端末が同じ人を自分にしていても壊れず（どちらも isMe は自分の端末の分だけ）、元の人の端末は残る', async () => {
   const D = new Device(new Net(), 'D', {});
   await D.page.saveMember({ name: 'D', color: '#445566', isMe: true });
-  await assert.rejects(D.page.setMe('m-zzz'), /家族に居ない人/);
+  await assert.rejects(D.page.setMe('m-zzz'), /グループに居ない人/);
   const { net: n, A: a, B: b } = await threeFamily();
   const aMe = (await a.page.members()).find((m) => m.isMe);
   await b.page.setMe(aMe.id); await settle(n); // B が A と同じ人になる
@@ -2853,11 +2853,11 @@ await t('63 続き: 消す上限（10件まで かつ 1割まで）を超えた�
   await assert.rejects(a.page.mirrorImport('{"x":1}', { prefix: 'pi5-' }), /書き出しファイル/);
   // 家族の状態: 組が無い端末は本番は Error・見るだけは state に訳を出して動く
   const lone = new Device(new Net(), 'ひとり');
-  await assert.rejects(lone.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-' }), /写せません: 家族の組がありません/);
+  await assert.rejects(lone.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-' }), /写せません: グループがありません/);
   const ld = await lone.page.mirrorImport(mirrorFile(evs), { prefix: 'pi5-', dryRun: true });
-  assert.equal(ld.state, '家族の組がありません'); assert.equal(ld.added, 200);
+  assert.equal(ld.state, 'グループがありません'); assert.equal(ld.added, 200);
   assert.equal((await lone.storage.getAll('events')).length, 0);
-  for (const [k, v, msg] of [['familyClosed', { at: T.ms, by: [] }, /家族が作り直されました/], ['removedSelf', true, /外されています/],
+  for (const [k, v, msg] of [['familyClosed', { at: T.ms, by: [] }, /グループが作り直されました/], ['removedSelf', true, /外されています/],
     ['join', { state: 'waiting' }, /加わる途中/], ['famReset', { mode: 'recreating', step: 'reset' }, /作り直し・入り直しの途中/]]) {
     const { A: x } = await threeFamily();
     await x.storage.put('meta', k, v);
@@ -2942,7 +2942,7 @@ await t('65 renameDevice: 前後の空白を取って付け直し、ほかの端
   // 家族に入る前は付け直す記録が無い
   const D = new Device(new Net(), 'D', {});
   await D.page.saveMember({ name: 'D', color: '#445566', isMe: true });
-  await assert.rejects(D.page.renameDevice('Dのスマホ'), /まだ家族に入っていません/);
+  await assert.rejects(D.page.renameDevice('Dのスマホ'), /まだグループに入っていません/);
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

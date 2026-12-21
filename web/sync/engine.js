@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.8';
+export const APP_VERSION = '1.0.9';
 export const BUILD_DATE = '2026-12-18';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -56,8 +56,8 @@ const FAMILY_META = ['group', 'vec', 'seq', 'peers', 'invites', 'welcomePending'
   'join', 'lastReceivedAt', 'removedSelf', 'held', 'familyClosed', 'closeRelay', 'lwPending'];
 const FAMILY_STORES = ['devices', 'outbox', 'parts'];
 const EXPIRED = '招待の期限が切れています。もう一度、招く側で作り直してください';
-const CLOSED_GROUP = 'この招待は作り直す前の家族のものです。作り直した家族の招待を読み取ってください';
-const CLOSED_NO_INVITE = 'この家族は作り直されました。招待はできません。「入り直す」を押してください';
+const CLOSED_GROUP = 'この招待は作り直す前のグループのものです。作り直したグループの招待を読み取ってください';
+const CLOSED_NO_INVITE = 'このグループは作り直されました。招待はできません。「入り直す」を押してください';
 
 export const DEFAULT_SETTINGS = {
   theme: 'washi', themeAuto: false, startView: 'month',
@@ -962,7 +962,7 @@ export function createEngine(env) {
       return { title: '参加の申し込みが断られました', body: '招いた人の端末で、招待をもう一度作り直してもらってください', tag: 'tsunagu-join', silent: false };
     }
     if (r && r.kind === 'close' && r.closeFirst) {
-      return { title: '家族が作り直されました', body: `${r.byName || '家族'}さんの端末で家族が作り直されました。開いて「入り直す」を押してください（予定は消えません）`, tag: 'tsunagu-family', silent: false };
+      return { title: 'グループが作り直されました', body: `${r.byName || 'メンバー'}さんの端末でグループが作り直されました。開いて「入り直す」を押してください（予定は消えません）`, tag: 'tsunagu-family', silent: false };
     }
     const n = r && r.notice;
     if (!n) return syncNote;
@@ -1289,7 +1289,7 @@ export function createEngine(env) {
     await ensureGroup();
     await ensureSubscription({ ask: true });
     const g = await getGroup();
-    if (!g) throw new Error('家族の組がまだありません（入り直しの途中は招待できません）');
+    if (!g) throw new Error('グループがまだありません（入り直しの途中は招待できません）');
     const self = await ensureSelf();
     const rec = await st.get('devices', self.deviceId);
     const nonce = G.randomB64u(16);
@@ -1336,7 +1336,7 @@ export function createEngine(env) {
     const prev = await metaGet('join');
     const stillJoining = !!prev && prev.state !== 'welcomed' && !(await getGroup());
     if (stillJoining && prev.rejoin) return rejoinWithQr(text); // 入り直しの途中のやり直し（持ち越しを忘れないよう入り直しの口へ）
-    if ((await metaGet('setupDone')) && !stillJoining) throw new Error('すでに家族の組に入っています');
+    if ((await metaGet('setupDone')) && !stillJoining) throw new Error('すでにグループに入っています');
     await ensureSelf();
     // 作りかけの自分の組があれば捨てる（最初の設定の途中でやり直した時）
     if (await getGroup()) await resetFamilyData({ withRecords: true, keepClosed: true });
@@ -1359,7 +1359,7 @@ export function createEngine(env) {
     if (prevJ && prevJ.nonce === p.nonce && prevJ.state !== 'expired') return { code: prevJ.code }; // 同じ招待の続き（落ちた後に開き直した）
     const inviter = inviterOf(p);
     const self = await ensureSelf();
-    const profile = (await metaGet('profile')) || { memberId: 'm-' + rndHex(4), name: '新しい家族', color: '#2f6db5', birthday: null };
+    const profile = (await metaGet('profile')) || { memberId: 'm-' + rndHex(4), name: '新しいメンバー', color: '#2f6db5', birthday: null };
     const meId = await getMeId();
     if (rejoin && meId) profile.memberId = meId;
     else if (p.mem) profile.memberId = p.mem;
@@ -1434,9 +1434,9 @@ export function createEngine(env) {
         return true;
       }
     }
-    if (!(await getGroup())) throw new Error('家族の組がありません');
+    if (!(await getGroup())) throw new Error('グループがありません');
     const fc = await metaGet('familyClosed');
-    if (fc && !(opts && opts.force)) throw new Error(`${(await closerNames(fc)) || 'ほかの家族'}さんの端末がもう家族を作り直しています。「入り直す」を選んでください`);
+    if (fc && !(opts && opts.force)) throw new Error(`${(await closerNames(fc)) || 'ほかのメンバー'}さんの端末がもうグループを作り直しています。「入り直す」を選んでください`);
     const self = await ensureSelf();
     const lost = [...new Set((opts && Array.isArray(opts.lost) ? opts.lost : []).filter((x) => typeof x === 'string'))];
     if (lost.includes(self.deviceId)) throw new Error('この端末は外せません');
@@ -1453,9 +1453,9 @@ export function createEngine(env) {
     await refuseClosedGroup(p.g);
     inviterOf(p); // 送れない QR（招く側の宛先が無い等）は、家族を消す前に断る
     const g = await getGroup();
-    if (g && g.groupId === p.g) throw new Error('この端末はもうこの家族に入っています（今いる家族の招待です）');
+    if (g && g.groupId === p.g) throw new Error('この端末はもうこのグループに入っています（今いるグループの招待です）');
     const fr = await metaGet('famReset');
-    if (fr && fr.mode === 'recreating') throw new Error('家族を作り直している途中です。少し待ってから、もう一度読み取ってください');
+    if (fr && fr.mode === 'recreating') throw new Error('グループを作り直している途中です。少し待ってから、もう一度読み取ってください');
     await metaSet('famReset', { mode: 'rejoining', step: fr && fr.step === 'join' ? 'join' : 'reset', qr: String(text), at: now() });
     return runFamilyReset();
   }
@@ -2174,7 +2174,7 @@ export function createEngine(env) {
    */
   async function setMe(memberId) {
     const target = typeof memberId === 'string' && memberId ? await st.get('members', memberId) : null;
-    if (!target || target.deleted) throw new Error('家族に居ない人です');
+    if (!target || target.deleted) throw new Error('グループに居ない人です');
     await metaSet('profile', { memberId: target.id, name: target.name, color: target.color, birthday: target.birthday || null });
     await metaSet('meId', target.id);
     if (await getGroup()) {
@@ -2200,7 +2200,7 @@ export function createEngine(env) {
     if (len < 1 || len > 40) throw new Error('1〜40字で付けてください');
     const self = (await getGroup()) ? await ensureSelf() : null;
     const rec = self ? await st.get('devices', self.deviceId) : null;
-    if (!rec || rec.removed) throw new Error('この端末はまだ家族に入っていません');
+    if (!rec || rec.removed) throw new Error('この端末はまだグループに入っていません');
     if (rec.name !== v) {
       const { hlc, dev, ...rest } = rec;
       await commit('dev', 'devices', { ...rest, name: v });
@@ -2482,12 +2482,12 @@ export function createEngine(env) {
 
   /** 写しの橋（mirrorImport）が動けない家族の状態の文言。動けるなら null */
   async function mirrorBlocked() {
-    if (await metaGet('famReset')) return '家族の作り直し・入り直しの途中です';
-    if (await metaGet('removedSelf')) return 'この端末は家族から外されています';
-    if (await metaGet('familyClosed')) return '家族が作り直されました';
+    if (await metaGet('famReset')) return 'グループの作り直し・入り直しの途中です';
+    if (await metaGet('removedSelf')) return 'この端末はグループから外されています';
+    if (await metaGet('familyClosed')) return 'グループが作り直されました';
     const j = await metaGet('join');
-    if (j && j.state !== 'welcomed') return '家族に加わる途中です';
-    if (!(await getGroup())) return '家族の組がありません';
+    if (j && j.state !== 'welcomed') return 'グループに加わる途中です';
+    if (!(await getGroup())) return 'グループがありません';
     return null;
   }
 

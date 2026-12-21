@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 月のカレンダーの日の升目1つの押す場所（透明・絵の上に重ねる）。押すとアプリがその日を開く -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/cell"
+    android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />

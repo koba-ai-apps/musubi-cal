@@ -96,12 +96,12 @@ public class WSet extends Activity {
                     if (on) o.hidden.remove(mem.id); else o.hidden.add(mem.id);
                 });
             }
-            note(col, "オフにしたメンバーの予定は非表示になります（家族全員の予定と、表示するメンバーが1人でも含まれる予定は表示されます）。");
+            note(col, "オフにしたメンバーの予定は非表示になります（全員の予定と、表示するメンバーが1人でも含まれる予定は表示されます）。");
         }
 
         LinearLayout mine = card(col, "自分だけの予定", false);
         toggle(mine, null, "自分だけの予定を表示", o.showPrivate, on -> o.showPrivate = on);
-        note(col, "自分だけの予定は、名前の前に 🔒 を付けて、このスマホのホーム画面にだけ表示されます。ほかの家族の端末には送られません。");
+        note(col, "自分だけの予定は、名前の前に 🔒 を付けて、このスマホのホーム画面にだけ表示されます。ほかのメンバーの端末には送られません。");
 
         if (kind == Render.MONTH) {
             LinearLayout mc = card(col, "月のカレンダー", false);

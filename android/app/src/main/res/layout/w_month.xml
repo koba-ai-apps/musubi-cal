@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 月のカレンダー。升目（曜日の行・日・予定の文字）は Render が置いた大きさで絵に描いて month_imgs に入れる。押すとアプリが開く（月の全体）。
+<!-- 月のカレンダー。升目（曜日の行・日・予定の文字）は Render が置いた大きさで絵に描いて month_imgs に入れる。日の升目を押すとアプリがその日を開く（押す場所は絵の上に重ねる）・他を押すとアプリが開く。
      頭は「‹ 11月 ›」（月送り）・他の月を見ている時だけ「今月」・頁から受け取った時刻。‹ › は 66dp×56dp 前後の押せる枠。
      頭の高さ（head_h の上の余白）・‹ › の幅・月の名前の幅は Render が置いた幅で書く（Android 12 以上は幅を直に、11 は余白で近づける）。
      字の大きさ・出す出さないは core/Month.head が決める。 -->
@@ -35,6 +35,12 @@
         <FrameLayout android:id="@+id/month_area" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
             android:layout_marginStart="6dp">
             <include layout="@layout/month_imgs" />
+            <!-- 日の升目の押す場所（透明）。曜日の行の高さ（dow_space の上の余白）と週の行は Render が絵の升目に合わせて足す。設定の画面の見本には置かない -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+                <FrameLayout android:id="@+id/dow_space" android:layout_width="match_parent" android:layout_height="wrap_content" />
+                <LinearLayout android:id="@+id/grid" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                    android:orientation="vertical" />
+            </LinearLayout>
         </FrameLayout>
     </LinearLayout>
 </FrameLayout>

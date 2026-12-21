@@ -19,6 +19,8 @@ import android.widget.TextView;
 import java.util.Arrays;
 import java.util.List;
 
+import io.github.kobaaiapps.musubi.core.DayLink;
+
 /**
  * 入口。起動すると TWA で起動 URL の頁（家族の予定表の画面）を開く。画面の中身は頁が持つ。
  * 1.0.3: この画面の窓は不透明で、地は和紙・真ん中にアプリのアイコン（テーマ AppTheme の windowBackground＝drawable/launch_bg）＝
@@ -41,6 +43,8 @@ public class Main extends Activity {
     private boolean launched;
     /** 頁から戻ってきて終える所（この時だけ橋を外す）。 */
     private boolean returned;
+    /** onRestart が来て、まだ onNewIntent か onResume で決めていない（頁から戻ったか・頁が開いたまま押されたか） */
+    private boolean restarted;
     /** この画面が前に居ない（TWA が前に出た・他のアプリへ移った）。 */
     private boolean paused;
     /** この画面が前に出ている間の見張り（段ごとに予約する）。TWA が前に出れば onPause で全部消える。 */
@@ -162,16 +166,25 @@ public class Main extends Activity {
      * ウィジェットを押した時など（この画面が残っていた時）。
      * 開く頼みを出している最中なら、もう頁が前に出てくるので何もしない（二重に起こすと開き直して見える）。
      * 頁が既に前に出ていれば、この画面は呼ばれない（呼ばれた時は singleTask が TWA を片付けた後なので、開き直しが要る）。
-     * ウィジェットの押下は日付などを持たない（Intent は Main を開くだけ）ので、移る先の頁は起動 URL のまま。
+     * ウィジェットで日（月の升目・一覧の日の行・今日の見出し）を押した時は、Intent の住所に ?d=YYYY-MM-DD が付いている
+     * （core/DayLink）＝開く頁の住所は起動 URL にその日を付けた物（頁が読んでその日を開く）。日の付かない押下（題・アイコン）は起動 URL のまま。
+     * 別の日を押した時は、開く最中・開いた直後（10 秒）でも開き直す（同じ住所の二重だけ無視する）。
      */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         // 住所は出さない（action と、住所付きかだけ）
-        boolean ignore = Bridge.I.isLaunching();
-        Bridge.note("Main の onNewIntent action=" + intent.getAction() + " data付き=" + (intent.getData() != null)
-                + (ignore ? " 起動の最中なので無視" : " 開き直す"));
+        String url = openUrl();
+        boolean day = DayLink.dayOf(dataOf(intent)) != null;
+        // 頁が開いたまま押された時は onRestart が先に来ている（restarted）＝singleTask が頁（TWA）を片付けた後なので、必ず開き直す。
+        // onRestart の後に onNewIntent が来た＝頁から戻ったのではない（onResume で終えない）。
+        boolean cleared = restarted;
+        restarted = false;
+        // 日の付かない開き直しは、開く最中・開いた直後は二重とみなす。日の付いた物は、今開いている住所と同じ時だけ二重（頁が片付けられた後は二重でない）
+        boolean ignore = !cleared && Bridge.I.isLaunching() && (!day || Bridge.I.opens(url));
+        Bridge.note("Main の onNewIntent action=" + intent.getAction() + " data付き=" + (intent.getData() != null) + " 日付き=" + day
+                + " 頁が片付け済み=" + cleared + (ignore ? " 起動の最中なので無視" : " 開き直す"));
         if (ignore) return;
         launched = false;
         tryOpen(false);
@@ -181,6 +194,14 @@ public class Main extends Activity {
     protected void onResume() {
         super.onResume();
         paused = false;
+        // 呼ぶ順は onRestart → onStart → onNewIntent → onResume。onRestart の後に onNewIntent が来なかった＝頁から戻ってきた＝アプリを終える
+        // （onRestart の中で終えると、続けて来る onNewIntent（頁が開いたままウィジェットを押した）で開き直せず、橋も外れた・2026-12-21 査読）
+        if (restarted) {
+            restarted = false;
+            returned = true;
+            finish();
+            return;
+        }
         Bridge.note("Main の onResume launched=" + launched + " 開く最中=" + Bridge.I.isLaunching()
                 + " 案内=" + (root.getVisibility() == android.view.View.VISIBLE) + " isFinishing=" + isFinishing());
         // 前に出た＝頁（TWA）が前に居ない。出てくるか案内が見えるまで見張る（ランチャー・最近使ったアプリから戻った時も）
@@ -216,10 +237,8 @@ public class Main extends Activity {
     protected void onRestart() {
         super.onRestart();
         Bridge.note("Main の onRestart launched=" + launched);
-        if (launched) {   // 頁から戻ってきた＝アプリを終える
-            returned = true;
-            finish();
-        }
+        // 頁から戻ってきたか、頁が開いたままウィジェットが押されたか。どちらかは続けて onNewIntent が来るかで決まる（onResume で見る）
+        if (launched) restarted = true;
     }
 
     @Override
@@ -251,10 +270,19 @@ public class Main extends Activity {
     /** 頁（TWA）を開く頼みを出す（Bridge が session ごと作り直す）。 */
     private void startOpen() {
         try {
-            Bridge.I.open(this, getString(R.string.start_url), () -> launched = true);
+            Bridge.I.open(this, openUrl(), () -> launched = true);
         } catch (RuntimeException e) {
             show(R.string.open_failed, true);
         }
+    }
+
+    private static String dataOf(Intent i) {
+        return i == null || i.getData() == null ? null : i.getData().toString();
+    }
+
+    /** 開く頁の住所: 押された日が付いていればその日の付いた起動 URL・無ければ起動 URL（渡された住所そのものは使わない）。 */
+    private String openUrl() {
+        return DayLink.target(getString(R.string.start_url), dataOf(getIntent()));
     }
 
     private void show(int text, boolean retry) {
