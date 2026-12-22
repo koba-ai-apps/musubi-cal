@@ -191,7 +191,7 @@ final class Bridge {
         TwaLauncher l = twa;
         if (l == null || startUri == null || !ensureSession()) return false;
         try {
-            l.launch(new TrustedWebActivityIntentBuilder(startUri), callback, null, () -> {
+            l.launch(intentBuilder(appContext, startUri), callback, null, () -> {
                 Log.line("TWA を前に出し直した（橋はそのまま）");
                 if (onLaunched != null) onLaunched.run();
             }, TwaLauncher.CCT_FALLBACK_STRATEGY);
@@ -274,7 +274,9 @@ final class Bridge {
             throw e;
         }
         twa = l;
-        l.launch(new TrustedWebActivityIntentBuilder(startUri), callback, null, () -> {
+        // 起動画面の絵を Chrome へ渡すのは、入口の画面から開く1回目だけ（起こし直し・前に出し直しは今までのフェードのまま）
+        SplashHandoff splash = attemptNo == 1 && a != null ? new SplashHandoff(a) : null;
+        l.launch(intentBuilder(app, startUri), callback, splash, () -> {
             if (g != gen) return;   // 作り直しなどで古くなった起動
             launching = false;
             ensureSession();
@@ -310,6 +312,17 @@ final class Bridge {
             }, Math.max(0, NO_NAV_WAIT_MS - (SystemClock.elapsedRealtime() - launchAt)));
             if (onLaunched != null) onLaunched.run();
         }, TwaLauncher.CCT_FALLBACK_STRATEGY);
+    }
+
+    /**
+     * 頁を開く時の指定。端末が明るい設定の時は、上下のバーを和紙の色にする（指定が無いと Chrome の青白い色＝起動画面の絵を
+     * Chrome が出している間だけバーの色が変わって見えた）。暗い設定は Chrome の既定のまま。
+     */
+    private static TrustedWebActivityIntentBuilder intentBuilder(Context c, Uri u) {
+        int washi = c.getColor(R.color.ic_bg);
+        return new TrustedWebActivityIntentBuilder(u).setColorSchemeParams(androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_LIGHT,
+                new androidx.browser.customtabs.CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(washi).setNavigationBarColor(washi).build());
     }
 
     /** 頁の読み込みが一度も終わらない時の起こし直し（一度だけ）。TwaLauncher を作り直し、Chrome を温め直して開く。 */
@@ -465,6 +478,13 @@ final class Bridge {
 
         @Override
         public void startActivity(android.content.Intent intent, Bundle options) {
+            // 起動画面（Main）から頁へは、横へ滑らせずにフェードで移る。部品（TwaLauncher）は指定を渡さないのでここで足す
+            // 起動画面の絵を Chrome へ渡せた時は、Chrome が同じ絵を出して自分で薄くして消す＝切り替えの動きは付けない
+            if (options == null) {
+                boolean handed = intent.hasExtra(TrustedWebActivityIntentBuilder.EXTRA_SPLASH_SCREEN_PARAMS);
+                options = android.app.ActivityOptions.makeCustomAnimation(this,
+                        handed ? 0 : R.anim.page_in, handed ? 0 : R.anim.page_out).toBundle();
+            }
             Activity a = activity.get();
             if (a != null && !a.isFinishing() && !a.isDestroyed()) {
                 a.startActivity(intent, options);

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 起動画面の絵を Chrome へ渡す口（SplashHandoff）が見せてよい場所は、files/splash/ だけ -->
+<paths>
+    <files-path name="splash" path="splash/" />
+</paths>

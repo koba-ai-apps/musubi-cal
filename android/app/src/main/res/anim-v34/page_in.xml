@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 14 以上: 頁がその場で薄くから現れる（0.2 秒・横へ動かさない）。
+     14 以上は zAdjustment（起動画面を上に重ねる指定）が効かず、13 以下の形（res/anim）だとぱっと切り替わる（Android 15 のエミュレータで確かめた） -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="200"
+    android:fromAlpha="0.0"
+    android:toAlpha="1.0"
+    android:interpolator="@android:interpolator/linear" />

@@ -276,5 +276,53 @@ await t('査読の直し（2026-12-21）: 曜日つきの毎週の形・直し�
   assert.equal(C.mapOccurrence('2027-03-01', '2027-03-02', { ...wk, weekdays: [2] }, '2027-03-15'), '2027-03-16', '曜日つき毎週の回は開始日が動いた日数のまま');
 });
 
+await t('入力の候補: 題と時刻が同じ物は1つ・消した予定とこの日だけの記録は数えない・繰り返しは1件・新しい順（入れた時と予定の日の早い方）', () => {
+  const hlc = (ms, c = 0) => `${String(ms).padStart(13, '0')}:${String(c).padStart(5, '0')}:a`;
+  const now = Date.parse('2027-06-15T12:00');
+  let n = 0;
+  const ev = (title, start, end, extra = {}) => ({ id: 'ev-' + String(++n).padStart(12, '0'), title, allDay: start.length === 10, start, end, members: [], color: null, memo: '', reminders: [], private: false, updatedBy: 'me', hlc: hlc(now), ...extra });
+  const list = C.suggestEvents([
+    ev('歯医者', '2027-05-01T10:00', '2027-05-01T11:00', { memo: '古い' }),
+    ev('歯医者', '2027-05-20T10:00', '2027-05-20T11:00', { memo: '新しい' }),
+    ev('歯医者', '2027-05-10T15:00', '2027-05-10T16:00'),
+    ev('習字', '2027-01-05T16:00', '2027-01-05T17:00', { repeat: { freq: 'weekly', interval: 1, until: null } }),
+    ev('旅行', '2027-04-01', '2027-04-03'),
+    ev('夜勤', '2027-03-01T22:00', '2027-03-02T06:00'),
+    ev('消した', '2027-06-01T10:00', '2027-06-01T11:00', { deleted: true }),
+    ev('直した回', '2027-06-02T10:00', '2027-06-02T11:00', { of: 'x', occ: '2027-06-02' }),
+    ev('  ', '2027-06-03T10:00', '2027-06-03T11:00'),
+    ev('先の予定', '2027-12-01T10:00', '2027-12-01T11:00', { hlc: hlc(now - 1000) }),
+    ev('後に入れた先の予定', '2027-11-01T10:00', '2027-11-01T11:00'),
+  ], 'me');
+  assert.deepEqual(list.map((c) => [c.title, c.startTime, c.count]), [
+    ['後に入れた先の予定', '10:00', 1], ['先の予定', '10:00', 1], ['歯医者', '10:00', 2], ['歯医者', '15:00', 1], ['旅行', '', 1], ['夜勤', '22:00', 1], ['習字', '16:00', 1],
+  ]);
+  assert.equal(list[2].memo, '新しい', 'まとめた物は一番新しい中身');
+  assert.deepEqual([list[4].allDay, list[4].spanDays, list[5].spanDays, list[5].endTime], [true, 2, 1, '06:00']);
+});
+
+await t('入力の候補: 持ち主の予定だけ。作った予定は最初に入れた人（自分が参加者でも他の人の物は出ない）・取り込んだ予定は参加する人に自分がいる時だけ・持ち主が決まらなければ出ない', () => {
+  const ev = (id, title, extra) => ({ id, title, allDay: true, start: '2027-05-01', end: '2027-05-01', members: [], hlc: '1800000000000:00000:a', ...extra });
+  const records = [
+    ev('ev-000000000001', '自分が入れた', { updatedBy: 'me', members: ['mama'] }),
+    ev('ev-000000000002', '相手が入れた（自分も参加）', { updatedBy: 'mama', members: ['me'] }),
+    ev('ev-000000000003', '自分が入れて相手が直した', { updatedBy: 'mama', author: 'me' }),
+    ev('ev-000000000004', '相手が入れて自分が直した', { updatedBy: 'me', author: 'mama' }),
+    ev('ev-000000000005~s~2027-05-01~abc', '独立させた回', { updatedBy: 'me' }),
+    ev('pi5-1', '取り込み・自分が参加', { updatedBy: 'mama', members: ['mama', 'me'] }),
+    ev('pi5-2', '取り込み・相手だけ', { updatedBy: 'me', members: ['mama'] }),
+    ev('pi5-3', '取り込み・全員', { updatedBy: 'me', members: [] }),
+  ];
+  const titles = (me) => C.suggestEvents(records, me).map((c) => c.title).sort();
+  assert.deepEqual(titles('me'), ['取り込み・自分が参加', '独立させた回', '自分が入れた', '自分が入れて相手が直した'].sort());
+  assert.deepEqual(titles('mama'), ['取り込み・相手だけ', '取り込み・自分が参加', '相手が入れた（自分も参加）', '相手が入れて自分が直した'].sort());
+  assert.deepEqual(titles(null), []);
+});
+
+await t('終わりの日が読めない予定も、始まりの日には出る（表示から消えない）', () => {
+  const list = C.expandEvent({ id: 'x', title: 'x', allDay: true, start: '2027-05-01', end: 'zz' }, '2027-05-01', '2027-05-31');
+  assert.deepEqual(list.map((e) => [e.date, e.end]), [['2027-05-01', '2027-05-01']]);
+});
+
 console.log(`\n${pass} 通過 / ${fail} 失敗`);
 process.exit(fail ? 1 : 0);

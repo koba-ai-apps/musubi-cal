@@ -640,6 +640,36 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* ============================================================
    アプリ全体レイアウト
    ============================================================ */
+/* 起動の絵（index.html）。Android の起動画面とぴったり重ねるので、地の色はテーマによらず和紙色・絵は真ん中から 13px 上。
+   押すのは塞がない。台本が消しに来ない時も、5秒で隠す */
+#splash {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #f3efe7;
+  pointer-events: none;
+  animation: splash-out 0.2s ease 5s forwards;
+}
+#splash svg {
+  flex: none;
+  transform: translateY(-13px);
+}
+#splash.done {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+@keyframes splash-out {
+  to { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #splash { animation-duration: 0s; }
+  #splash.done { transition: none; }
+}
+
 #app {
   width: 100%;
   height: 100dvh;
@@ -3112,6 +3142,30 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
+}
+/* 予定の入力の候補と「平日」のボタン（chip-btn を 44px に） */
+.suggest-box, .suggest-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chip-btn.suggest-chip, .chip-btn.weekday-preset {
+  min-height: 44px;
+}
+.chip-btn.suggest-chip {
+  max-width: 100%;
+  flex-wrap: wrap;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.suggest-chip > span {
+  min-width: 0;
+}
+.suggest-time {
+  font-weight: 400;
+}
+.chip-btn.weekday-preset {
+  align-self: flex-start;
 }
 .color-grid {
   display: grid;

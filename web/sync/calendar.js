@@ -262,14 +262,47 @@ export function nthWeekdayNum(y, m, nth, wd) {
   return n - first < daysInMonth(y, m) ? n : null;
 }
 
+// ---------- 予定の長さの上限 ----------
+// 長さ＝終わりの日 − 始まりの日（日）。繰り返しは、長さが長いほど同じ日に重なる回が増えて件数が膨らむので、重なりを 7 回までにする。
+// 上限を超える予定の記録は書き換えない（消さない）。広げて出す日を上限の長さまでにする。画面で長くする保存は断る（checkSpan）
+const MAX_SPAN_DAYS = 36600; // 約 100 年
+const MAX_OVERLAP = 7;
+
+/** その繰り返し（無しは null）で、予定の長さ（日）の上限 */
+export function maxSpanDays(repeat) {
+  const r = normalizeRepeat(repeat);
+  if (!r) return MAX_SPAN_DAYS;
+  // 回と回の間の日数（短い側で見る）
+  const unit = { daily: 1, weekly: 7 / (r.weekdays ? r.weekdays.length : 1), monthly: 28, yearly: 365 }[r.freq];
+  return Math.min(MAX_SPAN_DAYS, Math.floor(r.interval * unit * MAX_OVERLAP) - 1);
+}
+
+const lengthOf = (ev) => dayNum(ev.end || ev.start) - dayNum(ev.start);
+
+/**
+ * 画面から来た予定の長さを確かめる（長すぎる時は Error）。prev＝直す前の記録:
+ * 受け取った長い予定のほかの所だけを直す保存は通す（長さを伸ばさず、繰り返しで重なる回も増やさない時）
+ */
+export function checkSpan(ev, prev) {
+  const max = maxSpanDays(ev.repeat);
+  const len = lengthOf(ev);
+  if (!(len > max)) return;
+  if (prev && len <= lengthOf(prev) && max >= maxSpanDays(prev.repeat)) return;
+  throw new Error(normalizeRepeat(ev.repeat) ? `この繰り返しでは、1回の予定の長さは${max + 1}日までです` : '予定の長さは100年までです');
+}
+
+/** 広げて出す予定の長さ（日・上限まで。終わりの日が読めなければ 0） */
+function spanOf(ev) {
+  return Math.min(maxSpanDays(ev.repeat), Math.max(0, lengthOf(ev)) || 0);
+}
+
 /**
  * 回の始まりの日番号の並び（早い順）。[f, t]（日番号）に、span 日の長さで掛かりうる回だけ。
  * 繰り返し無しは開始日だけ。until は含む。
  */
 export function occurrenceStarts(ev, f, t) {
   const startDate = String(ev.start).slice(0, 10);
-  const endDate = String(ev.end || ev.start).slice(0, 10);
-  const span = Math.max(0, dayNum(endDate) - dayNum(startDate));
+  const span = spanOf(ev);
   const first = dayNum(startDate);
   const out = [];
   const rep = normalizeRepeat(ev.repeat);
@@ -468,11 +501,10 @@ export function mapOccurrence(oldStart, newStart, repeat, occ) {
  */
 export function expandEvent(ev, from, to, skip) {
   const out = [];
-  const startDate = String(ev.start).slice(0, 10);
-  const endDate = String(ev.end || ev.start).slice(0, 10);
   const startTime = ev.allDay ? '' : (String(ev.start).slice(11, 16) || '09:00');
   const endTime = ev.allDay ? '' : (String(ev.end || ev.start).slice(11, 16) || '10:00');
-  const span = Math.max(0, dayNum(endDate) - dayNum(startDate));
+  const span = spanOf(ev);
+  const length = Math.max(0, lengthOf(ev)) || 0; // 回の終わりの日は記録のまま（出す日だけを上限まで。直して保存しても欠けない）
   const excl = new Set(ev.exclude || []);
   const f = dayNum(from), t = dayNum(to);
   const repeating = !!normalizeRepeat(ev.repeat);
@@ -480,10 +512,9 @@ export function expandEvent(ev, from, to, skip) {
   for (const occ of occurrenceStarts(ev, f, t)) {
     const occIso = isoOf(occ);
     if (excl.has(occIso) || (skip && skip.has(occIso))) continue;
-    const occEnd = occ + span;
-    for (let i = 0; i <= span; i++) {
+    const occEnd = occ + length;
+    for (let i = Math.max(0, f - occ); i <= span && occ + i <= t; i++) { // 見る範囲の日だけ数える
       const dn = occ + i;
-      if (dn < f || dn > t) continue;
       if (excl.has(isoOf(dn))) continue;
       const item = JSON.parse(JSON.stringify(ev));
       delete item.exclude;
@@ -575,6 +606,55 @@ export function sortOccurrences(list) {
     if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
     return String(a.start).localeCompare(String(b.start));
   });
+}
+
+// ---------- 予定の入力の候補（入れた事のある予定） ----------
+// このアプリで作った予定の id（独立させた回は後ろに ~s~… が付く）。ほかの形の id は、ファイルの取り込み・写しで来た予定
+const APP_EVENT_ID = /^ev-[0-9a-f]{12}(~|$)/;
+
+/**
+ * 持ち主 meId の予定か。このアプリで作った予定は、最初に入れた人（手元の欄 author・無ければ updatedBy）が持ち主の時。
+ * 取り込んだ予定は入れた人が分からない（取り込んだ人になる）ので、参加する人に持ち主がいる時だけ（参加者なし＝全員の予定は入れない）。
+ */
+function isOwnEvent(r, meId) {
+  if (!APP_EVENT_ID.test(String(r.id))) return (r.members || []).includes(meId);
+  return (r.author || r.updatedBy) === meId;
+}
+
+/**
+ * 予定の記録から、持ち主 meId の入力の候補を作る。題・終日か・開始と終了の時刻が同じ物は1つにまとめ、その数を count にする（中身は一番新しい物）。
+ * 消した予定と「この日だけ」の記録は数えない（繰り返しの予定は1件）。持ち主が決まっていなければ何も出さない。
+ * 並びは新しい順＝入れた（直した）時刻と予定の日の早い方。取り込んだ昔の予定がまとめて「最近」にならないようにする。
+ * → [{ title, allDay, startTime, endTime, spanDays, members, color, reminders, memo, private, count }]
+ */
+export function suggestEvents(records, meId) {
+  const rows = [];
+  if (!meId) return rows;
+  for (const r of records) {
+    if (!r || r.deleted || r.of || !isOwnEvent(r, meId)) continue;
+    const title = String(r.title || '').trim();
+    const start = String(r.start || ''), end = String(r.end || r.start || '');
+    if (!title || !/^\d{4}-\d{2}-\d{2}/.test(start)) continue;
+    const at = Date.parse(start.length <= 10 ? start + 'T00:00' : start) || 0;
+    const saved = Number(String(r.hlc || '').split(':')[0]) || at;
+    rows.push({ r, title, start, end, rank: Math.min(saved, at), hlc: String(r.hlc || '') });
+  }
+  rows.sort((a, b) => b.rank - a.rank || (a.hlc < b.hlc ? 1 : a.hlc > b.hlc ? -1 : 0));
+  const map = new Map();
+  for (const { r, title, start, end } of rows) {
+    const startTime = r.allDay ? '' : start.slice(11, 16);
+    const endTime = r.allDay ? '' : end.slice(11, 16);
+    const key = JSON.stringify([title, !!r.allDay, startTime, endTime]);
+    const hit = map.get(key);
+    if (hit) { hit.count++; continue; }
+    map.set(key, {
+      title, allDay: !!r.allDay, startTime, endTime,
+      spanDays: Math.max(0, dayNum(end) - dayNum(start)) || 0,
+      members: (r.members || []).slice(), color: r.color || null,
+      reminders: normalizeReminders(r.reminders), memo: r.memo || '', private: !!r.private, count: 1,
+    });
+  }
+  return [...map.values()];
 }
 
 // ---------- 通知の本文の日時 ----------

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 起動画面（Main）から頁（TWA）へ: 頁は下で動かさず濃いまま待つ（横へ滑らせない）。薄くなって消えるのは上の起動画面（page_out）。
+     頁の窓を半透明にしない: Chrome の頁の下には黒い下地があり、半透明にすると途中が灰色に暗くなる（Android 11 のエミュレータで確かめた） -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="200"
+    android:fromAlpha="1.0"
+    android:toAlpha="1.0" />

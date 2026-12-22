@@ -19,12 +19,19 @@
     <!-- Android 12 以上は values-v31 が、システムのスプラッシュの地とアイコンを足す -->
     <style name="AppTheme" parent="AppTheme.Base" />
 
-    <!-- ウィジェットの ↻（Refresh）: 透明・動きなし・起動画面も出さない（押しても何も見えない） -->
+    <!-- ウィジェットの ↻（Refresh）: 透明・動きなし・起動画面も出さない（押しても何も見えない）。窓は Refresh が 1x1 にする。
+         バーの4つは念のため（窓がバーに掛かる端末でも黒い地を敷かせない・薄い幕も掛けさせない） -->
     <style name="RefreshTheme" parent="@android:style/Theme.Translucent.NoTitleBar">
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:windowDisablePreview">true</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
     </style>
 
     <!-- 一覧の日の見出し（5つの字のどれか1つだけを出す・色は row_day.xml が持つ） -->

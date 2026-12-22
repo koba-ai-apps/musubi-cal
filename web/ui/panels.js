@@ -22,6 +22,9 @@ import {
   reminderKey,
   reminderLabel,
   renderInviteContent,
+  INVITE_BY_TEXT,
+  buildCameraDeniedCard,
+  isCameraDenied,
   repeatSummary,
   resolveTextScale,
   syncStatusPresentation,
@@ -642,6 +645,21 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   // ============================================================
   // 3. 予定の作成・編集パネル
   // ============================================================
+  /** 'HH:MM' の1時間後。{ time, next: 日をまたぐか }。読めない（欄を空にした）時は null */
+  function hourAfter(time) {
+    const m = /^(\d{2}):(\d{2})/.exec(String(time || ''));
+    if (!m) return null;
+    const min = Number(m[1]) * 60 + Number(m[2]) + 60;
+    const t = min % 1440;
+    return { time: `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`, next: min >= 1440 };
+  }
+
+  const dayAfter = (ds, n) => iso(addDays(parseIso(ds), n));
+  /** 候補を絞る時の字（大文字小文字・全角半角の違いは見ない） */
+  const foldText = (s) => String(s || '').normalize('NFKC').toLowerCase().trim();
+  const SUGGEST_MAX = 8;
+  const SUGGEST_FREQUENT_MAX = 4;
+
   function openEditor({ event, date, memberId, startTime } = {}) {
     const isEdit = !!(event && event.id);
     const { members } = getState();
@@ -653,7 +671,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       : null;
     const canScope = isEdit && !!(origRepeat && event.occurrence);
     const initAllDay = event ? !!event.allDay : false;
-    const initDow = parseIso(origStartDate).getDay();
+    // 曜日の指定が無い毎週の曜日は、並びの回の日から取る（この日だけ別の日へ直した回の日ではない）
+    const initDow = parseIso(event && event.overridden && event.occurrence ? event.occurrence : origStartDate).getDay();
     const initWeekdays = origRepeat && origRepeat.freq === 'weekly' && Array.isArray(origRepeat.weekdays) && origRepeat.weekdays.length > 0
       ? [...new Set(origRepeat.weekdays.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))].sort((a, b) => a - b)
       : [initDow];
@@ -664,15 +683,28 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       ? dedupeAndSortReminders(event.reminders).slice(0, STR.reminderMax)
       : (initAllDay ? [{ days: 1, time: '20:00' }] : [30]);
 
+    // 新しい予定は今の時刻から（週表示の時間の枠を押した時はその時刻）。終わりは1時間後
+    const now = new Date();
+    const isTimed = !!(event && !event.allDay);
+    const initStartTime = isTimed
+      ? (formatTime(event.start) || '09:00')
+      : (startTime || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+    const initHourAfter = hourAfter(initStartTime);
+    const initEndDate = event ? String(event.end || event.start).slice(0, 10) : (initHourAfter.next ? dayAfter(defDate, 1) : defDate);
+    const initEndTime = isTimed ? (formatTime(event.end) || '10:00') : initHourAfter.time;
+    // 終了日を「1時間後が日をまたぐ」分だけ翌日にしているか（何日も続く予定と区別する。何日も続く予定の終了は自動で動かさない）
+    let endRolled = !(event && event.allDay) && initHourAfter.next && initEndTime === initHourAfter.time
+      && initEndDate === dayAfter(origStartDate, 1);
+
     const form = {
       id: isEdit ? event.id : undefined,
       editScope: canScope ? 'this' : 'all',
       title: event ? event.title : '',
       allDay: initAllDay,
       startDate: origStartDate,
-      startTime: event && !event.allDay ? (formatTime(event.start) || '09:00') : (startTime || '09:00'),
-      endDate: event ? String(event.end || event.start).slice(0, 10) : defDate,
-      endTime: event && !event.allDay ? (formatTime(event.end) || '10:00') : (startTime ? `${String(Math.min(23, Number(startTime.slice(0, 2)) + 1)).padStart(2, '0')}:00` : '10:00'),
+      startTime: initStartTime,
+      endDate: initEndDate,
+      endTime: initEndTime,
       members: event ? (event.members || []).slice() : (memberId ? [memberId] : (me ? [me.id] : [])),
       color: event ? (event.color || null) : null,
       repeatFreq: origRepeat ? origRepeat.freq : '',
@@ -686,6 +718,35 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       memo: event ? (event.memo || '') : '',
     };
     let prevStartDow = initDow;
+
+    // 入力の候補（新しい予定だけ）。集めるのは開いた時の1回で、打つたびの絞り込みは手元だけ
+    const suggestLoad = !isEdit && typeof store.suggestEvents === 'function'
+      ? Promise.resolve(store.suggestEvents()).then((list) => (list || []).map((c) => ({ ...c, key: foldText(c.title) }))).catch(() => [])
+      : null;
+    let suggestions = null;
+    let privateFromSuggest = false; // 今の「自分だけ」は候補が入れた物
+
+    function applySuggestion(c) {
+      form.title = c.title;
+      form.allDay = c.allDay;
+      if (!c.allDay && c.startTime) {
+        form.startTime = c.startTime;
+        form.endTime = c.endTime || hourAfter(c.startTime).time;
+      }
+      const after = hourAfter(form.startTime);
+      endRolled = !c.allDay && c.spanDays === 1 && !!after && after.next && form.endTime === after.time;
+      if (form.startDate) form.endDate = dayAfter(form.startDate, c.spanDays);
+      form.members = (c.members || []).filter((id) => members.some((m) => m.id === id));
+      form.color = c.color || null;
+      form.reminders = dedupeAndSortReminders(c.reminders || []);
+      form.remindersTouched = true;
+      form.memo = c.memo || '';
+      // 「自分だけ」は入れる向きだけ写す。前の候補が入れた分は元へ戻し、手で入れた分は残す
+      if (privateFromSuggest) form.private = false;
+      privateFromSuggest = !!c.private && !form.private;
+      if (c.private) form.private = true;
+      renderCurrent(null);
+    }
 
     function monthlyCandidates() {
       const d = parseIso(form.startDate || origStartDate);
@@ -743,6 +804,14 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             showErr(STR.errTitleRequired);
             return;
           }
+          if (!form.startDate || !form.endDate) {
+            showErr(STR.errDateRequired);
+            return;
+          }
+          if (!form.allDay && (!form.startTime || !form.endTime)) {
+            showErr(STR.errTimeRequired);
+            return;
+          }
           const isThisOnly = canScope && form.editScope === 'this';
           let startDateVal = form.startDate;
           let endDateVal = form.endDate;
@@ -750,23 +819,37 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
           if (!isThisOnly) {
             rep = buildRepeatPayload();
-            if (rep && rep.freq === 'weekly' && Array.isArray(rep.weekdays) && rep.weekdays.length > 0) {
+            // 開始日が繰り返しの回でない時は、最初の回の日へそろえる（毎週は選んだ曜日・毎月の「最後の◯曜日」はその日）。
+            // この日だけ直した回を開いて日付を変えていない時は、そろえない（全部の回がずれ、前の回が消える）
+            const keepDate = !!(event && event.overridden) && startDateVal === origStartDate;
+            let shift = 0;
+            if (rep && !keepDate && rep.freq === 'weekly' && Array.isArray(rep.weekdays) && rep.weekdays.length > 0) {
               const sDow = parseIso(startDateVal).getDay();
-              if (!rep.weekdays.includes(sDow)) {
-                let shift = 0;
-                for (let offset = 1; offset <= 6; offset++) {
-                  if (rep.weekdays.includes((sDow + offset) % 7)) {
-                    shift = offset;
-                    break;
-                  }
-                }
-                if (shift > 0) {
-                  const spanDays = Math.max(0, Math.round((parseIso(endDateVal) - parseIso(startDateVal)) / 86400000));
-                  const nextStart = addDays(parseIso(startDateVal), shift);
-                  startDateVal = iso(nextStart);
-                  endDateVal = iso(addDays(nextStart, spanDays));
+              for (let offset = 0; offset <= 6; offset++) {
+                if (rep.weekdays.includes((sDow + offset) % 7)) {
+                  shift = offset;
+                  break;
                 }
               }
+            } else if (rep && !keepDate && rep.freq === 'monthly' && rep.nth === -1) {
+              const s = parseIso(startDateVal);
+              const lastOf = (month) => {
+                const end = new Date(s.getFullYear(), month + 1, 0);
+                return addDays(end, -((end.getDay() - rep.weekday + 7) % 7));
+              };
+              let first = lastOf(s.getMonth());
+              if (first < s) first = lastOf(s.getMonth() + 1);
+              shift = Math.round((first - s) / 86400000);
+            }
+            if (shift > 0) {
+              const spanDays = Math.max(0, Math.round((parseIso(endDateVal) - parseIso(startDateVal)) / 86400000));
+              startDateVal = dayAfter(startDateVal, shift);
+              endDateVal = dayAfter(startDateVal, spanDays);
+            }
+            // 開始日より前で終わる繰り返しは、1件も出ない予定になる
+            if (rep && rep.until && rep.until < startDateVal && rep.until !== (origRepeat && origRepeat.until)) {
+              showErr(STR.errRepeatUntil);
+              return;
             }
           }
 
@@ -859,9 +942,43 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         inTitle.type = 'text';
         inTitle.value = form.title;
         inTitle.placeholder = STR.fieldTitlePlaceholder;
-        inTitle.oninput = () => { form.title = inTitle.value; };
         fTitle.appendChild(inTitle);
         stackEl.appendChild(fTitle);
+
+        // 入力の候補（題の欄のすぐ下・新しい予定だけ）
+        const sugBox = el('div', 'suggest-box');
+        sugBox.hidden = true;
+        function drawSuggest() {
+          if (!suggestions) return;
+          sugBox.textContent = '';
+          const q = foldText(form.title);
+          const hits = q ? suggestions.filter((c) => c.key.includes(q)) : suggestions;
+          const frequent = hits.filter((c) => c.count >= 2).sort((a, b) => b.count - a.count).slice(0, SUGGEST_FREQUENT_MAX);
+          const recent = hits.filter((c) => !frequent.includes(c)).slice(0, SUGGEST_MAX - frequent.length);
+          [[STR.suggestFrequent, frequent], [STR.suggestRecent, recent]].forEach(([heading, list]) => {
+            if (!list.length) return;
+            const group = el('div', 'suggest-group');
+            group.appendChild(el('span', 'kit-row-sub', heading));
+            const chipsEl = el('div', 'chip-group');
+            list.forEach((c) => {
+              const b = el('button', 'chip-btn suggest-chip');
+              b.type = 'button';
+              b.appendChild(el('span', '', c.title));
+              b.appendChild(el('span', 'suggest-time', c.allDay ? STR.allDay : `${c.startTime}〜${c.endTime}`));
+              b.onclick = () => applySuggestion(c);
+              chipsEl.appendChild(b);
+            });
+            group.appendChild(chipsEl);
+            sugBox.appendChild(group);
+          });
+          sugBox.hidden = !sugBox.childNodes.length;
+        }
+        inTitle.oninput = () => { form.title = inTitle.value; drawSuggest(); };
+        if (suggestLoad) {
+          stackEl.appendChild(sugBox);
+          if (suggestions) drawSuggest();
+          else suggestLoad.then((list) => { suggestions = list; drawSuggest(); });
+        }
 
         // 終日スイッチ
         const swCard = el('div', 'kit-card');
@@ -872,6 +989,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             form.allDay = v;
             inStartTime.hidden = v;
             inEndTime.hidden = v;
+            // 翌日にした終了日は、終日の間は開始日に戻し、終日を外したらまた翌日にする
+            const after = hourAfter(form.startTime);
+            if (v) {
+              if (endRolled) form.endDate = form.startDate;
+            } else if (form.startDate && (endRolled || (form.endDate === form.startDate && !!after && after.next && form.endTime === after.time))) {
+              endRolled = true;
+              form.endDate = dayAfter(form.startDate, 1);
+            }
+            inEndDate.value = form.endDate;
             if (!form.remindersTouched) {
               form.reminders = v ? [{ days: 1, time: '20:00' }] : [30];
             }
@@ -894,7 +1020,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         inStartDate.value = form.startDate;
         inStartDate.onchange = () => {
           form.startDate = inStartDate.value;
-          if (form.endDate < form.startDate) {
+          if (endRolled && form.startDate) {
+            form.endDate = form.allDay ? form.startDate : dayAfter(form.startDate, 1);
+            inEndDate.value = form.endDate;
+          } else if (form.endDate < form.startDate) {
             form.endDate = form.startDate;
             inEndDate.value = form.endDate;
           }
@@ -913,7 +1042,17 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         inStartTime.type = 'time';
         inStartTime.value = form.startTime;
         inStartTime.hidden = form.allDay;
-        inStartTime.onchange = () => { form.startTime = inStartTime.value; };
+        // 開始の時刻を変えたら終了は1時間後（日をまたげば終了日も翌日）。何日も続く予定の終了は触らない
+        inStartTime.onchange = () => {
+          form.startTime = inStartTime.value;
+          const after = hourAfter(form.startTime);
+          if (!after || !form.startDate || (!endRolled && form.endDate > form.startDate)) return;
+          endRolled = after.next;
+          form.endTime = after.time;
+          form.endDate = after.next ? dayAfter(form.startDate, 1) : form.startDate;
+          inEndTime.value = form.endTime;
+          inEndDate.value = form.endDate;
+        };
         rStart.appendChild(inStartDate);
         rStart.appendChild(inStartTime);
         fStart.appendChild(rStart);
@@ -925,7 +1064,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const inEndDate = el('input', 'kit-input');
         inEndDate.type = 'date';
         inEndDate.value = form.endDate;
-        inEndDate.onchange = () => { form.endDate = inEndDate.value; };
+        inEndDate.onchange = () => { form.endDate = inEndDate.value; endRolled = false; };
         const inEndTime = el('input', 'kit-input');
         inEndTime.type = 'time';
         inEndTime.value = form.endTime;
@@ -1032,10 +1171,21 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         // 毎週の曜日複数選択（0=日..6=土）
         const wkField = el('div', 'form-field');
         wkField.appendChild(el('span', 'kit-row-sub', STR.fieldRepeatWeekdays));
+        const wkPreset = el('button', 'chip-btn weekday-preset', STR.repeatWeekdaysPreset);
+        wkPreset.type = 'button';
+        wkPreset.onclick = () => {
+          form.repeatWeekdays = [1, 2, 3, 4, 5];
+          renderWeekdayBtns();
+          refreshRepeatPreview();
+        };
+        wkField.appendChild(wkPreset);
         const wkGrid = el('div', 'dow-toggle-grid');
         wkGrid.setAttribute('role', 'group');
         wkGrid.setAttribute('aria-label', STR.fieldRepeatWeekdays);
         function renderWeekdayBtns() {
+          const isWorkdays = [...form.repeatWeekdays].sort((a, b) => a - b).join() === '1,2,3,4,5';
+          wkPreset.classList.toggle('on', isWorkdays);
+          wkPreset.setAttribute('aria-pressed', isWorkdays ? 'true' : 'false');
           wkGrid.textContent = '';
           STR.dow.forEach((lbl, dowIdx) => {
             const isOn = form.repeatWeekdays.includes(dowIdx);
@@ -1118,7 +1268,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             return;
           }
           const rep = buildRepeatPayload();
-          repPreview.textContent = repeatSummary(rep, form.startDate, form.startDate);
+          repPreview.textContent = repeatSummary(rep, form.startDate, form.startDate, { yearDate: true });
         }
 
         selRep.onchange = () => {
@@ -1305,7 +1455,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           label: STR.fieldPrivate,
           sub: STR.fieldPrivateHint,
           checked: form.private,
-          onChange: (v) => { form.private = v; },
+          onChange: (v) => { form.private = v; privateFromSuggest = false; },
         });
         privCard.appendChild(privRow);
         stackEl.appendChild(privCard);
@@ -1685,8 +1835,13 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           fileInput.value = '';
           if (!file) return;
           try {
-            await store.importFile(file);
+            clippedRow.hidden = true;
+            const result = await store.importFile(file);
             note(STR.set.importDone);
+            if (result && result.clipped >= 1) {
+              clippedText.textContent = STR.set.importClipped(result.clipped);
+              clippedRow.hidden = false;
+            }
             await refresh();
           } catch (_) {
             note(STR.set.importErr);
@@ -1694,6 +1849,12 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         };
         wrap.appendChild(fileInput);
         addNavRow(bkCard, STR.set.importRow, STR.set.importRowSub, () => fileInput.click());
+        const clippedRow = el('div', 'kit-row import-clipped');
+        const clippedText = el('span', 'kit-row-label', '');
+        clippedRow.appendChild(clippedText);
+        clippedRow.hidden = true;
+        clippedRow.setAttribute('role', 'status');
+        bkCard.appendChild(clippedRow);
         wrap.appendChild(bkCard);
 
         // ---- セクション5: アプリ情報（画面の決まり 共通仕様） ----
@@ -2391,6 +2552,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const inName = el('input', 'kit-input');
         inName.type = 'text';
         inName.value = f.name;
+        inName.maxLength = 100;
         inName.oninput = () => { f.name = inName.value; };
         fName.appendChild(inName);
         wrap.appendChild(fName);
@@ -2429,14 +2591,21 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             err.hidden = false;
             return;
           }
-          await store.saveMember({
-            id: f.id,
-            name: f.name.trim(),
-            color: f.color,
-            isMe: f.isMe,
-            hasDevice: f.hasDevice,
-            birthday: f.birthday || null,
-          });
+          try {
+            await store.saveMember({
+              id: f.id,
+              name: f.name.trim(),
+              color: f.color,
+              isMe: f.isMe,
+              hasDevice: f.hasDevice,
+              birthday: f.birthday || null,
+            });
+          } catch (e) {
+            err.textContent = (e && e.message) || STR.errSaveGeneric;
+            err.hidden = false;
+            try { err.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+            return;
+          }
           note(STR.set.memberSaved);
           await refresh();
           back();
@@ -2614,6 +2783,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     let inv = null;
     let pendingJoins = [];
     let joinCollided = false;
+    let joinRefused = null;
     let familyClosed = null;
     let maybeStranded = false;
     let acceptedName = null;
@@ -2638,6 +2808,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             invite: inv,
             pendingJoins,
             joinCollided,
+            joinRefused,
             familyClosed,
             maybeStranded,
             acceptedName,
@@ -2696,6 +2867,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paint();
               try {
                 await store.rejectJoin(req.id);
+                inv = null;
+                inviteClosed = 'rejected';
                 note(STR.setup.inviteRejectedToast);
                 await syncInviteState();
               } catch (err) {
@@ -2717,6 +2890,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             ]);
             if (!alive) return;
             joinCollided = !!(ss && ss.joinCollided);
+            joinRefused = (ss && ss.joinRefused) || null;
             familyClosed = (ss && ss.familyClosed) || null;
             maybeStranded = !!(ss && ss.maybeStranded);
             pendingJoins = Array.isArray(pj) ? pj : [];
@@ -2727,7 +2901,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             }
             if (createIfMissing && !familyClosed && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
               try {
-                inv = await store.createInvite();
+                inv = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
                 inviteErr = '';
               } catch (err) {
                 inv = null;
@@ -2766,6 +2940,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     let inv = null;
     let pendingJoins = [];
     let joinCollided = false;
+    let joinRefused = null;
     let acceptedName = null;
     let inviteErr = '';
     let inviteClosed = false;
@@ -2798,7 +2973,20 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           });
 
           const confirmTextEl = el('p', 'device-remove-warn', '');
+          // Windows のパソコンは QR コードを読み取れないので、作り直すと入り直せない（新しいグループに残る端末だけ数える）
+          const pcWarnEl = el('div', 'join-warn-card recreate-pc-warning');
+          const pcWarnHead = el('div', 'join-warn-head');
+          pcWarnHead.appendChild(iconEl('warn', 20));
+          const pcWarnText = el('span', '', '');
+          pcWarnHead.appendChild(pcWarnText);
+          pcWarnEl.appendChild(pcWarnHead);
+          function refreshPcWarn() {
+            const staying = devices.filter((d) => !d.isThis && d.kind !== 'android' && !selectedLost.has(d.id));
+            pcWarnEl.hidden = !staying.length;
+            pcWarnText.textContent = STR.set.recreatePcWarn(staying.filter((d) => d.kind === 'pc').map((d) => d.name).join('・'));
+          }
           function refreshConfirmMsg() {
+            refreshPcWarn();
             const names = candidates
               .filter((c) => selectedLost.has(c.id))
               .map((c) => c.name)
@@ -2841,6 +3029,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           msgRow.appendChild(confirmTextEl);
           msgCard.appendChild(msgRow);
           wrap.appendChild(msgCard);
+          wrap.appendChild(pcWarnEl);
 
           async function runRecreate(force) {
             try {
@@ -2909,6 +3098,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             invite: inv,
             pendingJoins,
             joinCollided,
+            joinRefused,
             acceptedName,
             inviteErr,
             inviteClosed,
@@ -2965,6 +3155,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paintInvite();
               try {
                 await store.rejectJoin(req.id);
+                inv = null;
+                inviteClosed = 'rejected';
                 note(STR.setup.inviteRejectedToast);
                 await syncRecreateInvite();
               } catch (err) {
@@ -2986,6 +3178,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             ]);
             if (!alive) return;
             joinCollided = !!(ss && ss.joinCollided);
+            joinRefused = (ss && ss.joinRefused) || null;
             pendingJoins = Array.isArray(pj) ? pj : [];
             if (joinCollided) {
               inv = null;
@@ -2994,7 +3187,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             }
             if (createIfMissing && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
               try {
-                inv = await store.createInvite();
+                inv = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
                 inviteErr = '';
               } catch (err) {
                 inv = null;
@@ -3028,8 +3221,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     let joinCode = null;
     let joinText = '';
     let joining = null;
+    let joinReason = null;
     let wasWaiting = false;
     let errText = '';
+    let camError = ''; // ''｜'denied'（カメラの使用を断った）｜'failed'（ほかの理由で使えない）
 
     push({
       kind: 'settings-sub',
@@ -3052,6 +3247,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           if (!alive) return false;
           const next = (ss && ss.joining) || null;
           joining = next;
+          joinReason = (ss && ss.joinReason) || null;
           if (next === 'waiting' || next === 'rejected' || next === 'expired') {
             confirmed = true;
           }
@@ -3074,6 +3270,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           const statusCard = buildJoinStatusCard({
             joinCode,
             joining,
+            joinReason,
             showConfirmLater: !!joinCode || joining === 'waiting',
             onRetry: () => {
               cameraStarting = false;
@@ -3162,10 +3359,17 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           video.muted = true;
           camFrame.appendChild(video);
           camFrame.appendChild(el('div', 'camera-reticle'));
-          wrap.appendChild(camFrame);
+          const noScanText = INVITE_BY_TEXT ? STR.setup.joinCameraUnavailable : STR.set.rejoinNoScan;
+          const noScan = !INVITE_BY_TEXT && (!('BarcodeDetector' in window) || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia));
+          const denied = camError === 'denied' && !noScan;
+          const deniedEl = denied ? buildCameraDeniedCard() : null;
+          if (deniedEl) wrap.appendChild(deniedEl);
+          camFrame.hidden = denied;
+          if (!noScan) wrap.appendChild(camFrame);
 
-          const camMsg = el('div', 'kit-row-sub', STR.setup.joinCameraHint);
-          const camBtn = el('button', 'kit-btn', activeStream ? STR.setup.joinCameraStop : STR.setup.joinCameraStart);
+          const camMsg = el('div', 'kit-row-sub', noScan || camError === 'failed' ? noScanText : STR.setup.joinCameraHint);
+          camMsg.hidden = denied;
+          const camBtn = el('button', 'kit-btn', activeStream ? STR.setup.joinCameraStop : (denied ? STR.setup.cameraRetry : STR.setup.joinCameraStart));
           camBtn.type = 'button';
           camBtn.onclick = async () => {
             if (activeStream) {
@@ -3177,18 +3381,24 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             }
             stopCamera();
             if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-              camMsg.textContent = STR.setup.joinCameraUnavailable;
+              camMsg.textContent = noScanText;
               return;
             }
             cameraStarting = true;
+            camError = '';
+            let stream = null;
             try {
-              const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+              stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
               if (!alive || !cameraStarting || !video.isConnected) {
                 stream.getTracks().forEach((tr) => tr.stop());
                 return;
               }
               cameraStarting = false;
               activeStream = stream;
+              // 前に断られた時の案内は消して、映像の枠を出す
+              if (deniedEl) deniedEl.remove();
+              camFrame.hidden = false;
+              camMsg.hidden = false;
               video.srcObject = activeStream;
               await video.play();
               camBtn.textContent = STR.setup.joinCameraStop;
@@ -3210,14 +3420,14 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
                 if (activeStream && alive) requestAnimationFrame(tick);
               };
               requestAnimationFrame(tick);
-            } catch (_) {
+            } catch (err) {
               cameraStarting = false;
               stopCamera();
-              camBtn.textContent = STR.setup.joinCameraStart;
-              camMsg.textContent = STR.setup.joinCameraUnavailable;
+              camError = !stream && isCameraDenied(err) ? 'denied' : 'failed';
+              if (alive) drawRejoin();
             }
           };
-          wrap.appendChild(camBtn);
+          if (!noScan) wrap.appendChild(camBtn);
           wrap.appendChild(camMsg);
 
           joinRefs = { statusHost, videoEl: video, camBtn, camMsg };
@@ -3241,7 +3451,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             submitRejoinCode(joinText);
           };
           pasteField.appendChild(parseBtn);
-          wrap.appendChild(pasteField);
+          if (INVITE_BY_TEXT) wrap.appendChild(pasteField);
 
           if (errText) wrap.appendChild(el('div', 'form-err', errText));
         }

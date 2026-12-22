@@ -21,6 +21,12 @@ export const KINDS = ['ev', 'mem', 'dev', 'join', 'welcome', 'reject', 'snap', '
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const PART_EXPIRE_MS = 3 * 24 * 3600 * 1000;
+// 分割の受け取りの上限（正しい全部の写し＝予定 5,000 件は数百通・展開して数 MB で通る）
+const MAX_PARTS = 5000;                  // 1つの中身を分けた通数
+const MAX_PART_DATA = 6000;              // 1通の data の字数（正しい1通は push の上限に収まる＝6000 字にならない）
+export const MAX_INFLATED = 24 * 1024 * 1024; // 組み立てた中身（展開した後）のバイト数
+const MAX_PENDING = 100;                 // 送り手1人の、そろっていない中身の数（順序が混ざって届いても消し合わない大きさ）
+const MAX_PENDING_PARTS = 10000;         // 送り手1人の、そろっていない中身の通数の合計
 
 export function byteLength(s) {
   return enc.encode(s).length;
@@ -31,7 +37,33 @@ async function pipeBytes(bytes, stream) {
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 }
 export const gzip = (bytes) => pipeBytes(bytes, new CompressionStream('gzip'));
-export const gunzip = (bytes) => pipeBytes(bytes, new DecompressionStream('gzip'));
+
+/** バイト列をまとめて1本にする */
+function concatBytes(chunks, total) {
+  const all = new Uint8Array(total);
+  let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  return all;
+}
+
+/** gzip を展開しながら数え、max バイトを超えたらそこで止めて例外。入力は小さく切って渡す（展開の途中で大きく膨らまない） */
+export async function gunzip(bytes, max = MAX_INFLATED) {
+  let at = 0;
+  const src = new ReadableStream({
+    pull(c) { if (at >= bytes.length) c.close(); else c.enqueue(bytes.subarray(at, (at += 4096))); },
+  });
+  const reader = src.pipeThrough(new DecompressionStream('gzip')).getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) { reader.cancel().catch(() => {}); throw new Error('中身が大きすぎます'); }
+    chunks.push(value);
+  }
+  return concatBytes(chunks, total);
+}
 
 /** 形が合っているか（合わなければ理由の文字列・合えば null）。 */
 export function checkEnvelope(env, groupId) {
@@ -100,16 +132,18 @@ export async function toWire(group, env, { max = MAX_PLAINTEXT, sign = null, tag
  */
 export async function addPart(storage, env, now) {
   const b = env.body;
-  if (!b || typeof b.id !== 'string' || !Number.isInteger(b.i) || !Number.isInteger(b.n)
-    || b.n < 1 || b.n > 5000 || b.i < 0 || b.i >= b.n || typeof b.data !== 'string') return null;
+  if (!b || typeof b.id !== 'string' || !/^[\w-]{1,64}$/.test(b.id) || !Number.isInteger(b.i) || !Number.isInteger(b.n)
+    || b.n < 1 || b.n > MAX_PARTS || b.i < 0 || b.i >= b.n || typeof b.data !== 'string' || b.data.length > MAX_PART_DATA) return null;
   const key = env.from + ':' + b.id;
   // 頭（数・期限）。前の版の形（got に全部を持つ）が残っていたら作り直す。n の違う物は捨てる
-  let sameN = true;
+  let sameN = true, fresh = false;
   await storage.update('parts', key, (old) => {
     if (old && !old.got) { if (old.n !== b.n) sameN = false; return undefined; }
+    fresh = true;
     return { k: key, n: b.n, c: 0, at: now };
   });
   if (!sameN) return null;
+  if (fresh) await evictParts(storage, env.from, key);
   // part 1通は自分のレコードへ（同じ part の二重は数えない）
   const pk = key + '#' + b.i;
   const ins = await storage.update('parts', pk, (old) => (old ? undefined : { k: pk, at: now, data: b.data }));
@@ -120,21 +154,37 @@ export async function addPart(storage, env, now) {
   const took = await storage.update('parts', key, (old) => (old && old.c >= old.n ? null : undefined));
   if (!took.changed) return null;
   const chunks = [];
-  let missing = false;
+  let broken = false, total = 0;
   for (let i = 0; i < b.n; i++) {
     const p = await storage.get('parts', key + '#' + i);
-    if (p && typeof p.data === 'string') chunks.push(unb64u(p.data)); else missing = true;
-    await storage.del('parts', key + '#' + i);
+    await storage.del('parts', key + '#' + i); // 読めない中身があっても、残りは全部片付ける
+    if (broken) continue;
+    try {
+      const c = unb64u(p.data);
+      total += c.length;
+      if (total > MAX_INFLATED) broken = true; else chunks.push(c);
+    } catch (_) { broken = true; }
   }
-  if (missing) return null;
-  const total = chunks.reduce((s, c) => s + c.length, 0);
-  const all = new Uint8Array(total);
-  let o = 0;
-  for (const c of chunks) { all.set(c, o); o += c.length; }
+  if (broken) return null;
+  const all = concatBytes(chunks, total);
   let inner;
   try { inner = JSON.parse(dec.decode(b.z === 'gz' ? await gunzip(all) : all)); } catch (_) { return null; }
   if (!inner || inner.from !== env.from) return null;
   return inner;
+}
+
+/** 送り手 from の、そろっていない中身の数と通数の合計が上限を超えたら、古い物から捨てる（今届いた keep は残す） */
+async function evictParts(storage, from, keep) {
+  const mine = (await storage.getAll('parts')).filter((p) => p.k.startsWith(from + ':'));
+  const heads = mine.filter((p) => typeof p.data !== 'string').sort((a, b) => a.at - b.at);
+  let count = heads.length, parts = heads.reduce((s, h) => s + h.n, 0);
+  for (const h of heads) {
+    if (count <= MAX_PENDING && parts <= MAX_PENDING_PARTS) break;
+    if (h.k === keep) continue;
+    for (const p of mine) if (p.k === h.k || p.k.startsWith(h.k + '#')) await storage.del('parts', p.k);
+    count--;
+    parts -= h.n;
+  }
 }
 
 /** 3 日以上前の途中の part を捨てる。捨てた数を返す。 */

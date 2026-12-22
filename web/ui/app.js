@@ -121,6 +121,19 @@ function takeLaunchDay() {
   }
 }
 
+/** 起動の絵を、今の画面が描かれてから薄くして取り除く。何度呼んでもよい */
+function hideSplash() {
+  const splash = document.getElementById('splash');
+  if (!splash || splash.dataset.hiding) return;
+  splash.dataset.hiding = '1';
+  // 2 こま待つ＝描いた画面が出てから消し始める
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    splash.classList.add('done');
+    const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTimeout(() => splash.remove(), still ? 0 : 220);
+  }));
+}
+
 async function boot() {
   const store = window.Store;
   const root = document.getElementById('app');
@@ -141,6 +154,7 @@ async function boot() {
     card.appendChild(actRow);
     shell.appendChild(card);
     root.appendChild(shell);
+    hideSplash();
     return;
   }
 
@@ -160,6 +174,7 @@ async function boot() {
       applyTheme: (th, auto) => applyThemeAttr(th, auto),
       onDone: () => startMain(),
     });
+    hideSplash();
     return;
   }
 
@@ -1686,9 +1701,13 @@ async function boot() {
       const hit = groups.find((g) => g.dataset.listDate >= launchDay);    // その日に予定が無ければ、次に予定のある日
       if (hit) hit.scrollIntoView({ block: 'start' });
     }
+    hideSplash();
     maybeOpenPickSelf(state.syncStatus);
     checkHelperStatus({ recheck: false });
   }
 }
 
-boot();
+boot().catch((e) => {
+  hideSplash(); // 起動に失敗しても絵は残さない
+  throw e;
+});

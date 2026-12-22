@@ -743,6 +743,38 @@ public class CoreTest {
             eq(true, bridge.contains("boolean syncNow()") && bridge.contains("sync-now") && bridge.contains("if (!pageAlive()) return false;"), "Bridge.syncNow は頁が生きている時だけ橋で sync-now を送る");
             eq(true, refresh.contains("Bridge.I.syncNow()") && refresh.contains("WAIT_MS = 10_000") && refresh.contains("DayLink.url("), "Refresh: 送れなければ・10 秒来なければ、今日の日を開く道へ落ちる");
             eq(true, read(root, dir + "Widgets.java").contains("onFeedSaved"), "写しを受け取ったら ↻ の待ちへ知らせる");
+            // ↻ で上下のバーが黒くならない: 窓は 1x1（バーに掛からない）・念のためバーは透明
+            eq(true, refresh.contains("shrinkWindow();") && refresh.contains("p.width = 1;") && refresh.contains("p.height = 1;"), "Refresh の窓は 1x1（全画面の透明の窓はバーを黒くした）");
+            String styles = read(root, "app/src/main/res/values/styles.xml");
+            int ta = styles.indexOf("<style name=\"RefreshTheme\"");
+            int te = ta < 0 ? -1 : styles.indexOf("</style>", ta);
+            String theme = ta >= 0 && te > ta ? styles.substring(ta, te) : "";
+            for (String item : new String[] {"windowDrawsSystemBarBackgrounds\">true", "statusBarColor\">@android:color/transparent",
+                    "navigationBarColor\">@android:color/transparent", "windowIsTranslucent\">true"})
+                eq(true, theme.contains("android:" + item), "RefreshTheme の " + item);
+            // 起動画面から頁へは横へ滑らせない・フェード（13 以下は起動画面が上で消える・14 以上は頁が現れる）
+            eq(true, bridge.contains("handed ? 0 : R.anim.page_in, handed ? 0 : R.anim.page_out"), "TWA を開く時はフェードの指定を足す（部品は渡さない）・起動画面の絵を渡せた時は動きを付けない");
+            eq(true, bridge.contains("intent.hasExtra(TrustedWebActivityIntentBuilder.EXTRA_SPLASH_SCREEN_PARAMS)"), "絵を渡せたかは開く指定で見る（渡せなければフェードへ落ちる）");
+            // 起動画面の絵を Chrome へ渡す（頁が描けるまで白い画面を挟まない）
+            String handoff = read(root, dir + "SplashHandoff.java");
+            eq(true, bridge.contains("attemptNo == 1 && a != null ? new SplashHandoff(a) : null"), "絵を渡すのは入口の画面から開く1回目だけ");
+            eq(false, handoff.contains("setContentView("), "受け渡しは Main の中身を替えない（開いています…・もう一度開くの案内を残す）");
+            eq(true, handoff.contains("TrustedWebUtils.transferSplashImage(") && handoff.contains("main.postDelayed(giveUp, TIMEOUT_MS)") && handoff.contains("TIMEOUT_MS = 1000"),
+                    "渡せない・1 秒で終わらない時は絵なしで開く");
+            eq(true, handoff.contains("ICON_DP = 288") && read(root, "app/src/main/res/drawable/launch_bg.xml").contains("android:width=\"288dp\""), "渡す絵は起動画面のアイコンと同じ大きさ");
+            int pa = mf.indexOf("android:name=\"androidx.core.content.FileProvider\"");
+            int pe = pa < 0 ? -1 : mf.indexOf("</provider>", pa);
+            eq(true, pa >= 0 && pe > pa && mf.substring(pa, pe).contains("android:exported=\"false\"") && mf.substring(pa, pe).contains("android:authorities=\"${applicationId}.splash\""),
+                    "絵を渡す口は外に開かない");
+            String paths = read(root, "app/src/main/res/xml/splash_paths.xml");
+            eq(true, paths.contains("<files-path name=\"splash\" path=\"splash/\" />") && paths.indexOf("path=") == paths.lastIndexOf("path="), "渡す口が見せるのは files/splash/ だけ");
+            String oldIn = read(root, "app/src/main/res/anim/page_in.xml"), oldOut = read(root, "app/src/main/res/anim/page_out.xml");
+            String newIn = read(root, "app/src/main/res/anim-v34/page_in.xml"), newOut = read(root, "app/src/main/res/anim-v34/page_out.xml");
+            for (String x : new String[] {oldIn, oldOut, newIn, newOut})
+                eq(false, x.contains("<translate") || x.contains("<scale") || x.contains("XDelta"), "起動の切り替えは透け具合だけ（動かさない）");
+            eq(true, oldIn.contains("android:fromAlpha=\"1.0\"") && oldOut.contains("android:toAlpha=\"0.0\"") && oldOut.contains("android:zAdjustment=\"top\""),
+                    "13 以下: 頁は濃いまま（半透明にすると Chrome の下地が透けて暗くなる）・起動画面が上で消える");
+            eq(true, newIn.contains("android:fromAlpha=\"0.0\"") && newOut.contains("android:toAlpha=\"1.0\""), "14 以上: 頁が薄くから現れる");
         } catch (java.io.IOException ex) {
             eq("読める", String.valueOf(ex), "launchFlow");
         }

@@ -8,6 +8,9 @@ import {
   makeSwitchRow,
   note,
   renderInviteContent,
+  INVITE_BY_TEXT,
+  buildCameraDeniedCard,
+  isCameraDenied,
   syncTempDeviceNameAfterPick,
   THEME_ORDER,
   THEME_PREVIEW,
@@ -30,6 +33,8 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     acceptedName: null,
     inviteErr: '',
     inviteClosed: false,
+    joinRefused: null,
+    joinReason: null,
     inviteBusy: false,
     joinInput: '',
     joinCode: null,
@@ -45,6 +50,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     cameraActive: false,
     cameraStarting: false,
     cameraMsg: '',
+    cameraDenied: false,
     notify: Object.assign({ familyChange: true, beforeEvent: true, mine: false }, settings.notify || {}),
     theme: settings.theme || 'washi',
     startView: settings.startView || 'month',
@@ -90,6 +96,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       ]);
       if (disposed) return;
       st.joinCollided = !!(ss && ss.joinCollided);
+      st.joinRefused = (ss && ss.joinRefused) || null;
       st.pendingJoins = Array.isArray(pj) ? pj : [];
       if (st.joinCollided) {
         st.invite = null;
@@ -98,7 +105,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       }
       if (createIfMissing && !st.joinCollided && !st.invite && !st.inviteErr && !st.inviteClosed && !st.inviteBusy) {
         try {
-          st.invite = await store.createInvite();
+          st.invite = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
           st.inviteErr = '';
         } catch (err) {
           st.invite = null;
@@ -120,6 +127,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     if (disposed) return false;
     const nextJoining = (ss && ss.joining) || null;
     st.joining = nextJoining;
+    st.joinReason = (ss && ss.joinReason) || null;
     if (nextJoining === 'waiting') {
       st.wasWaitingJoin = true;
     }
@@ -149,12 +157,14 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     const statusCard = buildJoinStatusCard({
       joinCode: st.joinCode,
       joining: st.joining,
+      joinReason: st.joinReason,
       showConfirmLater: true,
       onRetry: () => {
         stopCamera();
         st.joinCode = null;
         st.joinInput = '';
         st.joining = null;
+        st.joinReason = null;
         st.wasWaitingJoin = false;
         st.err = '';
         draw();
@@ -221,11 +231,18 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     }
   }
 
+  /** カメラで読み取れない時の案内の字（招待コードの欄がある間は、そちらへ案内する） */
+  const noScanText = () => (INVITE_BY_TEXT ? STR.setup.joinCameraUnavailable : STR.setup.joinNoScan);
+  /** 参加の申し込みが済んでいる（断られた・期限切れは済んでいない） */
+  const joinApplied = () => st.joining !== 'rejected' && st.joining !== 'expired' && !!(st.joinCode || st.joining === 'waiting');
+  const canScan = () => 'BarcodeDetector' in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
   async function startCamera(videoEl) {
     stopCamera();
     st.cameraMsg = '';
-    if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      st.cameraMsg = STR.setup.joinCameraUnavailable;
+    st.cameraDenied = false;
+    if (!canScan()) {
+      st.cameraMsg = noScanText();
       if (joinRefs && joinRefs.camMsgEl && joinRefs.camMsgEl.isConnected) {
         joinRefs.camMsgEl.textContent = st.cameraMsg;
       } else {
@@ -234,8 +251,9 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       return;
     }
     st.cameraStarting = true;
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       if (disposed || !st.cameraStarting || !videoEl.isConnected) {
         stream.getTracks().forEach((tr) => tr.stop());
         return;
@@ -243,6 +261,9 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       st.cameraStarting = false;
       st.cameraStream = stream;
       st.cameraActive = true;
+      // 前に断られた時の案内は消して、映像の枠を出す
+      if (joinRefs && joinRefs.deniedEl) joinRefs.deniedEl.remove();
+      videoEl.parentElement.hidden = false;
       videoEl.srcObject = stream;
       await videoEl.play();
       if (joinRefs && joinRefs.camBtn && joinRefs.camBtn.isConnected) {
@@ -266,14 +287,12 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         if (st.cameraActive && !disposed) requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
-    } catch (_) {
+    } catch (err) {
       stopCamera();
-      st.cameraMsg = STR.setup.joinCameraUnavailable;
-      if (joinRefs && joinRefs.camMsgEl && joinRefs.camMsgEl.isConnected) {
-        joinRefs.camMsgEl.textContent = st.cameraMsg;
-      } else {
-        draw();
-      }
+      // 使用を断られた時は許可のし方を出す。ほかの失敗（カメラが無いなど）は読み取れない端末の案内
+      if (!stream && isCameraDenied(err)) st.cameraDenied = true;
+      else st.cameraMsg = noScanText();
+      draw();
     }
   }
 
@@ -359,6 +378,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       const inp = el('input', 'kit-input');
       inp.type = 'text';
       inp.value = st.name;
+      inp.maxLength = 100;
       inp.placeholder = STR.setup.profileNamePlaceholder;
       inp.addEventListener('input', () => { st.name = inp.value; st.err = ''; });
       nameField.appendChild(inp);
@@ -416,6 +436,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         invite: st.invite,
         pendingJoins: st.pendingJoins,
         joinCollided: st.joinCollided,
+        joinRefused: st.joinRefused,
         acceptedName: st.acceptedName,
         inviteErr: st.inviteErr,
         inviteClosed: st.inviteClosed,
@@ -470,6 +491,8 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
           draw();
           try {
             await store.rejectJoin(req.id);
+            st.invite = null;
+            st.inviteClosed = 'rejected';
             note(STR.setup.inviteRejectedToast);
             await refreshInviteState();
           } catch (err) {
@@ -545,20 +568,41 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       video.muted = true;
       camFrame.appendChild(video);
       camFrame.appendChild(el('div', 'camera-reticle'));
-      body.appendChild(camFrame);
+      // 招待コードの欄が無い時、読み取れない端末には案内と戻り道を出す（カメラの枠とボタンは出さない）
+      const noScan = !INVITE_BY_TEXT && !canScan();
+      const denied = st.cameraDenied && !noScan;
+      const deniedEl = denied ? buildCameraDeniedCard() : null;
+      if (deniedEl) body.appendChild(deniedEl);
+      camFrame.hidden = denied;
+      if (!noScan) body.appendChild(camFrame);
 
-      const camBtn = el('button', 'kit-btn', st.cameraActive ? STR.setup.joinCameraStop : STR.setup.joinCameraStart);
+      const camBtn = el('button', 'kit-btn', st.cameraActive ? STR.setup.joinCameraStop : (denied ? STR.setup.cameraRetry : STR.setup.joinCameraStart));
       camBtn.type = 'button';
       camBtn.onclick = () => {
         if (st.cameraActive) stopCamera();
         else startCamera(video);
       };
-      body.appendChild(camBtn);
+      if (!noScan) body.appendChild(camBtn);
 
-      const camMsgEl = el('p', 'kit-row-sub', st.cameraMsg || STR.setup.joinCameraHint);
+      const camMsgEl = el('p', 'kit-row-sub', noScan ? noScanText() : (st.cameraMsg || STR.setup.joinCameraHint));
+      camMsgEl.hidden = denied;
       body.appendChild(camMsgEl);
+      // 参加の申し込みが済むまでは「次へ進む」の代わりに戻り道を出す
+      if (!joinApplied()) {
+        const choiceBtn = el('button', 'kit-btn', STR.setup.joinBackToChoice);
+        choiceBtn.type = 'button';
+        choiceBtn.onclick = () => {
+          stopCamera();
+          st.cameraMsg = '';
+          st.cameraDenied = false;
+          st.err = '';
+          st.step = 2;
+          draw();
+        };
+        body.appendChild(choiceBtn);
+      }
 
-      joinRefs = { statusHost, videoEl: video, camBtn, camMsgEl };
+      joinRefs = { statusHost, videoEl: video, camBtn, camMsgEl, deniedEl };
 
       const pasteField = el('div', 'form-field');
       pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
@@ -577,7 +621,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         handleJoinCodeSubmit(st.joinInput);
       };
       pasteField.appendChild(parseBtn);
-      body.appendChild(pasteField);
+      if (INVITE_BY_TEXT) body.appendChild(pasteField);
 
       if (st.err) body.appendChild(el('div', 'form-err', st.err));
     } else if (st.step === 4) {
@@ -686,7 +730,9 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
     // フッターボタン
     const foot = el('div', 'setup-foot');
-    if (st.step !== 2 && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
+    // 加わる画面では、参加の申し込みが済むまで「次へ進む」を出さない（加わらないまま1人のグループができる）
+    const cannotJoin = st.step === 3 && st.mode === 'join' && !joinApplied();
+    if (st.step !== 2 && !cannotJoin && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
       const primary = el('button', 'setup-primary-btn');
       primary.type = 'button';
       if (st.step === 0) primary.textContent = STR.setup.btnStart;
@@ -696,7 +742,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       else if (st.step === 6) primary.textContent = STR.setup.doneOpenBtn;
       else primary.textContent = STR.next;
 
-      primary.onclick = async () => {
+      const goNext = async () => {
         stopCamera();
         if (st.step === 1) {
           if (!st.name.trim()) {
@@ -775,6 +821,16 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         }
         st.step += 1;
         draw();
+      };
+      primary.onclick = async () => {
+        try {
+          await goNext();
+        } catch (err) {
+          const msg = (err && err.message) || STR.errSaveGeneric;
+          st.err = msg;
+          note(msg);
+          if (!disposed) draw();
+        }
       };
       foot.appendChild(primary);
     }

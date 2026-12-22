@@ -35,7 +35,7 @@ async function handlePush(event) {
   }
   try {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const msg = { type: 'tsunagu-push', result: result ? { ok: result.ok, from: result.from, kind: result.kind, changed: !!result.changed, joinPending: !!result.joinPending, rewelcome: !!result.rewelcome, collided: !!result.collided, rejectPending: !!result.rejectPending, dup: !!result.dup, familyClosed: !!result.familyClosed, revived: Array.isArray(result.revived) ? result.revived : [] } : null };
+    const msg = { type: 'tsunagu-push', result: result ? { ok: result.ok, from: result.from, kind: result.kind, changed: !!result.changed, joinPending: !!result.joinPending, rewelcome: !!result.rewelcome, collided: !!result.collided, rejectPending: !!result.rejectPending, refused: result.refused || '', dup: !!result.dup, familyClosed: !!result.familyClosed, revived: Array.isArray(result.revived) ? result.revived : [] } : null };
     for (const c of list) c.postMessage(msg);
   } catch (_) { /* 頁が無くてよい */ }
 }

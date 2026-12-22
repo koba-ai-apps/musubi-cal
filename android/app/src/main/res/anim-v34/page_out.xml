@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 14 以上: 頁が現れる間、下の起動画面は動かさず濃いまま置く（両方を薄くすると、間に後ろの地が透ける） -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="200"
+    android:fromAlpha="1.0"
+    android:toAlpha="1.0" />

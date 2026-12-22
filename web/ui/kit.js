@@ -165,17 +165,23 @@ export function reminderLabel(r) {
   return `${min}分前`;
 }
 
-export function repeatSummary(rep, startDateStr, refDateStr) {
+/** yearDate: 毎年の時に月日も出す（入力の画面の要約） */
+export function repeatSummary(rep, startDateStr, refDateStr, { yearDate = false } = {}) {
   if (!rep || !rep.freq) return '';
   const iv = Math.max(1, Number(rep.interval) || 1);
   let base = STR.repeatInterval(rep.freq, iv);
-  if (rep.freq === 'weekly') {
+  if (rep.freq === 'yearly' && yearDate && startDateStr) {
+    const d = parseIso(startDateStr);
+    base = iv === 1 ? STR.repeatYearlyDate(d.getMonth() + 1, d.getDate()) : `${base} ${d.getMonth() + 1}月${d.getDate()}日`;
+  } else if (rep.freq === 'weekly') {
     if (Array.isArray(rep.weekdays) && rep.weekdays.length > 0) {
-      const names = [...new Set(rep.weekdays.map(Number))]
+      const days = [...new Set(rep.weekdays.map(Number))]
         .filter((x) => Number.isInteger(x) && x >= 0 && x <= 6)
-        .sort((a, b) => a - b)
-        .map((w) => STR.dow[w]);
-      if (names.length === 1 && iv === 1) {
+        .sort((a, b) => a - b);
+      const names = days.map((w) => STR.dow[w]);
+      if (days.join() === '1,2,3,4,5') {
+        base = `${base} ${STR.repeatWeekdaysPreset}`;
+      } else if (names.length === 1 && iv === 1) {
         base = `毎週${names[0]}曜日`;
       } else if (names.length > 0) {
         base = `${base} ${STR.repeatWeeklyDays(names)}`;
@@ -401,12 +407,33 @@ async function copyTextToClipboard(text) {
   }
 }
 
+/**
+ * 招待コード（文字）で招く・加わる口を出すか。今は QR コードだけ（目の前で読み取る）。
+ * true にすると、コピー・共有・貼り付けの欄が戻る。中身の口（joinWithQr 等）は変わらない
+ */
+export const INVITE_BY_TEXT = false;
+
+/** カメラの使用を断った（許可すれば読み取れる）失敗か */
+export const isCameraDenied = (err) => !!err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+
+/** カメラの使用を断った時の案内（許可のし方）。「読み取れない端末」とは言わない */
+export function buildCameraDeniedCard() {
+  const card = el('div', 'join-warn-card camera-denied-card');
+  const head = el('div', 'join-warn-head');
+  head.appendChild(iconEl('warn', 20));
+  head.appendChild(el('span', '', STR.setup.cameraDeniedTitle));
+  card.appendChild(head);
+  STR.setup.cameraDeniedHow.forEach((line) => card.appendChild(el('p', 'kit-row-sub', line)));
+  return card;
+}
+
 // 招く側: QR・申し込み承認・重なり・作成失敗・受入後非表示・作り直し警告の共通描画（初期設定／設定／作り直しで使用）
 export function renderInviteContent({
   container,
   invite,
   pendingJoins,
   joinCollided,
+  joinRefused,
   acceptedName,
   inviteErr,
   inviteClosed,
@@ -483,6 +510,17 @@ export function renderInviteContent({
     return;
   }
 
+  // 受け付けなかった申し込みがある時は、短い案内と次にする事
+  if (joinRefused) {
+    const refusedCard = el('div', 'join-warn-card join-refused-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', joinRefused === 'removed' ? STR.setup.joinRefusedRemoved : STR.setup.joinRefusedClash));
+    refusedCard.appendChild(head);
+    refusedCard.appendChild(el('p', 'kit-row-sub', STR.setup.joinRefusedNext));
+    container.appendChild(refusedCard);
+  }
+
   // 参加申し込みが届いていたら最上部に確認コードと「受け入れる」「断る」を出す
   if (Array.isArray(pendingJoins) && pendingJoins.length > 0) {
     pendingJoins.forEach((req) => {
@@ -524,7 +562,8 @@ export function renderInviteContent({
 
     if (!recreateWarning) {
       const stepsBox = el('div', 'invite-steps-box');
-      [STR.setup.inviteStepPhone, canShare ? STR.setup.inviteStepOtherShare : STR.setup.inviteStepOtherCopy].forEach((line) => {
+      const otherStep = canShare ? STR.setup.inviteStepOtherShare : STR.setup.inviteStepOtherCopy;
+      (INVITE_BY_TEXT ? [STR.setup.inviteStepPhone, otherStep] : [STR.setup.inviteStepPhone]).forEach((line) => {
         const p = el('p', 'invite-step-line');
         const idx = line.indexOf(': ');
         if (idx > 0) {
@@ -544,11 +583,11 @@ export function renderInviteContent({
 
     if (!recreateWarning) {
       const notes = el('div', 'invite-code-notes');
-      notes.appendChild(el('p', 'invite-code-note-warn', STR.setup.inviteSecurityNote));
+      notes.appendChild(el('p', 'invite-code-note-warn', INVITE_BY_TEXT ? STR.setup.inviteSecurityNote : STR.setup.inviteFaceOnly));
       qrWrap.appendChild(notes);
 
       const actStack = el('div', 'invite-actions-stack');
-      if (canShare) {
+      if (INVITE_BY_TEXT && canShare) {
         const shareBtn = el('button', 'kit-btn primary invite-action-main', '');
         shareBtn.type = 'button';
         shareBtn.appendChild(iconEl('share', 18));
@@ -578,7 +617,7 @@ export function renderInviteContent({
       };
       copyBlock.appendChild(copyBtn);
       copyBlock.appendChild(el('p', 'kit-row-sub invite-copy-hint', STR.setup.inviteCopyHint));
-      actStack.appendChild(copyBlock);
+      if (INVITE_BY_TEXT) actStack.appendChild(copyBlock);
 
       const reissueBtn = el('button', 'kit-btn invite-btn-reissue', STR.setup.inviteReissue);
       reissueBtn.type = 'button';
@@ -597,7 +636,7 @@ export function renderInviteContent({
         const ok = await copyTextToClipboard(invite.qrText);
         note(ok ? STR.setup.inviteCopiedToast : STR.setup.inviteCopyErr);
       };
-      rowActs.appendChild(copyBtn);
+      if (INVITE_BY_TEXT) rowActs.appendChild(copyBtn);
 
       const reissueBtn = el('button', 'kit-btn', STR.setup.inviteReissue);
       reissueBtn.type = 'button';
@@ -620,6 +659,19 @@ export function renderInviteContent({
     retryBtn.onclick = onReissue;
     errCard.appendChild(retryBtn);
     container.appendChild(errCard);
+  } else if (inviteClosed === 'rejected') {
+    // 断った後の QR コードは使えないので隠し、作り直しを出す
+    const deadCard = el('div', 'join-warn-card invite-dead-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', STR.setup.inviteDeadMsg));
+    deadCard.appendChild(head);
+    const reissueBtn = el('button', 'kit-btn primary', STR.setup.inviteReissue);
+    reissueBtn.type = 'button';
+    reissueBtn.disabled = !!busy;
+    reissueBtn.onclick = onReissue;
+    deadCard.appendChild(reissueBtn);
+    container.appendChild(deadCard);
   } else if (inviteClosed) {
     const closedCard = el('div', 'kit-card invite-closed-card');
     const row = el('div', 'kit-row');
@@ -647,12 +699,14 @@ export function renderInviteContent({
 }
 
 // 加わる側: 確認コード待ち・断られた・期限切れカード（初期設定と設定の両方で使用）
-export function buildJoinStatusCard({ joinCode, joining, onRetry, onConfirmLater, showConfirmLater }) {
+export function buildJoinStatusCard({ joinCode, joining, joinReason, onRetry, onConfirmLater, showConfirmLater }) {
   if (joining === 'rejected' || joining === 'expired') {
     const warnCard = el('div', 'join-warn-card');
     const head = el('div', 'join-warn-head');
     head.appendChild(iconEl('warn', 20));
-    head.appendChild(el('span', '', joining === 'rejected' ? STR.setup.joinRejectedMsg : STR.setup.joinExpiredMsg));
+    // 断られた訳: 'replaced'（招く側が QR コードを作り直した）・'removed'（前に外した端末）・null（断った・申し込みが重なった）
+    const rejectedMsg = { replaced: STR.setup.joinReplacedMsg, removed: STR.setup.joinRemovedMsg }[joinReason] || STR.setup.joinRejectedMsg;
+    head.appendChild(el('span', '', joining === 'rejected' ? rejectedMsg : STR.setup.joinExpiredMsg));
     warnCard.appendChild(head);
     if (onRetry) {
       const retryBtn = el('button', 'kit-btn primary', STR.setup.joinRetryBtn);
@@ -771,6 +825,7 @@ export function buildPickSelfContent({ members, initialName = '', initialColor =
   const inName = el('input', 'kit-input');
   inName.type = 'text';
   inName.value = newName;
+  inName.maxLength = 100;
   inName.placeholder = STR.setup.profileNamePlaceholder;
   inName.addEventListener('input', () => {
     newName = inName.value;

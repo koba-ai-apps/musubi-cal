@@ -14,10 +14,17 @@
     onPort: function (cb) { bridge.cbs.push(cb); },
   };
   window.__tsunaguBridge = bridge;
+  // 橋の相手はこのアプリだけ。Chrome が渡す origin は android-app://<この頁のホスト>/<アプリのパッケージ名>
+  // （Chrome 113・Android 14 と Chrome 133・Android 16 の TWA で実測）。丸ごと一致で見る。違う相手は受けず、その origin を1回だけ console に出す
+  var APP_ORIGIN = 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi';
+  var warned = false;
   window.addEventListener('message', function (e) {
     var p = e.ports && e.ports[0];
     if (!p) return;
-    if (String(e.origin).indexOf('android-app://') !== 0) return;
+    if (e.origin !== APP_ORIGIN) {
+      if (!warned) { warned = true; console.warn('アプリの橋の相手が違うため受けません: ' + e.origin); }
+      return;
+    }
     p.onmessage = function () { /* 返事は transport.js が port.onmessage を付け替えて受ける */ };
     bridge.port = p;
     try { localStorage.setItem('tsunagu-twa', '1'); } catch (_) { /* 無くてよい */ }
@@ -59,6 +66,7 @@
     'mirrorImport', // 1.0.4: 写しの橋（前の予定表から一方向に写す・画面は使わない）
     'helperStatus', // 2026-12-19: 送る道（アプリの橋・PC の送る係）の有無と、送る係のダウンロード先
     'renameDevice', // 2026-12-19: この端末の名前を付け直す（画面の直し13）
+    'suggestEvents', // 予定の入力の候補（この端末の持ち主が入れた予定）
   ];
 
   var Store = {};

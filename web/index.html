@@ -2,6 +2,8 @@
 <html lang="ja" data-theme="washi">
 <head>
   <meta charset="utf-8">
+  <!-- 読み込んでよいのはこの置き場の物だけ。外の通信は PC ヘルパー（127.0.0.1）だけ。画面の見た目の指定はコードから（style 属性・inline の script は使わない） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:8793; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>むす日</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -11,6 +13,18 @@
 </head>
 <body>
   <div id="app"></div>
+  <!-- 起動の絵（Android の起動画面と同じ絵・同じ大きさと位置）。予定表か最初の設定を描き終えたら ui/app.js が消す（来なければ style.css が5秒で隠す） -->
+  <div id="splash" aria-hidden="true">
+    <svg width="288" height="288" viewBox="0 0 108 108" focusable="false">
+      <g transform="translate(6 6) scale(0.6)">
+        <path d="M38,71 L80,39 L122,71" fill="none" stroke="#2F5D8C" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="50" y="75" width="26" height="18" rx="4.5" fill="#2F5D8C"/>
+        <rect x="50" y="99" width="26" height="18" rx="4.5" fill="#2F5D8C"/>
+        <rect x="84" y="99" width="26" height="18" rx="4.5" fill="#2F5D8C"/>
+        <circle cx="97" cy="84" r="9.5" fill="#B4472F"/>
+      </g>
+    </svg>
+  </div>
   <script src="./store.js"></script>
   <script type="module" src="./ui/app.js"></script>
 </body>

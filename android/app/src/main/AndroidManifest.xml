@@ -120,6 +120,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- 起動画面の絵を Chrome へ渡す口（SplashHandoff・TWA の公式の形）。見せるのは files/splash/ の絵だけ・渡す相手にだけ読む許しが付く -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.splash"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/splash_paths" />
+        </provider>
+
         <!-- postMessage の受け口（androidx.browser の部品・公式の資料のとおり） -->
         <service
             android:name="androidx.browser.customtabs.PostMessageService"

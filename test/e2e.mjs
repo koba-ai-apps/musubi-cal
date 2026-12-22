@@ -146,6 +146,35 @@ try {
     assert.match(reg, /\/sw\.js$/);
   });
 
+  await t('橋の相手: このアプリ（android-app://<頁のホスト>/<パッケージ名>）の丸ごと一致でない origin の橋は断る', async () => {
+    const warns = [];
+    const onWarn = (m) => { if (m.type() === 'warning' && m.text().includes('アプリの橋の相手')) warns.push(m.text()); };
+    page.on('console', onWarn);
+    await page.evaluate(async () => {
+      window.__bad = [];
+      const app = 'io.github.kobaaiapps.musubi';
+      const origins = ['android-app://' + location.hostname + '/com.example.other', 'android-app://other.example/' + app,
+        'android-app://' + location.hostname + '/' + app + '.other', 'android-app://' + app, 'android-app://' + location.hostname, location.origin];
+      for (const origin of origins) {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => window.__bad.push(origin);
+        window.dispatchEvent(new MessageEvent('message', { origin, ports: [ch.port2] }));
+      }
+      const day = new Date(Date.now() + 86400000).toLocaleDateString('sv-SE');
+      await window.Store.saveEvent({ title: '橋の相手の確かめ', allDay: false, start: day + 'T08:00', end: day + 'T09:00', members: [], reminders: [] });
+    });
+    await page.waitForTimeout(1500);
+    assert.deepEqual(await page.evaluate(() => window.__bad), [], '何も渡さない');
+    page.off('console', onWarn);
+    assert.equal(warns.length, 1, '断った知らせは1回だけ');
+    assert.match(warns[0], /android-app:\/\/127\.0\.0\.1\/com\.example\.other/, '受けた origin を出す');
+    assert.equal(await page.evaluate(() => !!window.__tsunaguBridge.getPort()), false, '橋は開かない');
+    await page.evaluate(async () => {
+      const day = new Date(Date.now() + 86400000).toLocaleDateString('sv-SE');
+      for (const e of await window.Store.events(day, day)) if (e.title === '橋の相手の確かめ') await window.Store.deleteEvent(e.id);
+    });
+  });
+
   // アプリの橋のまね: アプリから最初に来る message（origin が android-app://・port 付き）を頁へ届け、頁がウィジェットへ渡す物を port で受ける
   await t('ウィジェットへ頁から渡す: 橋が開いた時・予定が変わった時に、今から先の 5 件（開始は ISO の瞬間）と予定表の写し。同じ中身は送り直さない', async () => {
     await page.evaluate(() => {
@@ -160,7 +189,7 @@ try {
           if (m && (m.type === 'widget' || m.type === 'alarms')) ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
         } catch (_) { /* 無視 */ }
       };
-      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi', ports: [ch.port2] }));
     });
     const widgets = () => page.evaluate(() => window.__w.filter((m) => m && m.type === 'widget'));
     // 橋が開いた時
@@ -324,29 +353,61 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('button.kit-row')].some((b) => /文字の大きさ/.test(b.innerText) && /標準/.test(b.innerText)), null, { timeout: 8000 });
   });
 
-  // 直し14: 招待は QR を読むのが主。共有できる端末は［LINE などで送る］が主ボタン、できない端末は［招待コードをコピー］が主ボタン
-  await t('直し14 招待: QR の上に手順2行・共有の有無で主ボタンが替わる（共有あり＝LINE などで送る／なし＝招待コードをコピー）', async () => {
+  // 2026-12-22: 今は招待は QR コードだけ（コピー・共有・貼り付けの口は出さない）
+  const noTextInvite = async (p) => {
+    for (const text of ['招待コードをコピー', 'LINE などで送る', 'コードを読み込む']) assert.equal(await p.locator('button', { hasText: text }).count(), 0, text);
+    assert.equal(await p.locator('.invite-actions-stack .invite-copy-block, input[placeholder="招待コードを貼り付け"]').count(), 0);
+    assert.doesNotMatch(await p.locator('body').innerText(), /招待コードを(コピー|送|貼り付け)/);
+  };
+  await t('直し14 招待: 出るのは QR コードと作り直しだけ（共有できる端末でも）。手順は目の前のスマホの1行と、安全のための案内', async () => {
     const inviteRow = () => page.locator('button.kit-row', { hasText: 'メンバーを招待' }).first();
-    const firstAction = async () => {
-      await page.waitForSelector('.invite-actions-stack button', { timeout: 8000 });
-      return page.evaluate(() => {
-        const b = document.querySelector('.invite-actions-stack button');
-        return { primary: b.classList.contains('primary'), text: b.innerText.trim(), steps: document.querySelectorAll('.invite-steps-box .invite-step-line').length };
-      });
-    };
-    for (const share of [true, false]) {
-      await page.evaluate((on) => {
-        Object.defineProperty(Navigator.prototype, 'share', { value: on ? async () => {} : undefined, configurable: true, writable: true });
-      }, share);
-      await inviteRow().click();
-      const a = await firstAction();
-      assert.equal(a.steps, 2, '手順の行');
-      assert.equal(a.primary, true, '先頭は主ボタン');
-      assert.equal(a.text, share ? 'LINE などで送る' : '招待コードをコピー');
-      await page.locator('button', { hasText: '‹ 設定' }).first().click();
-      await inviteRow().waitFor({ timeout: 8000 });
-    }
+    assert.match(await inviteRow().innerText(), /新しいスマホをグループに追加します/);
+    await page.evaluate(() => {
+      Object.defineProperty(Navigator.prototype, 'share', { value: async () => {}, configurable: true, writable: true });
+    });
+    await inviteRow().click();
+    await page.waitForSelector('.invite-actions-stack button', { timeout: 8000 });
+    assert.deepEqual(await page.locator('.invite-actions-stack button').allInnerTexts(), ['QR コードを作り直す']);
+    assert.equal(await page.locator('.invite-steps-box .invite-step-line').count(), 1);
+    assert.equal(await page.locator('.qr-box svg').count() > 0, true);
+    assert.match(await page.locator('.invite-code-notes').innerText(), /目の前で QR コードを読み取る形だけ/);
+    await noTextInvite(page);
+    await page.locator('button', { hasText: '‹ 設定' }).first().click();
+    await inviteRow().waitFor({ timeout: 8000 });
+    // 作り直したグループに入り直す画面にも、貼り付けの欄は無い
+    await page.locator('button.kit-row', { hasText: '作り直したグループに入り直す' }).first().click();
+    await page.locator('button', { hasText: 'QR を読む' }).click();
+    await page.waitForSelector('.join-status-host', { state: 'attached', timeout: 8000 });
+    await noTextInvite(page);
+    await page.locator('button', { hasText: '‹ 設定' }).first().click();
     await page.keyboard.press('Escape');
+  });
+
+  await t('招待 加わる側: 貼り付けの欄は無い。カメラで読み取れない端末は案内が出て、戻って「新しく作る」へ行ける', async () => {
+    const c = await browser.newContext({ viewport: { width: 375, height: 740 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    try {
+      const p = await c.newPage();
+      p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+      await p.addInitScript(() => { delete window.BarcodeDetector; });
+      await p.goto(srv.url);
+      await p.waitForSelector('.setup-shell', { timeout: 10000 });
+      const click = (text) => p.locator(`button:has-text("${text}")`).first().click({ timeout: 8000 });
+      await click('はじめる');
+      await p.fill('input.kit-input', 'こども');
+      await click('次へ');
+      await click('予定表に加わる');
+      await p.waitForSelector('text=カメラで QR コードを読み取れません', { timeout: 5000 });
+      await noTextInvite(p);
+      assert.equal(await p.locator('.camera-frame, button:has-text("カメラを起動する")').count(), 0, '使えないカメラの枠とボタンは出さない');
+      assert.equal(await p.locator('button:has-text("次へ進む")').count(), 0, '加わらないまま先へ進むボタンは出さない');
+      await click('戻って選び直す');
+      await p.waitForSelector('button:has-text("新しく作る")', { timeout: 5000 });
+      await click('新しく作る');
+      await p.waitForSelector('.qr-box svg', { state: 'attached', timeout: 8000 });
+      await noTextInvite(p);
+    } finally {
+      await c.close();
+    }
   });
 
   // 直し15: 月表示をウィジェットと同じ出し方に（終日・複数日は連続帯、時刻付き単日は縦線＋字・祝日段の下揃え）・同期ランプ化・追加ボタン1つ化
@@ -500,7 +561,7 @@ try {
           if (m && (m.type === 'widget' || m.type === 'alarms')) ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
         } catch (_) { /* 無視 */ }
       };
-      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi', ports: [ch.port2] }));
       window.__marker = 'same-page';
     });
     await page.waitForFunction(() => window.__w.some((m) => m && m.type === 'widget'), null, { timeout: 5000 });
@@ -530,7 +591,7 @@ try {
     const deadBridge = () => page.evaluate(() => {
       const ch = new MessageChannel();
       ch.port1.onmessage = () => { /* 返事をしない */ };
-      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi', ports: [ch.port2] }));
     });
     await deadBridge();
     await page.waitForSelector('.bridge-banner:visible', { timeout: 20000 });     // 受け取りの返事を 10 秒待って見切る
@@ -543,6 +604,979 @@ try {
     await deadBridge();
     await page.waitForTimeout(13000);
     assert.equal(await page.locator('.bridge-banner:visible').count(), 0, '同じ起動の間は1回だけ');
+  });
+
+  // ---- 版 1.0.11: 予定の入力（候補・開始と終了の時刻・繰り返し）。時計を止めた別の端末の状態で確かめる ----
+  const contexts = [];
+  /** 時計を止めて、最初の設定を済ませた新しい頁を開く（月表示） */
+  async function freshPage(at = '2027-06-15T14:37:00+09:00') {
+    const c = await browser.newContext({ viewport: { width: 1180, height: 1000 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.clock.setFixedTime(new Date(at));
+    const p = await c.newPage();
+    p.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+    p.on('console', (m) => {
+      if (m.type() !== 'error') return;
+      const text = m.text(), url = (m.location() && m.location().url) || '';
+      if (text.includes('127.0.0.1:8793') || url.startsWith('http://127.0.0.1:8793')) return;
+      errors.push('console.error: ' + text);
+    });
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await p.locator('.view-seg button', { hasText: /^月$/ }).click();
+    return p;
+  }
+  const openNew = async (p) => {
+    await p.locator('.add-fab').click();
+    await p.waitForSelector('.form-stack', { timeout: 8000 });
+  };
+  const field = (p, label) => p.locator(`.form-stack .form-field:has(> .form-label:text-is("${label}"))`);
+  const startTimeInput = (p) => field(p, '開始').locator('input[type="time"]');
+  const startDateInput = (p) => field(p, '開始').locator('input[type="date"]');
+  /** [開始日, 開始時刻, 終了日, 終了時刻] */
+  const whenVals = async (p) => [
+    await startDateInput(p).inputValue(), await startTimeInput(p).inputValue(),
+    await field(p, '終了').locator('input[type="date"]').inputValue(), await field(p, '終了').locator('input[type="time"]').inputValue(),
+  ];
+  const titleInput = (p) => field(p, 'タイトル').locator('input');
+  const toggle = (p, label) => p.locator('.form-stack label.kit-row', { hasText: label }).click();
+  const save = (p) => p.locator('.tb-btn', { hasText: '保存' }).click();
+  const gotoDay = async (p, date, view = '月') => {
+    await p.goto(srv.url + '?d=' + date);
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await p.locator('.view-seg button', { hasText: new RegExp(`^${view}$`) }).click();
+    await p.waitForSelector(`.view-seg button.on:text-is("${view}")`, { timeout: 8000 });
+  };
+  const openEditOf = async (p, title, date) => {
+    await gotoDay(p, date, 'リスト'); // その日の回を開く（月表示の帯は同じ題が並ぶ）
+    await p.locator('.cal-pane').nth(1).locator(`[data-list-date="${date}"] .ev-card`, { hasText: title }).first().click();
+    await p.locator('.tb-btn', { hasText: '編集' }).click();
+    await p.waitForSelector('.form-stack', { timeout: 8000 });
+  };
+
+  await t('1.0.11 時刻: 新しい予定は今の時刻から1時間。開始を変えると終了は1時間後（日をまたげば終了日も翌日・戻せば戻る）', async () => {
+    const p = await freshPage();
+    await openNew(p);
+    assert.deepEqual(await whenVals(p), ['2027-06-15', '14:37', '2027-06-15', '15:37']);
+    await startTimeInput(p).fill('09:10');
+    assert.deepEqual(await whenVals(p), ['2027-06-15', '09:10', '2027-06-15', '10:10']);
+    await startTimeInput(p).fill('23:30');
+    assert.deepEqual(await whenVals(p), ['2027-06-15', '23:30', '2027-06-16', '00:30']);
+    await startDateInput(p).fill('2027-06-20');
+    assert.deepEqual(await whenVals(p), ['2027-06-20', '23:30', '2027-06-21', '00:30'], '日をまたいだまま開始日を変えたら終了日も付いていく');
+    await startDateInput(p).fill('2027-06-10');
+    assert.deepEqual(await whenVals(p), ['2027-06-10', '23:30', '2027-06-11', '00:30'], '前の日へ変えても2日のまま伸びない');
+    await toggle(p, '終日');
+    assert.equal(await field(p, '終了').locator('input[type="date"]').inputValue(), '2027-06-10', '終日にしたら翌日は残らない');
+    await toggle(p, '終日');
+    assert.deepEqual(await whenVals(p), ['2027-06-10', '23:30', '2027-06-11', '00:30'], '終日を外したら元の時刻と翌日');
+    await startTimeInput(p).fill('22:00');
+    assert.deepEqual(await whenVals(p), ['2027-06-10', '22:00', '2027-06-10', '23:00'], '開始を戻せば終了日も戻る');
+    await p.keyboard.press('Escape');
+
+    // 23:40 に開くと、初めから翌日の 0:40
+    const q = await freshPage('2027-06-15T23:40:00+09:00');
+    await openNew(q);
+    assert.deepEqual(await whenVals(q), ['2027-06-15', '23:40', '2027-06-16', '00:40']);
+    await toggle(q, '終日');
+    await titleInput(q).fill('終日にした予定');
+    await save(q);
+    await q.waitForSelector('.detail-title', { timeout: 8000 });
+    const ev = await q.evaluate(async () => (await window.Store.events('2027-06-01', '2027-06-30')).map((e) => [e.date, e.start, e.end]));
+    assert.deepEqual(ev, [['2027-06-15', '2027-06-15', '2027-06-15']], '1日の終日予定として保存');
+  });
+
+  await t('1.0.11 時刻: 何日も続く予定は終了に触らない・直す時も開始の1時間後・終日を外すと今の時刻・時刻を空にしても落ちず保存しない', async () => {
+    const p = await freshPage();
+    await openNew(p);
+    await field(p, '終了').locator('input[type="date"]').fill('2027-06-17');
+    await startTimeInput(p).fill('23:30');
+    assert.deepEqual(await whenVals(p), ['2027-06-15', '23:30', '2027-06-17', '15:37']);
+    await p.keyboard.press('Escape');
+
+    await openNew(p);
+    await titleInput(p).fill('空の時刻');
+    await startTimeInput(p).fill('');
+    await save(p);
+    await p.waitForSelector('.form-err:visible', { timeout: 5000 });
+    assert.match(await p.locator('.form-err').innerText(), /時刻を入力してください/);
+    await toggle(p, '終日');
+    await toggle(p, '終日');
+    await startTimeInput(p).fill('08:00');
+    assert.deepEqual(await whenVals(p), ['2027-06-15', '08:00', '2027-06-15', '09:00']);
+    await field(p, '終了').locator('input[type="time"]').fill('');
+    await save(p);
+    await p.waitForSelector('.form-err:visible', { timeout: 5000 });
+    assert.deepEqual(await p.evaluate(() => window.Store.events('2027-06-01', '2027-06-30')), [], '保存されていない');
+    await p.keyboard.press('Escape');
+
+    await p.evaluate(async () => {
+      const base = { members: [], reminders: [] };
+      await window.Store.saveEvent({ ...base, title: '長い打合せ', allDay: false, start: '2027-06-16T10:00', end: '2027-06-16T12:00' });
+      await window.Store.saveEvent({ ...base, title: '夜の当番', allDay: false, start: '2027-06-17T23:30', end: '2027-06-18T00:30' });
+      await window.Store.saveEvent({ ...base, title: '終日の用事', allDay: true, start: '2027-06-19', end: '2027-06-19' });
+    });
+    await openEditOf(p, '長い打合せ', '2027-06-16');
+    assert.deepEqual(await whenVals(p), ['2027-06-16', '10:00', '2027-06-16', '12:00'], '開いただけでは変えない');
+    await startTimeInput(p).fill('13:00');
+    assert.deepEqual(await whenVals(p), ['2027-06-16', '13:00', '2027-06-16', '14:00']);
+    await openEditOf(p, '夜の当番', '2027-06-17');
+    await startTimeInput(p).fill('20:00');
+    assert.deepEqual(await whenVals(p), ['2027-06-17', '20:00', '2027-06-17', '21:00'], '1時間で日をまたぐ予定は、戻すと終了日も戻る');
+    await openEditOf(p, '終日の用事', '2027-06-19');
+    await toggle(p, '終日');
+    assert.deepEqual(await whenVals(p), ['2027-06-19', '14:37', '2027-06-19', '15:37']);
+  });
+
+  await t('1.0.11 時刻: 週表示の時間の枠を押して開くと、その枠の時刻から1時間（23時の枠は翌 0:00）', async () => {
+    const p = await freshPage();
+    await gotoDay(p, '2027-06-15', '週');
+    for (const [hour, want] of [[10, ['10:00', '11:00', 0]], [23, ['23:00', '00:00', 1]]]) {
+      await p.evaluate((h) => {
+        const col = document.querySelectorAll('.cal-pane')[1].querySelectorAll('.wk-col')[2];
+        const r = col.getBoundingClientRect();
+        col.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + 5, clientY: r.top + (r.height * (h + 0.5)) / 24 }));
+      }, hour);
+      await p.waitForSelector('.form-stack', { timeout: 8000 });
+      const [sd, st, ed, et] = await whenVals(p);
+      assert.deepEqual([st, et], want.slice(0, 2));
+      assert.equal(Math.round((Date.parse(ed) - Date.parse(sd)) / 86400000), want[2]);
+      await p.keyboard.press('Escape');
+    }
+  });
+
+  const chips = async (p, heading) => p.locator(`.suggest-group:has(> .kit-row-sub:text-is("${heading}")) .suggest-chip`).allInnerTexts()
+    .then((a) => a.map((s) => s.replace(/\s+/g, ' ').trim()));
+
+  await t('1.0.11 候補: 予定が無ければ見出しごと出ない', async () => {
+    const p = await freshPage();
+    await openNew(p);
+    await p.waitForTimeout(400);
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0);
+    assert.equal(await p.locator('.form-stack', { hasText: 'よく使う予定' }).count(), 0);
+  });
+
+  await t('1.0.11 候補: よく使う・最近の2つ・打った字で絞る・押すと日付と繰り返し以外を写す・直す時は出ない', async () => {
+    const p = await freshPage();
+    const ids = await p.evaluate(async () => {
+      const S = window.Store;
+      const mama = await S.saveMember({ name: 'ママ', color: '#b4472f' });
+      const gone = await S.saveMember({ name: 'いない人', color: '#2e7d4f' });
+      const me = (await S.members()).find((m) => m.isMe);
+      const add = (title, date, from, to, extra = {}) => S.saveEvent({ title, allDay: false, start: `${date}T${from}`, end: `${date}T${to}`, members: [], reminders: [], ...extra });
+      for (const d of ['2027-05-10', '2027-05-17', '2027-05-24']) await add('歯医者', d, '10:00', '11:00', { members: [mama.id], reminders: [60], memo: '保険証を持つ', color: '#2d7a35' });
+      await add('会議', '2027-05-11', '13:00', '14:00', { members: [me.id, gone.id] });
+      await add('会議', '2027-06-01', '13:00', '14:00', { members: [me.id, gone.id] });
+      await add('会議', '2027-05-12', '15:00', '16:00');
+      await add('ABC Test', '2027-04-20', '09:00', '10:00');
+      await add('内緒の用事', '2027-04-19', '18:00', '19:00', { private: true });
+      await S.saveEvent({ title: '旅行', allDay: true, start: '2027-05-01', end: '2027-05-03', members: [], reminders: [] });
+      const lesson = await add('習字', '2027-01-05', '16:00', '17:00', { repeat: { freq: 'weekly', interval: 1, until: null } });
+      await S.saveEvent({ id: lesson.id, title: '直した回だけ' }, { occurrence: '2027-01-12' });
+      const del = await add('消した予定', '2027-06-10', '10:00', '11:00');
+      await S.deleteEvent(del.id);
+      await add('ゴミ出し', '2027-04-01', '07:00', '07:30');
+      await add('お手伝い', '2027-03-01', '07:00', '07:30');
+      await add('先の予定', '2027-07-01', '12:00', '13:00');
+      await S.removeMember(gone.id);
+      return { mama: mama.id, me: me.id };
+    });
+    await openNew(p);
+    await p.waitForSelector('.suggest-chip', { timeout: 5000 });
+    assert.deepEqual(await chips(p, 'よく使う予定'), ['歯医者 10:00〜11:00', '会議 13:00〜14:00']);
+    const recent = await chips(p, '最近の予定');
+    assert.equal(recent.length, 6, '合わせて8件まで');
+    assert.deepEqual(recent, ['先の予定 12:00〜13:00', '会議 15:00〜16:00', '旅行 終日', 'ABC Test 09:00〜10:00', '内緒の用事 18:00〜19:00', 'ゴミ出し 07:00〜07:30']);
+    assert.ok((await p.locator('.suggest-chip').first().boundingBox()).height >= 44);
+
+    await titleInput(p).fill('ａｂｃ ');
+    assert.deepEqual(await chips(p, '最近の予定'), ['ABC Test 09:00〜10:00']);
+    assert.equal(await p.locator('.suggest-group', { hasText: 'よく使う予定' }).count(), 0);
+    await titleInput(p).fill('習');
+    assert.deepEqual(await chips(p, '最近の予定'), ['習字 16:00〜17:00'], '繰り返しは1件と数える');
+    await titleInput(p).fill('直した');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0, 'この日だけ直した回は候補にしない');
+    await titleInput(p).fill('消した');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0);
+
+    // 日付と繰り返しを先に選んでから押す
+    await startDateInput(p).fill('2027-06-20');
+    await p.locator('select[aria-label="繰り返し"]').selectOption('weekly');
+    await titleInput(p).fill('歯');
+    await p.locator('.suggest-chip', { hasText: '歯医者' }).click();
+    assert.equal(await titleInput(p).inputValue(), '歯医者');
+    assert.deepEqual(await whenVals(p), ['2027-06-20', '10:00', '2027-06-20', '11:00']);
+    assert.equal(await p.locator('select[aria-label="繰り返し"]').inputValue(), 'weekly');
+    assert.deepEqual(await field(p, '参加する人').locator('.chip-btn.on').allInnerTexts().then((a) => a.map((s) => s.replace(/\s+/g, ''))), ['マママ']);
+    assert.equal(await p.locator('.color-swatch-btn.on').getAttribute('data-hex'), '#2d7a35');
+    assert.equal(await p.locator('.form-stack textarea').inputValue(), '保険証を持つ');
+    assert.deepEqual(await p.locator('.form-stack .chip-btn[data-rem-key][aria-pressed="true"]').allInnerTexts(), ['1時間前']);
+
+    await titleInput(p).fill('内緒');
+    await p.locator('.suggest-chip', { hasText: '内緒の用事' }).click();
+    const priv = p.locator('.form-stack label.kit-row', { hasText: '自分だけの予定にする' }).locator('input');
+    assert.equal(await priv.isChecked(), true);
+    await titleInput(p).fill('旅行');
+    await p.locator('.suggest-chip', { hasText: '旅行' }).click();
+    assert.equal(await priv.isChecked(), false, '候補が入れた「自分だけ」は、次の候補で元へ戻る');
+    // 手で入れた「自分だけ」は、どの候補を押しても残る
+    const tap = async (word, chip = word) => {
+      await titleInput(p).fill(word);
+      await p.locator('.suggest-chip', { hasText: chip }).click();
+    };
+    await toggle(p, '自分だけの予定にする');
+    await tap('内緒', '内緒の用事');
+    await tap('旅行');
+    assert.equal(await priv.isChecked(), true, '手で入れた「自分だけ」は外さない');
+    await toggle(p, '自分だけの予定にする');
+    await tap('内緒', '内緒の用事');
+    assert.equal(await priv.isChecked(), true);
+    await tap('旅行');
+    assert.equal(await priv.isChecked(), false);
+    assert.equal(await p.locator('.form-stack label.kit-row', { hasText: '終日' }).locator('input').isChecked(), true);
+    assert.equal(await field(p, '開始').locator('input[type="date"]').inputValue(), '2027-06-20');
+    assert.equal(await field(p, '終了').locator('input[type="date"]').inputValue(), '2027-06-22', '3日の長さを写す');
+    await titleInput(p).fill('会議');
+    await p.locator('.suggest-chip', { hasText: '13:00' }).click();
+    assert.equal(await p.locator('.form-stack label.kit-row', { hasText: '終日' }).locator('input').isChecked(), false);
+    assert.deepEqual(await whenVals(p), ['2027-06-20', '13:00', '2027-06-20', '14:00']);
+    await save(p);
+    await p.waitForSelector('.detail-title', { timeout: 8000 });
+    const saved = await p.evaluate(async () => (await window.Store.events('2027-06-20', '2027-06-20')).find((e) => e.title === '会議'));
+    assert.deepEqual(saved.members, [ids.me], '今は居ないメンバーは写さない');
+    await p.locator('.tb-btn', { hasText: '編集' }).click();
+    await p.waitForSelector('.form-stack', { timeout: 8000 });
+    await p.waitForTimeout(300);
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0, '直す時は出さない');
+  });
+
+  await t('1.0.11 候補: 1,500件あっても、集めるのは開いた時の1回だけで、打つたびの絞り込みは速い', async () => {
+    const p = await freshPage();
+    await p.evaluate(async () => {
+      const me = (await window.Store.members()).find((m) => m.isMe);
+      const events = [];
+      for (let i = 0; i < 1500; i++) {
+        const d = new Date(Date.UTC(2024, 0, 1 + (i % 900))).toISOString().slice(0, 10);
+        events.push({ id: 'bulk-' + i, title: '取り込み' + (i % 700), allDay: false, start: d + 'T10:00', end: d + 'T11:00', members: [me.id], reminders: [] });
+      }
+      await window.Store.importFile(JSON.stringify({ members: [], events }));
+      window.__calls = 0;
+      const orig = window.Store.suggestEvents;
+      window.Store.suggestEvents = (...a) => { window.__calls++; return orig(...a); };
+    });
+    await openNew(p);
+    await p.waitForSelector('.suggest-chip', { timeout: 15000 });
+    assert.equal(await p.locator('.suggest-chip').count(), 8);
+    const ms = await p.evaluate(() => {
+      const inp = document.querySelector('.form-stack input.kit-input');
+      const times = [];
+      for (const v of ['取', '取り', '取り込', '取り込み', '取り込み6', '取り込み69']) {
+        const t0 = performance.now();
+        inp.value = v;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        times.push(performance.now() - t0);
+      }
+      return Math.max(...times);
+    });
+    assert.ok(ms < 100, `1回の絞り込み ${ms} ms`);
+    assert.equal(await p.evaluate(() => window.__calls), 1);
+  });
+
+  await t('1.0.11 候補: 他の人が入れた予定・他の人だけの取り込んだ予定は出ない（直しても自分の物にならない）・持ち主を付け替えると新しい持ち主の物になる', async () => {
+    const p = await freshPage();
+    const ids = await p.evaluate(async () => {
+      const S = window.Store;
+      const mama = await S.saveMember({ name: 'ママ', color: '#b4472f' });
+      const me = (await S.members()).find((m) => m.isMe);
+      const ev = (id, title, extra) => ({ id, title, allDay: false, start: '2027-06-01T10:00', end: '2027-06-01T11:00', members: [], reminders: [], ...extra });
+      await S.importFile(JSON.stringify({ members: [], events: [
+        ev('ev-00000000000a', '相手の予定', { updatedBy: mama.id, members: [me.id] }),
+        ev('ev-00000000000b', '相手の予定を自分が直す', { updatedBy: mama.id }),
+        ev('pi5-1', '取り込み自分', { members: [me.id] }),
+        ev('pi5-2', '取り込み相手', { members: [mama.id] }),
+        ev('pi5-3', '取り込み全員', {}),
+      ] }));
+      await S.saveEvent({ id: 'ev-00000000000b', memo: '自分が直した' });
+      await S.mirrorImport(JSON.stringify({ members: [], events: [ev('pi5-4', '写し相手', { members: [mama.id] })] }), { prefix: 'pi5-', allowDelete: false, maxDelete: 0 });
+      await S.saveEvent({ title: '自分の予定', allDay: false, start: '2027-06-02T10:00', end: '2027-06-02T11:00', members: [mama.id], reminders: [] });
+      return { mama: mama.id, me: me.id };
+    });
+    const titles = () => p.evaluate(async () => (await window.Store.suggestEvents()).map((c) => c.title).sort());
+    assert.deepEqual(await titles(), ['取り込み自分', '自分の予定'].sort());
+    await openNew(p);
+    await p.waitForSelector('.suggest-chip', { timeout: 5000 });
+    assert.equal(await p.locator('.suggest-chip').count(), 2);
+    await p.keyboard.press('Escape');
+    await p.evaluate((id) => window.Store.setMe(id), ids.mama);
+    assert.deepEqual(await titles(), ['取り込み相手', '写し相手', '相手の予定', '相手の予定を自分が直す'].sort(), '付け替えた後は新しい持ち主の物');
+  });
+
+  /** 今の月表示（真ん中の頁）で、その題の帯がある日の並び */
+  const monthDates = (p, title) => p.evaluate((t2) => {
+    const out = [];
+    for (const week of document.querySelectorAll('.cal-pane')[1].querySelectorAll('.mweek')) {
+      const cells = [...week.querySelectorAll('.mcell')];
+      for (const chip of week.querySelectorAll('.mchip')) {
+        if (chip.innerText.includes(t2)) out.push(cells[parseInt(chip.style.gridColumn, 10) - 1].dataset.date);
+      }
+    }
+    return out.sort();
+  }, title);
+  const listDates = (p, title) => p.evaluate((t2) => [...document.querySelectorAll('.cal-pane')[1].querySelectorAll('[data-list-date]')]
+    .filter((g) => g.innerText.includes(t2)).map((g) => g.dataset.listDate).sort(), title);
+  const storeDates = (p, title, from, to) => p.evaluate(async ([t2, a, b]) => (await window.Store.events(a, b)).filter((e) => e.title === t2).map((e) => e.date), [title, from, to]);
+  const dow = (p, n) => p.locator(`.dow-btn[data-dow="${n}"]`);
+  const preview = (p) => p.locator('.repeat-summary-preview').innerText();
+
+  await t('1.0.11 繰り返し: 毎日・毎週（1つ・複数・平日）・隔週・毎月（日・第N・最後）・毎年・終了日ありを画面から作ると、月とリストに正しい日が出る', async () => {
+    const p = await freshPage();
+    const july = (...d) => d.map((n) => `2027-07-${String(n).padStart(2, '0')}`);
+    const make = async ({ title, start, freq, until, setup, summary }) => {
+      await gotoDay(p, start);
+      await openNew(p);
+      await titleInput(p).fill(title);
+      await startDateInput(p).fill(start);
+      await p.locator('select[aria-label="繰り返し"]').selectOption(freq);
+      if (setup) await setup();
+      if (until) await p.locator('.form-stack label.form-field:has(> .kit-row-sub:text-is("終了日（任意）")) input').fill(until);
+      if (summary) assert.equal(await preview(p), summary, title);
+      await save(p);
+      await p.waitForSelector('.detail-title', { timeout: 8000 });
+    };
+    const check = async (title, month, inMonth, inList) => {
+      await gotoDay(p, month);
+      assert.deepEqual((await monthDates(p, title)).filter((d) => d.slice(0, 7) === month.slice(0, 7)), inMonth, `${title} の月表示`);
+      await gotoDay(p, inMonth[0], 'リスト');
+      await p.waitForSelector(`[data-list-date="${inMonth[0]}"]`, { timeout: 8000 });
+      const shown = await listDates(p, title);
+      for (const d of inList) assert.ok(shown.includes(d), `${title} のリストに ${d} が無い ${shown}`);
+      await p.evaluate(async (t2) => {
+        for (const e of await window.Store.events('2027-01-01', '2030-12-31')) if (e.title === t2) await window.Store.deleteEvent(e.id);
+      }, title);
+    };
+
+    await make({ title: '毎日の体操', start: '2027-07-01', freq: 'daily', until: '2027-07-05' });
+    await check('毎日の体操', '2027-07-01', july(1, 2, 3, 4, 5), july(1, 2, 3));
+
+    await make({ title: '週1の習い事', start: '2027-07-01', freq: 'weekly', until: '2027-07-31', summary: '毎週木曜日・7月31日まで' });
+    await check('週1の習い事', '2027-07-01', july(1, 8, 15, 22, 29), july(1));
+
+    await make({ title: '週2の習い事', start: '2027-07-01', freq: 'weekly', until: '2027-07-17', setup: () => dow(p, 6).click(), summary: '毎週 木・土曜日・7月17日まで' });
+    await check('週2の習い事', '2027-07-01', july(1, 3, 8, 10, 15, 17), july(1, 3));
+
+    await make({
+      title: '平日の仕事', start: '2027-07-01', freq: 'weekly', until: '2027-07-12', summary: '毎週 平日（月〜金）・7月12日まで',
+      setup: async () => {
+        const all = p.locator('button', { hasText: '平日（月〜金）' });
+        assert.ok((await all.boundingBox()).height >= 44);
+        await all.click();
+        assert.equal(await all.getAttribute('aria-pressed'), 'true');
+        assert.deepEqual(await p.locator('.dow-btn.on').allInnerTexts(), ['月', '火', '水', '木', '金']);
+      },
+    });
+    await check('平日の仕事', '2027-07-01', july(1, 2, 5, 6, 7, 8, 9, 12), july(1, 2));
+
+    // 土曜を開始日にして平日を選ぶと、次の月曜から
+    await make({ title: '土曜から平日', start: '2027-07-03', freq: 'weekly', until: '2027-07-07', setup: () => p.locator('button', { hasText: '平日（月〜金）' }).click() });
+    await check('土曜から平日', '2027-07-05', july(5, 6, 7), july(5, 6));
+
+    await make({
+      title: '隔週の当番', start: '2027-07-01', freq: 'weekly', until: '2027-07-31', summary: '2週ごと（隔週） 月・木曜日・7月31日まで',
+      setup: async () => { await dow(p, 1).click(); await p.locator('select[aria-label="間隔"]').selectOption('2'); },
+    });
+    await check('隔週の当番', '2027-07-01', july(1, 12, 15, 26, 29), july(1));
+
+    await make({ title: '月末の締め', start: '2027-07-31', freq: 'monthly', until: '2027-10-31' });
+    assert.deepEqual(await storeDates(p, '月末の締め', '2027-07-01', '2027-12-31'), ['2027-07-31', '2027-08-31', '2027-09-30', '2027-10-31']);
+    await check('月末の締め', '2027-09-01', ['2027-09-30'], ['2027-09-30']);
+
+    await make({ title: '第2木曜の会', start: '2027-07-08', freq: 'monthly', until: '2027-09-30', setup: () => p.locator('select[aria-label="毎月の繰り返し方"]').selectOption('nth'), summary: '毎月 第2木曜日・9月30日まで' });
+    assert.deepEqual(await storeDates(p, '第2木曜の会', '2027-07-01', '2027-12-31'), ['2027-07-08', '2027-08-12', '2027-09-09']);
+    await check('第2木曜の会', '2027-08-01', ['2027-08-12'], ['2027-08-12']);
+
+    await make({ title: '最後の木曜の会', start: '2027-07-29', freq: 'monthly', until: '2027-09-30', setup: () => p.locator('select[aria-label="毎月の繰り返し方"]').selectOption('last'), summary: '毎月 最後の木曜日・9月30日まで' });
+    assert.deepEqual(await storeDates(p, '最後の木曜の会', '2027-07-01', '2027-12-31'), ['2027-07-29', '2027-08-26', '2027-09-30']);
+    await check('最後の木曜の会', '2027-08-01', ['2027-08-26'], ['2027-08-26']);
+
+    // 月の最後でない木曜から「最後の木曜日」を選んだら、その月の最後の木曜から（詳細の日時も同じ日）
+    await make({ title: '途中から最後の木曜', start: '2027-07-01', freq: 'monthly', until: '2027-08-31', setup: () => p.locator('select[aria-label="毎月の繰り返し方"]').selectOption('last') });
+    assert.match(await p.locator('.detail-dl').innerText(), /7月29日/);
+    await check('途中から最後の木曜', '2027-07-01', july(29), july(29));
+
+    await make({ title: '毎年の記念日', start: '2027-07-01', freq: 'yearly', until: '2029-12-31', summary: '毎年7月1日・2029年12月31日まで' });
+    assert.deepEqual(await storeDates(p, '毎年の記念日', '2027-01-01', '2030-12-31'), ['2027-07-01', '2028-07-01', '2029-07-01']);
+    await check('毎年の記念日', '2028-07-01', ['2028-07-01'], ['2028-07-01']);
+  });
+
+  await t('1.0.11 繰り返し: 開始日より前の終了日は保存させない（1件も出ない予定ができない）', async () => {
+    const p = await freshPage();
+    await openNew(p);
+    await titleInput(p).fill('終わりが先');
+    await p.locator('select[aria-label="繰り返し"]').selectOption('daily');
+    await p.locator('.form-stack label.form-field:has(> .kit-row-sub:text-is("終了日（任意）")) input').fill('2027-06-01');
+    await save(p);
+    await p.waitForSelector('.form-err:visible', { timeout: 5000 });
+    assert.match(await p.locator('.form-err').innerText(), /終了日は開始日以降/);
+    assert.deepEqual(await p.evaluate(() => window.Store.events('2027-01-01', '2027-12-31')), []);
+  });
+
+  await t('1.0.11 繰り返し: この日だけ別の曜日へ直した回から「すべての日」で題を直しても、前の回は消えず曜日も変わらない', async () => {
+    const p = await freshPage();
+    for (const [title, repeat] of [['曜日あり', { freq: 'weekly', interval: 1, until: '2027-07-31', weekdays: [4] }], ['曜日なし', { freq: 'weekly', interval: 1, until: '2027-07-31' }]]) {
+      await p.evaluate(async ([t2, rep]) => {
+        const ev = await window.Store.saveEvent({ title: t2, allDay: false, start: '2027-07-01T10:00', end: '2027-07-01T11:00', members: [], reminders: [], repeat: rep });
+        await window.Store.saveEvent({ id: ev.id, start: '2027-07-09T10:00', end: '2027-07-09T11:00' }, { occurrence: '2027-07-08' });
+      }, [title, repeat]);
+      await openEditOf(p, title, '2027-07-09');
+      await p.locator('.scope-seg button', { hasText: 'すべての日' }).click();
+      await titleInput(p).fill(title + '改');
+      await save(p);
+      await p.waitForSelector('.detail-title', { timeout: 8000 });
+      assert.deepEqual(await storeDates(p, title + '改', '2027-07-01', '2027-07-31'), ['2027-07-01', '2027-07-09', '2027-07-15', '2027-07-22', '2027-07-29'], title);
+    }
+  });
+
+  // ---- カメラの許可・グループの作り直しの注意 ----
+  /** カメラと QR の読み取りをまねる。__cam.mode があればその名前の失敗、空なら映像が出る。__cam.code があれば読み取れる */
+  const fakeCamera = () => {
+    window.__cam = { mode: 'NotAllowedError', calls: 0, code: '' };
+    window.BarcodeDetector = class { async detect() { return window.__cam.code ? [{ rawValue: window.__cam.code }] : []; } };
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      configurable: true,
+      value: async () => {
+        window.__cam.calls++;
+        if (window.__cam.mode) throw new DOMException('test', window.__cam.mode);
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 16;
+        setInterval(() => cv.getContext('2d').fillRect(0, 0, 16, 16), 50);
+        return cv.captureStream(10);
+      },
+    });
+  };
+  const cameraPage = async () => {
+    const c = await browser.newContext({ viewport: { width: 375, height: 740 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.addInitScript(fakeCamera);
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    return p;
+  };
+  const press = (p, text) => p.locator(`button:has-text("${text}")`).first().click({ timeout: 8000 });
+  const countOf = (p, text) => p.locator(`button:has-text("${text}")`).count();
+
+  await t('カメラ 加わる側: 許可を断ると許可のし方と「もう一度試す」が出る。申し込みが済むまで「次へ進む」は出ず「戻って選び直す」が出る', async () => {
+    const p = await cameraPage();
+    await press(p, 'はじめる');
+    await p.fill('input.kit-input', 'こども');
+    await press(p, '次へ');
+    await press(p, '予定表に加わる');
+    await p.waitForSelector('button:has-text("カメラを起動する")', { timeout: 5000 });
+    assert.equal(await countOf(p, '次へ進む'), 0, '読み取る前は先へ進めない');
+    assert.equal(await countOf(p, '戻って選び直す'), 1);
+    await press(p, 'カメラを起動する');
+    await p.waitForSelector('text=カメラの使用を許可してください', { timeout: 5000 });
+    const body = await p.locator('.setup-shell').innerText();
+    assert.match(body, /ブラウザー[\s\S]*アプリ[\s\S]*設定/);
+    assert.doesNotMatch(body, /読み取れません/, '許可すれば直るので「読み取れない端末」とは言わない');
+    const retry = p.locator('button', { hasText: 'もう一度試す' });
+    assert.ok((await retry.boundingBox()).height >= 44);
+    assert.equal(await countOf(p, '次へ進む'), 0);
+    assert.equal(await countOf(p, '戻って選び直す'), 1);
+    await retry.click();
+    await p.waitForFunction(() => window.__cam.calls === 2, null, { timeout: 5000 });
+    // カメラが無いなど、許可のほかの失敗は「読み取れません」
+    await p.evaluate(() => { window.__cam.mode = 'NotFoundError'; });
+    await press(p, 'もう一度試す');
+    await p.waitForSelector('text=カメラで QR コードを読み取れません', { timeout: 5000 });
+    assert.equal(await p.locator('text=カメラの使用を許可してください').count(), 0);
+    assert.equal(await countOf(p, '次へ進む'), 0);
+    // 許可して読み取れたら「次へ進む」が出る
+    await p.evaluate(() => {
+      window.__joining = 'waiting';
+      window.Store.joinWithQr = async () => ({ code: '123 456' });
+      window.Store.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: window.__joining });
+      window.__cam.mode = '';
+      window.__cam.code = 'test-qr';
+    });
+    await press(p, 'カメラを起動する');
+    await p.waitForSelector('button:has-text("次へ進む")', { timeout: 8000 });
+    assert.equal(await countOf(p, '戻って選び直す'), 0);
+    // 申し込みが断られていたら、また先へ進めない
+    await p.evaluate(() => { window.__joining = 'rejected'; });
+    await press(p, '‹ 戻る');
+    await press(p, '予定表に加わる');
+    await p.waitForSelector('button:has-text("戻って選び直す")', { timeout: 5000 });
+    assert.equal(await countOf(p, '次へ進む'), 0);
+    await press(p, '戻って選び直す');
+    await p.waitForSelector('button:has-text("新しく作る")', { timeout: 5000 });
+  });
+
+  await t('カメラ 入り直し: 許可を断ると許可のし方と「もう一度試す」が出る', async () => {
+    const p = await cameraPage();
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.locator('button.kit-row', { hasText: '作り直したグループに入り直す' }).first().click();
+    await press(p, 'QR を読む');
+    await press(p, 'カメラを起動する');
+    await p.waitForSelector('text=カメラの使用を許可してください', { timeout: 5000 });
+    assert.equal(await countOf(p, 'もう一度試す'), 1);
+    await press(p, 'もう一度試す');
+    await p.waitForFunction(() => window.__cam.calls === 2, null, { timeout: 5000 });
+    await p.waitForSelector('text=カメラの使用を許可してください', { timeout: 5000 });
+  });
+
+  await t('グループを作り直す前: ほかのパソコンがある時は、入り直せないので「そのパソコンで作り直して」の注意が出る（なくした端末に選ぶと消える・スマホだけなら出ない）', async () => {
+    const p = await freshPage();
+    const open = async (others) => {
+      await p.evaluate(async (list) => {
+        const now = new Date().toISOString();
+        const me = (await window.Store.members()).find((m) => m.isMe);
+        window.Store.devices = async () => [{ id: 'd0', name: 'パパのパソコン', memberId: me.id, kind: 'pc', isThis: true, lastSeen: now, invitedBy: null, invitedAt: null },
+          ...list.map((d, i) => ({ id: 'd' + (i + 1), memberId: me.id, isThis: false, lastSeen: now, invitedBy: null, invitedAt: null, ...d }))];
+        await window.Store.saveMember({ ...me }); // 画面に端末の一覧を読み直させる
+      }, others);
+      await p.waitForTimeout(400);
+      await p.locator('button[aria-label="設定"]').first().click();
+      await p.locator('button.kit-row', { hasText: 'グループを作り直す' }).first().click();
+      await p.waitForSelector('button:has-text("作り直す")', { timeout: 5000 });
+    };
+    await open([{ name: 'ママのスマホ', kind: 'android' }]);
+    assert.equal(await p.locator('.recreate-pc-warning:visible').count(), 0, 'ほかがスマホだけなら出さない');
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Escape');
+    await open([{ name: 'ママのスマホ', kind: 'android' }, { name: '居間のパソコン', kind: 'pc' }]);
+    const warn = p.locator('.recreate-pc-warning:visible');
+    assert.match(await warn.innerText(), /パソコンは今は入り直せません[\s\S]*居間のパソコン[\s\S]*そのパソコンで作り直して、スマホを招いてください/);
+    await p.locator('label.kit-row', { hasText: '居間のパソコン' }).click();
+    assert.equal(await p.locator('.recreate-pc-warning:visible').count(), 0, 'なくした端末に選んだパソコンは数えない');
+  });
+
+  // ---- 版5への足し（安全の直し）の画面の側 ----
+  /** 通知の購読をまねる（本物の中身で招待を使い回すには、宛先が要る） */
+  const fakePush = () => {
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'granted' });
+    let sub = null;
+    PushManager.prototype.getSubscription = async () => sub;
+    PushManager.prototype.subscribe = async (o) => {
+      const key = new Uint8Array(o.applicationServerKey).slice().buffer;
+      sub = {
+        options: { applicationServerKey: key },
+        unsubscribe: async () => { sub = null; return true; },
+        toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/e2e', keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) } }),
+      };
+      return sub;
+    };
+  };
+  const qrOf = async (p) => {
+    await p.waitForSelector('.qr-box', { state: 'attached', timeout: 8000 });
+    return p.locator('.qr-box').first().getAttribute('data-qr-text');
+  };
+  const openSettingsRow = async (p, name) => {
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.locator('button.kit-row', { hasText: name }).first().click();
+  };
+
+  await t('招待の使い回し: 画面を閉じて開き直しても同じ QR（最初の設定・設定の招待）。［QR コードを作り直す］は新しい QR', async () => {
+    const c = await browser.newContext({ viewport: { width: 1180, height: 900 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.addInitScript(fakePush);
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    const toCreate = async () => {
+      await p.goto(srv.url);
+      await p.waitForSelector('.setup-shell', { timeout: 10000 });
+      await press(p, 'はじめる');
+      await p.fill('input.kit-input', 'パパ');
+      await press(p, '次へ');
+      await press(p, '新しく作る');
+    };
+    await toCreate();
+    const first = await qrOf(p);
+    await toCreate(); // 頁を開き直す
+    assert.equal(await qrOf(p), first, '最初の設定は同じ QR');
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await openSettingsRow(p, 'メンバーを招待');
+    const a = await qrOf(p);
+    assert.equal(a, first, '設定の招待も、申し込みの無い間は同じ QR');
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Escape');
+    await openSettingsRow(p, 'メンバーを招待');
+    assert.equal(await qrOf(p), a, '閉じて開き直しても同じ');
+    await press(p, 'QR コードを作り直す');
+    await p.waitForFunction((old) => { const q = document.querySelector('.qr-box'); return q && q.dataset.qrText !== old; }, a, { timeout: 8000 });
+    const b = await qrOf(p);
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Escape');
+    await openSettingsRow(p, 'メンバーを招待');
+    assert.equal(await qrOf(p), b, '作り直した後は、新しい方を使い回す');
+    // グループを作り直した後の QR の画面も、自分で出す時は使い回しを頼む
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Escape');
+    await p.evaluate(() => {
+      window.__inv = [];
+      const orig = window.Store.createInvite;
+      window.Store.createInvite = (...args) => { window.__inv.push(args); return orig(...args); };
+    });
+    await openSettingsRow(p, 'グループを作り直す');
+    await press(p, '作り直す');
+    await p.waitForTimeout(500);
+    await press(p, 'もう一度押すと作り直す');
+    await qrOf(p);
+    assert.deepEqual(await p.evaluate(() => window.__inv), [[{ reuse: true }]]);
+  });
+
+  await t('断りの文（加わる側）: 訳ごとに分かれる。QR が作り直された・外した端末の時は「招いた人が断った」と言わない', async () => {
+    const want = [
+      [null, /招いた人が参加を断ったか、申し込みが重なりました/],
+      ['replaced', /この QR コードは使えなくなりました。新しい QR コードを読み取ってください/],
+      ['removed', /前にグループから外されています。QR コードをもう一度読み取ると加われます/],
+    ];
+    const stub = (p, reason) => p.evaluate((r) => {
+      window.Store.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: 'rejected', joinReason: r });
+    }, reason);
+    const p = await cameraPage();
+    await press(p, 'はじめる');
+    await p.fill('input.kit-input', 'こども');
+    await press(p, '次へ');
+    for (const [reason, re] of want) {
+      await stub(p, reason);
+      await press(p, '予定表に加わる');
+      await p.waitForSelector('.join-status-host .join-warn-card', { timeout: 5000 });
+      const text = await p.locator('.join-status-host').innerText();
+      assert.match(text, re, String(reason));
+      if (reason) assert.doesNotMatch(text, /断/);
+      await press(p, '戻って選び直す');
+    }
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await stub(p, 'replaced');
+    await openSettingsRow(p, '作り直したグループに入り直す');
+    await p.waitForSelector('.join-status-host .join-warn-card', { timeout: 5000 });
+    assert.match(await p.locator('.join-status-host').innerText(), want[1][1]);
+  });
+
+  await t('受け付けなかった申し込み（招く側）: 短い案内と次にする事が出る（設定の招待・最初の設定）。無ければ出ない', async () => {
+    const stub = (p, why) => p.evaluate((w) => {
+      window.__why = w;
+      if (window.__stubbed) return;
+      window.__stubbed = true;
+      const orig = window.Store.syncStatus;
+      window.Store.syncStatus = async () => ({ ...(await orig()), joinRefused: window.__why });
+    }, why);
+    const next = /「?［?QR コードを作り直す］?」?を押して、相手の端末でもう一度読み取ってもらってください/;
+    const p = await freshPage();
+    for (const [why, re] of [[null, null], ['removed', /前にグループから外した端末のため、参加の申し込みを受け付けませんでした/], ['clash', /^参加の申し込みを受け付けませんでした/]]) {
+      await stub(p, why);
+      await openSettingsRow(p, 'メンバーを招待');
+      await qrOf(p);
+      await p.waitForTimeout(200);
+      const card = p.locator('.join-refused-card');
+      if (!why) assert.equal(await card.count(), 0);
+      else {
+        assert.match((await card.innerText()).trim(), re);
+        assert.match(await card.innerText(), next);
+        assert.doesNotMatch(await card.innerText(), /ID|鍵|署名/);
+      }
+      await p.keyboard.press('Escape');
+      await p.keyboard.press('Escape');
+    }
+    const q = await cameraPage();
+    await press(q, 'はじめる');
+    await q.fill('input.kit-input', 'パパ');
+    await press(q, '次へ');
+    await stub(q, 'clash');
+    await press(q, '新しく作る');
+    await q.waitForSelector('.join-refused-card', { timeout: 8000 });
+    assert.match(await q.locator('.join-refused-card').innerText(), next);
+  });
+
+  await t('読み込み: 長すぎる題かメモを短くした予定があれば件数を出す。無ければ出さない（見本の Store も同じ戻り値）', async () => {
+    const p = await freshPage();
+    const file = (title) => ({ name: 'a.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ members: [], events: [
+      { id: 'pi5-' + title.length, title, allDay: true, start: '2027-06-01', end: '2027-06-01', members: [], reminders: [] }] })) });
+    const importOnce = async (title) => {
+      await openSettingsRow(p, 'ファイルから読み込む');
+      await p.locator('input[type="file"]').setInputFiles(file(title));
+      await p.waitForSelector('text=予定を読み込みました', { timeout: 8000 });
+      await p.waitForTimeout(300);
+      const n = await p.locator('.import-clipped:visible').allInnerTexts();
+      await p.keyboard.press('Escape');
+      return n;
+    };
+    assert.deepEqual(await importOnce('短い題'), []);
+    assert.deepEqual(await importOnce('長'.repeat(10001)), ['長すぎる文字を短くした予定が 1 件あります']);
+    if (!existsSync(join(HERE, '..', 'web', 'mock.html'))) return;   // 見本の頁は公開の写しには載らない
+    await p.goto(srv.url + 'mock.html');
+    await p.waitForFunction(() => window.Store && window.Store.__isMock, null, { timeout: 8000 });
+    const res = await p.evaluate(() => Promise.all(['短い', '長'.repeat(10001)].map((title) => window.Store.importFile(new Blob([JSON.stringify({ events: [
+      { id: 'a', title, allDay: true, start: '2027-06-01', end: '2027-06-01', members: [], reminders: [] }] })])))));
+    assert.deepEqual(res, [{ clipped: 0 }, { clipped: 1 }]);
+  });
+
+  /** maxLength を越えた名前を欄へ入れる（受け取った長い名前などで越える時のまね） */
+  const setLong = (locator) => locator.evaluate((x) => { x.value = '名'.repeat(101); x.dispatchEvent(new Event('input', { bubbles: true })); });
+
+  await t('名前の欄: 加わる時に新しい人として入る欄も 100 字まで', async () => {
+    const p = await cameraPage();
+    await press(p, 'はじめる');
+    await p.fill('input.kit-input', 'こども');
+    await press(p, '次へ');
+    await p.evaluate(() => {
+      window.__cam.mode = '';
+      window.__cam.code = 'test-qr';
+      window.Store.joinWithQr = async () => ({ code: '123 456' });
+      window.Store.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: null });
+      window.Store.members = async () => [{ id: 'm1', name: 'こども', color: '#2f6db5', isMe: true }, { id: 'm2', name: 'ママ', color: '#b4472f', isMe: false }];
+    });
+    await press(p, '予定表に加わる');
+    await press(p, 'カメラを起動する');
+    await p.locator('button.owner-option', { hasText: '新しい人として入る' }).click();
+    assert.equal(await p.locator('.pick-self-stack input[type="text"]').getAttribute('maxlength'), '100');
+  });
+
+  await t('断った後: 使えなくなった QR は消えて「この QR コードは使えなくなりました」と作り直しが出る（設定の招待・最初の設定・作り直した後の画面）', async () => {
+    const stub = (p) => p.evaluate(() => {
+      window.__req = [];
+      window.Store.pendingJoins = async () => window.__req;
+      window.Store.rejectJoin = async () => { window.__req = []; return true; };
+    });
+    // 申し込みの知らせ（join）を手で起こせるように、受け口を控える
+    const hook = () => {
+      let store;
+      Object.defineProperty(window, 'Store', {
+        configurable: true,
+        get: () => store,
+        set: (v) => {
+          const on = v.on;
+          window.__joinCbs = [];
+          v.on = (type, cb) => { if (type === 'join') window.__joinCbs.push(cb); return on(type, cb); };
+          store = v;
+        },
+      });
+    };
+    const open = async () => {
+      const c = await browser.newContext({ viewport: { width: 1180, height: 900 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+      contexts.push(c);
+      await c.addInitScript(hook);
+      const p = await c.newPage();
+      p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+      await p.goto(srv.url);
+      await p.waitForSelector('.setup-shell', { timeout: 10000 });
+      return p;
+    };
+    const p = await open();
+    await stub(p);
+    const arrive = (pg) => pg.evaluate(() => {
+      window.__req = [{ id: 'r1', deviceName: 'こどものスマホ', memberName: 'こども', code: '123 456', at: new Date().toISOString() }];
+      window.__joinCbs.forEach((cb) => cb({}));
+    });
+    const reject = async (pg, where) => {
+      await qrOf(pg);
+      await arrive(pg);
+      await press(pg, '断る');
+      await pg.waitForSelector('text=この QR コードは使えなくなりました', { timeout: 8000 });
+      assert.equal(await pg.locator('.qr-box').count(), 0, where + ': QR が残っている');
+      assert.equal(await countOf(pg, 'QR コードを作り直す'), 1, where);
+      assert.equal(await pg.locator('text=メンバーの読み取りを待っています').count(), 0, where);
+      await press(pg, 'QR コードを作り直す');
+      await qrOf(pg);
+      assert.equal(await pg.locator('text=この QR コードは使えなくなりました').count(), 0, where);
+    };
+    await press(p, 'はじめる');
+    await p.fill('input.kit-input', 'パパ');
+    await press(p, '次へ');
+    await press(p, '新しく作る');
+    await reject(p, '最初の設定');
+    const q = await open();
+    await q.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await q.reload();
+    await q.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await stub(q);
+    await openSettingsRow(q, 'メンバーを招待');
+    await reject(q, '設定の招待');
+    await q.keyboard.press('Escape');
+    await q.keyboard.press('Escape');
+    await openSettingsRow(q, 'グループを作り直す');
+    await press(q, '作り直す');
+    await q.waitForTimeout(500);
+    await press(q, 'もう一度押すと作り直す');
+    await reject(q, '作り直した後の画面');
+  });
+
+  await t('長すぎる保存: タイトル・メモ・繰り返しの1回の長さ・メンバーの名前は、理由がそのまま画面に出る', async () => {
+    const p = await freshPage();
+    const failWith = async (re) => {
+      await save(p);
+      await p.waitForSelector('.form-err:visible', { timeout: 5000 });
+      assert.match(await p.locator('.form-err:visible').first().innerText(), re);
+    };
+    await openNew(p);
+    await titleInput(p).fill('あ'.repeat(1001));
+    await failWith(/^タイトルは1000文字までです$/);
+    await titleInput(p).fill('題');
+    await p.locator('.form-stack textarea').fill('め'.repeat(20001));
+    await failWith(/^メモは20000文字までです$/);
+    await p.locator('.form-stack textarea').fill('');
+    await field(p, '終了').locator('input[type="date"]').fill('2027-06-25');
+    await p.locator('select[aria-label="繰り返し"]').selectOption('daily');
+    await failWith(/^この繰り返しでは、1回の予定の長さは7日までです$/);
+    await p.keyboard.press('Escape');
+    assert.deepEqual(await p.evaluate(() => window.Store.events('2027-06-01', '2027-07-31')), []);
+
+    await openSettingsRow(p, 'メンバーと端末');
+    await p.locator('button.kit-row', { hasText: 'メンバーを追加' }).click();
+    const nameInput = p.locator('.kit-set-wrap input[type="text"]');
+    assert.equal(await nameInput.getAttribute('maxlength'), '100');
+    await setLong(nameInput);
+    await p.locator('.kit-set-wrap button', { hasText: '保存' }).click();
+    await p.waitForSelector('.form-err:visible', { timeout: 5000 });
+    assert.equal((await p.locator('.form-err:visible').first().innerText()).trim(), '名前は100文字までです');
+    assert.equal((await p.evaluate(() => window.Store.members())).length, 1);
+
+    const q = await cameraPage();
+    await press(q, 'はじめる');
+    assert.equal(await q.locator('input.kit-input').getAttribute('maxlength'), '100');
+    await setLong(q.locator('input.kit-input'));
+    await press(q, '次へ');
+    await q.waitForSelector('.form-err:visible', { timeout: 5000 });
+    assert.equal((await q.locator('.form-err:visible').innerText()).trim(), '名前は100文字までです');
+  });
+
+  // ---- 起動の絵（アイコンの次に予定の画面が見えるまで、頁の空の地を見せない） ----
+  const splashPage = async ({ block, delay, viewport = { width: 375, height: 740 }, reducedMotion, setup = false } = {}) => {
+    const c = await browser.newContext({
+      viewport, locale: 'ja-JP', timezoneId: 'Asia/Tokyo', reducedMotion: reducedMotion ? 'reduce' : 'no-preference', hasTouch: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    });
+    contexts.push(c);
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    if (setup) {
+      await p.goto(srv.url);
+      await p.waitForSelector('.setup-shell', { timeout: 10000 });
+      await p.evaluate(async () => { await window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }); await window.Store.setSettings({ theme: 'sumi' }); });
+    }
+    if (block) await p.route(block, (route) => route.abort());
+    let release = null;
+    if (delay) {
+      const gate = new Promise((r) => { release = r; });
+      await p.route(delay, async (route) => { await gate; await route.continue().catch(() => {}); });
+    }
+    await p.goto(srv.url, { waitUntil: 'commit' });
+    return { p, release };
+  };
+  const splashState = (p) => p.evaluate(() => {
+    const s = document.getElementById('splash');
+    if (!s) return null;
+    const cs = getComputedStyle(s), svg = s.querySelector('svg').getBoundingClientRect();
+    return {
+      shown: cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0,
+      bg: cs.backgroundColor, events: cs.pointerEvents, hidden: s.getAttribute('aria-hidden'), inApp: !!s.closest('#app'), transition: cs.transitionDuration,
+      w: svg.width, h: svg.height, dx: svg.left + svg.width / 2 - window.innerWidth / 2, dy: svg.top + svg.height / 2 - window.innerHeight / 2,
+      full: s.getBoundingClientRect().width === window.innerWidth && s.getBoundingClientRect().height === window.innerHeight,
+    };
+  });
+  const gone = (p, timeout) => p.waitForFunction(() => !document.getElementById('splash'), null, { timeout });
+
+  await t('起動の絵: 画面が描けるまで和紙色の地の真ん中（13px 上）に 288px のアイコン。暗いテーマでも同じ色で、描き終えたら消える。押すのは塞がない', async () => {
+    const { p, release } = await splashPage({ delay: '**/sync/page.js', setup: true });
+    await p.waitForSelector('#splash svg', { state: 'attached', timeout: 8000 });
+    await p.waitForTimeout(300);
+    const s = await splashState(p);
+    assert.equal(s.shown, true);
+    assert.equal(s.bg, 'rgb(243, 239, 231)');
+    assert.deepEqual([s.w, s.h, Math.round(s.dx), Math.round(s.dy), s.full], [288, 288, 0, -13, true]);
+    assert.deepEqual([s.events, s.hidden, s.inApp], ['none', 'true', false]);
+    release();
+    await p.waitForSelector('.add-fab', { timeout: 8000 });
+    await gone(p, 2000);
+    assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), 'sumi');
+    await p.locator('.add-fab').click();
+    await p.waitForSelector('.form-stack', { timeout: 5000 });
+  });
+
+  await t('起動の絵: 最初の設定の画面でも消える。動きを減らす設定の時はフェードしない', async () => {
+    const { p } = await splashPage();
+    await p.waitForSelector('.setup-shell', { timeout: 8000 });
+    await gone(p, 2000);
+    await p.locator('button:has-text("はじめる")').click();
+    const slow = await splashPage({ delay: '**/sync/page.js', reducedMotion: true });
+    await slow.p.waitForSelector('#splash svg', { state: 'attached', timeout: 8000 });
+    await slow.p.waitForTimeout(200);
+    assert.equal((await splashState(slow.p)).transition, '0s');
+    slow.release();
+    await gone(slow.p, 8000);
+  });
+
+  await t('起動の絵: 読み込みに失敗した時はすぐ消える（中身の読み込み口が無い）', async () => {
+    const { p } = await splashPage({ block: '**/store.js' });
+    await p.waitForSelector('.boot-error-shell', { timeout: 8000 });
+    await gone(p, 2000);
+  });
+
+  await t('起動の絵: 画面の台本が読めない・中身が返って来ない時も、長くて5秒で見えなくなる', async () => {
+    for (const opt of [{ block: '**/ui/app.js' }, { delay: '**/sync/page.js' }]) {
+      const { p, release } = await splashPage(opt);
+      await p.waitForSelector('#splash svg', { state: 'attached', timeout: 8000 });
+      await p.waitForTimeout(3000);
+      assert.equal((await splashState(p)).shown, true, '3秒ではまだ出ている');
+      await p.waitForTimeout(2600);
+      const s = await splashState(p);
+      assert.equal(!s || !s.shown, true, JSON.stringify(opt));
+      if (release) release();
+    }
+  });
+
+  for (const c of contexts) await c.close();
+
+
+  // 別の頁で確かめる（断った知らせが上の画面のエラーに混ざらないように）
+  await t('CSP: 外の絵・外への通信・inline の script と style を断り、自分の置き場・blob と data の絵・PC ヘルパーは通す', async () => {
+    const p = await ctx.newPage();
+    try {
+      await p.goto(srv.url);
+      await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+      const r = await p.evaluate(async () => {
+        const blocked = [];
+        document.addEventListener('securitypolicyviolation', (e) => blocked.push(e.effectiveDirective + ' ' + e.blockedURI));
+        const load = (src) => new Promise((res) => { const i = new Image(); i.onload = () => res(true); i.onerror = () => res(false); i.src = src; });
+        const c = document.createElement('canvas');
+        c.width = c.height = 1;
+        const blob = await new Promise((res) => c.toBlob(res));
+        const own = [await load('icons/badge-96.png'), await load(c.toDataURL()), await load(URL.createObjectURL(blob))];
+        await fetch('http://127.0.0.1:8793/hello').catch(() => {});
+        await fetch('manifest.webmanifest');
+        await new Promise((res) => setTimeout(res, 300));
+        const ownBlocked = blocked.splice(0);
+        const s = document.createElement('script');
+        s.textContent = 'window.__inline = 1';
+        document.body.appendChild(s);
+        const d = document.createElement('div');
+        d.setAttribute('style', 'color: red');
+        document.body.appendChild(d);
+        await load('https://example.invalid/x.png');
+        await fetch('https://example.invalid/').catch(() => {});
+        await new Promise((res) => setTimeout(res, 300));
+        return { own, ownBlocked, inline: window.__inline || 0, blocked, font: await document.fonts.load('16px "BIZ UDPGothic"').then((f) => f.length) };
+      });
+      assert.deepEqual(r.own, [true, true, true]);
+      assert.deepEqual(r.ownBlocked, [], '自分の置き場と PC ヘルパーは断らない');
+      assert.ok(r.font > 0, '書体が読める');
+      assert.equal(r.inline, 0, 'inline の script は動かない');
+      for (const want of [/^script-src/, /^style-src/, /^img-src https:\/\/example\.invalid/, /^connect-src https:\/\/example\.invalid/]) {
+        assert.ok(r.blocked.some((x) => want.test(x)), `${want} を断る: ${r.blocked.join(' | ')}`);
+      }
+    } finally { await p.close(); }
   });
 
   await t('画面のエラー（pageerror・console.error）が 0 件', () => {
