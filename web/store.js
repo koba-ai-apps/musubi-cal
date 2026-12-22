@@ -14,17 +14,12 @@
     onPort: function (cb) { bridge.cbs.push(cb); },
   };
   window.__tsunaguBridge = bridge;
-  // 橋の相手はこのアプリだけ。Chrome が渡す origin は android-app://<この頁のホスト>/<アプリのパッケージ名>
-  // （Chrome 113・Android 14 と Chrome 133・Android 16 の TWA で実測）。丸ごと一致で見る。違う相手は受けず、その origin を1回だけ console に出す
-  var APP_ORIGIN = 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi';
-  var warned = false;
+  // 橋の相手は Android のアプリ（origin が android-app:// で始まる）。origin の続きの形は Chrome と端末で違いうるので、ここでは見ない。
+  // 受けた値は bridge.origin に控え、設定の「アプリ情報」に出す
   window.addEventListener('message', function (e) {
     var p = e.ports && e.ports[0];
-    if (!p) return;
-    if (e.origin !== APP_ORIGIN) {
-      if (!warned) { warned = true; console.warn('アプリの橋の相手が違うため受けません: ' + e.origin); }
-      return;
-    }
+    if (!p || String(e.origin || '').indexOf('android-app://') !== 0) return;
+    bridge.origin = String(e.origin);
     p.onmessage = function () { /* 返事は transport.js が port.onmessage を付け替えて受ける */ };
     bridge.port = p;
     try { localStorage.setItem('tsunagu-twa', '1'); } catch (_) { /* 無くてよい */ }

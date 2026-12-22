@@ -1873,6 +1873,16 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const verVal = el('span', 'kit-row-val', STR.appVersionFallback);
         verRow.appendChild(verVal);
         appCard.appendChild(verRow);
+        // Android のアプリとのつながり（store.js が受けた相手）。つながらない時に、何が届いているかを見る
+        const link = window.__tsunaguBridge;
+        if (link && link.origin) {
+          const linkRow = el('div', 'kit-row');
+          const linkMain = el('div', 'kit-row-main');
+          linkMain.appendChild(el('span', 'kit-row-label', STR.set.appLinkRow));
+          linkMain.appendChild(el('span', 'kit-row-sub', link.origin));
+          linkRow.appendChild(linkMain);
+          appCard.appendChild(linkRow);
+        }
         if (typeof store.appInfo === 'function') {
           store.appInfo().then((info) => {
             if (info && info.version) {

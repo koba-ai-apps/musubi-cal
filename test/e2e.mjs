@@ -146,15 +146,10 @@ try {
     assert.match(reg, /\/sw\.js$/);
   });
 
-  await t('橋の相手: このアプリ（android-app://<頁のホスト>/<パッケージ名>）の丸ごと一致でない origin の橋は断る', async () => {
-    const warns = [];
-    const onWarn = (m) => { if (m.type() === 'warning' && m.text().includes('アプリの橋の相手')) warns.push(m.text()); };
-    page.on('console', onWarn);
+  await t('橋の相手: Android のアプリ（android-app://）でない origin の橋は断る', async () => {
     await page.evaluate(async () => {
       window.__bad = [];
-      const app = 'io.github.kobaaiapps.musubi';
-      const origins = ['android-app://' + location.hostname + '/com.example.other', 'android-app://other.example/' + app,
-        'android-app://' + location.hostname + '/' + app + '.other', 'android-app://' + app, 'android-app://' + location.hostname, location.origin];
+      const origins = [location.origin, 'https://example.com', 'x-android-app://' + location.hostname, 'null', ''];
       for (const origin of origins) {
         const ch = new MessageChannel();
         ch.port1.onmessage = () => window.__bad.push(origin);
@@ -165,14 +160,38 @@ try {
     });
     await page.waitForTimeout(1500);
     assert.deepEqual(await page.evaluate(() => window.__bad), [], '何も渡さない');
-    page.off('console', onWarn);
-    assert.equal(warns.length, 1, '断った知らせは1回だけ');
-    assert.match(warns[0], /android-app:\/\/127\.0\.0\.1\/com\.example\.other/, '受けた origin を出す');
     assert.equal(await page.evaluate(() => !!window.__tsunaguBridge.getPort()), false, '橋は開かない');
     await page.evaluate(async () => {
       const day = new Date(Date.now() + 86400000).toLocaleDateString('sv-SE');
       for (const e of await window.Store.events(day, day)) if (e.title === '橋の相手の確かめ') await window.Store.deleteEvent(e.id);
     });
+  });
+
+  await t('橋の相手: origin の続きの形（ホストの有無・終わりの /）が違っても、アプリの橋は開いて写しを渡す。値は設定のアプリ情報に出る', async () => {
+    const p = await ctx.newPage();
+    try {
+      await p.goto(srv.url);
+      await p.waitForSelector('text=予定を追加', { timeout: 10000 });
+      const app = 'io.github.kobaaiapps.musubi';
+      for (const origin of ['android-app://' + app, 'android-app://' + app + '/', 'android-app://other.example/' + app]) {
+        await p.evaluate((o) => {
+          window.__got = [];
+          const ch = new MessageChannel();
+          ch.port1.onmessage = (e) => {
+            const m = JSON.parse(e.data);
+            window.__got.push(m.type);
+            ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
+          };
+          window.dispatchEvent(new MessageEvent('message', { origin: o, ports: [ch.port2] }));
+        }, origin);
+        await p.waitForFunction(() => window.__got.includes('widget'), null, { timeout: 5000 });
+      }
+      await p.locator('button[aria-label="設定"]').first().click();
+      await p.waitForSelector('text=android-app://other.example/io.github.kobaaiapps.musubi', { timeout: 5000 });
+    } finally {
+      await p.close();
+      await page.evaluate(() => localStorage.removeItem('tsunagu-twa'));
+    }
   });
 
   // アプリの橋のまね: アプリから最初に来る message（origin が android-app://・port 付き）を頁へ届け、頁がウィジェットへ渡す物を port で受ける

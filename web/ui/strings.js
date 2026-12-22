@@ -562,6 +562,7 @@ export const STR = {
 
     secApp: 'アプリ情報',
     versionLabel: 'バージョン',
+    appLinkRow: 'アプリとの接続先',
     checkUpdate: '新しいバージョンを確認',
     checkUpdateChecking: '確認しています…',
     checkUpdateLatest: '最新バージョンです',
