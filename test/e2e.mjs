@@ -146,10 +146,12 @@ try {
     assert.match(reg, /\/sw\.js$/);
   });
 
-  await t('橋の相手: Android のアプリ（android-app://）でない origin の橋は断る', async () => {
+  await t('橋の相手: この頁のホストの公認のアプリ（android-app://<頁のホスト>）でない橋は断る', async () => {
     await page.evaluate(async () => {
       window.__bad = [];
-      const origins = [location.origin, 'https://example.com', 'x-android-app://' + location.hostname, 'null', ''];
+      const origins = [location.origin, 'https://example.com', 'x-android-app://' + location.hostname, 'null', '',
+        'android-app://other.example', 'android-app://other.example/io.github.kobaaiapps.musubi', 'android-app://io.github.kobaaiapps.musubi',
+        'android-app://' + location.hostname + '.other.example', 'android-app://other.example/?' + location.hostname, 'android-app://other.example@' + location.hostname, 'android-app://'];
       for (const origin of origins) {
         const ch = new MessageChannel();
         ch.port1.onmessage = () => window.__bad.push(origin);
@@ -161,19 +163,22 @@ try {
     await page.waitForTimeout(1500);
     assert.deepEqual(await page.evaluate(() => window.__bad), [], '何も渡さない');
     assert.equal(await page.evaluate(() => !!window.__tsunaguBridge.getPort()), false, '橋は開かない');
+    await page.locator('button[aria-label="設定"]').first().click();
+    await page.waitForSelector('text=からの接続を断りました', { timeout: 5000 });
+    await page.keyboard.press('Escape');
     await page.evaluate(async () => {
       const day = new Date(Date.now() + 86400000).toLocaleDateString('sv-SE');
       for (const e of await window.Store.events(day, day)) if (e.title === '橋の相手の確かめ') await window.Store.deleteEvent(e.id);
     });
   });
 
-  await t('橋の相手: origin の続きの形（ホストの有無・終わりの /）が違っても、アプリの橋は開いて写しを渡す。値は設定のアプリ情報に出る', async () => {
+  await t('橋の相手: 実機の Chrome の形（ホストだけ）でも、古い Chrome の形（続きにパッケージ名）でも、アプリの橋は開いて写しを渡す。値は設定のアプリ情報に出る', async () => {
     const p = await ctx.newPage();
     try {
       await p.goto(srv.url);
       await p.waitForSelector('text=予定を追加', { timeout: 10000 });
-      const app = 'io.github.kobaaiapps.musubi';
-      for (const origin of ['android-app://' + app, 'android-app://' + app + '/', 'android-app://other.example/' + app]) {
+      const host = new URL(srv.url).hostname;
+      for (const origin of ['android-app://' + host, 'android-app://' + host + '/', 'android-app://' + host + '/io.github.kobaaiapps.musubi']) {
         await p.evaluate((o) => {
           window.__got = [];
           const ch = new MessageChannel();
@@ -187,7 +192,7 @@ try {
         await p.waitForFunction(() => window.__got.includes('widget'), null, { timeout: 5000 });
       }
       await p.locator('button[aria-label="設定"]').first().click();
-      await p.waitForSelector('text=android-app://other.example/io.github.kobaaiapps.musubi', { timeout: 5000 });
+      await p.waitForSelector(`text=android-app://${host}/io.github.kobaaiapps.musubi`, { timeout: 5000 });
     } finally {
       await p.close();
       await page.evaluate(() => localStorage.removeItem('tsunagu-twa'));

@@ -1876,11 +1876,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         appCard.appendChild(verRow);
         // Android のアプリとのつながり（store.js が受けた相手）。つながらない時に、何が届いているかを見る
         const link = window.__tsunaguBridge;
-        if (link && link.origin) {
+        if (link && (link.origin || link.refused)) {
           const linkRow = el('div', 'kit-row');
           const linkMain = el('div', 'kit-row-main');
           linkMain.appendChild(el('span', 'kit-row-label', STR.set.appLinkRow));
-          linkMain.appendChild(el('span', 'kit-row-sub', link.origin));
+          linkMain.appendChild(el('span', 'kit-row-sub', link.origin || STR.set.appLinkRefused(link.refused)));
           linkRow.appendChild(linkMain);
           appCard.appendChild(linkRow);
         }

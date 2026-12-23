@@ -14,12 +14,19 @@
     onPort: function (cb) { bridge.cbs.push(cb); },
   };
   window.__tsunaguBridge = bridge;
-  // 橋の相手は Android のアプリ（origin が android-app:// で始まる）。origin の続きの形は Chrome と端末で違いうるので、ここでは見ない。
-  // 受けた値は bridge.origin に控え、設定の「アプリ情報」に出す
+  // 橋の相手は、この頁のホストの公認の Android のアプリだけ。origin は android-app://<ホスト>（古い Chrome は続きに /<パッケージ名>）で、
+  // ホストは Chrome が assetlinks.json（アプリと署名の一覧）で確かめてから入れる。パッケージ名は付かない事があるので見ない。
+  // 受けた値は bridge.origin に、断った値は bridge.refused に控え、設定の「アプリ情報」に出す
+  function isOwnApp(origin) {
+    var m = /^android-app:\/\/([^/?#]+)(?:\/[^?#]*)?$/.exec(origin);
+    return !!m && m[1].toLowerCase() === location.hostname.toLowerCase();
+  }
   window.addEventListener('message', function (e) {
     var p = e.ports && e.ports[0];
-    if (!p || String(e.origin || '').indexOf('android-app://') !== 0) return;
-    bridge.origin = String(e.origin);
+    var from = String(e.origin || '');
+    if (!p || from.indexOf('android-app://') !== 0) return;
+    if (!isOwnApp(from)) { bridge.refused = from; return; }
+    bridge.origin = from;
     p.onmessage = function () { /* 返事は transport.js が port.onmessage を付け替えて受ける */ };
     bridge.port = p;
     try { localStorage.setItem('tsunagu-twa', '1'); } catch (_) { /* 無くてよい */ }

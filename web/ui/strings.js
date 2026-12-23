@@ -576,6 +576,7 @@ export const STR = {
     secApp: 'アプリ情報',
     versionLabel: 'バージョン',
     appLinkRow: 'アプリとの接続先',
+    appLinkRefused: (from) => `接続していません（${from} からの接続を断りました）`,
     checkUpdate: '新しいバージョンを確認',
     checkUpdateChecking: '確認しています…',
     checkUpdateLatest: '最新バージョンです',
