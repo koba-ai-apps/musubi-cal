@@ -14,6 +14,7 @@ import {
   formatDateJp,
   formatRelativeTime,
   formatTime,
+  isJoiningInProgress,
   iso,
   makeSwitchRow,
   memberShort,
@@ -2788,18 +2789,20 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     });
   }
 
-  // ---- 設定子ページ: 家族を招待（QR コード・版3.1/版4対応） ----
+  // ---- 設定子ページ: メンバーを招待（QR コード・版6対応） ----
   function pushInviteSubpage() {
     let inv = null;
     let pendingJoins = [];
-    let joinCollided = false;
+    let joinOthers = false;
     let joinRefused = null;
     let familyClosed = null;
     let maybeStranded = false;
-    let acceptedName = null;
+    let accepted = false;
     let inviteErr = '';
     let inviteClosed = false;
     let busy = false;
+    let codeDrafts = {};
+    let codeFeedback = {};
 
     push({
       kind: 'settings-sub',
@@ -2817,14 +2820,16 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             container: wrap,
             invite: inv,
             pendingJoins,
-            joinCollided,
+            joinOthers,
             joinRefused,
             familyClosed,
             maybeStranded,
-            acceptedName,
+            accepted,
             inviteErr,
             inviteClosed,
             busy,
+            codeDrafts,
+            codeFeedback,
             qrSize: 220,
             onOpenRejoin: () => pushRejoinSubpage(),
             onReissue: async () => {
@@ -2834,13 +2839,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paint();
               try {
                 inv = await store.createInvite();
-                acceptedName = null;
+                accepted = false;
                 inviteClosed = false;
                 inviteErr = '';
+                codeDrafts = {};
+                codeFeedback = {};
                 await syncInviteState();
               } catch (err) {
                 inv = null;
-                acceptedName = null;
+                accepted = false;
                 inviteClosed = false;
                 const msg = (err && err.message) || STR.setup.inviteCreateErr;
                 inviteErr = msg;
@@ -2850,25 +2857,46 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
                 paint();
               }
             },
-            onAccept: async (req) => {
+            onAccept: async (req, digits, inputEl) => {
               if (busy) return;
               busy = true;
               paint();
+              let focusInput = false;
               try {
-                await store.acceptJoin(req.id);
-                inv = null;
-                inviteClosed = true;
-                inviteErr = '';
-                acceptedName = req.memberName || req.deviceName || '';
-                note(STR.setup.inviteAcceptedToast);
-                await refresh();
-                await syncInviteState();
+                const res = await store.acceptJoin(req.id, digits);
+                if (!alive) return;
+                if (res && res.ok === false) {
+                  if (res.left === 0) {
+                    inv = null;
+                    inviteClosed = 'code-failed';
+                    delete codeDrafts[req.id];
+                    delete codeFeedback[req.id];
+                    await syncInviteState();
+                  } else {
+                    codeFeedback[req.id] = { left: res.left, short: !!res.short };
+                    focusInput = true;
+                    if (!res.short) await syncInviteState();
+                  }
+                } else {
+                  delete codeDrafts[req.id];
+                  delete codeFeedback[req.id];
+                  inv = null;
+                  inviteClosed = true;
+                  inviteErr = '';
+                  accepted = true;
+                  note(STR.setup.inviteAcceptedToast);
+                  await refresh();
+                  await syncInviteState();
+                }
               } catch (err) {
                 note((err && err.message) || STR.setup.inviteActionErr);
                 await syncInviteState();
               } finally {
                 busy = false;
                 paint();
+                if (focusInput && inputEl && inputEl.isConnected) {
+                  try { inputEl.focus(); } catch (_) {}
+                }
               }
             },
             onReject: async (req) => {
@@ -2877,6 +2905,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paint();
               try {
                 await store.rejectJoin(req.id);
+                delete codeDrafts[req.id];
+                delete codeFeedback[req.id];
                 inv = null;
                 inviteClosed = 'rejected';
                 note(STR.setup.inviteRejectedToast);
@@ -2899,17 +2929,17 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               typeof store.pendingJoins === 'function' ? store.pendingJoins() : Promise.resolve([]),
             ]);
             if (!alive) return;
-            joinCollided = !!(ss && ss.joinCollided);
+            joinOthers = !!(ss && ss.joinOthers);
             joinRefused = (ss && ss.joinRefused) || null;
             familyClosed = (ss && ss.familyClosed) || null;
             maybeStranded = !!(ss && ss.maybeStranded);
             pendingJoins = Array.isArray(pj) ? pj : [];
-            if (joinCollided || familyClosed) {
+            if (familyClosed) {
               inv = null;
               inviteErr = '';
               inviteClosed = false;
             }
-            if (createIfMissing && !familyClosed && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
+            if (createIfMissing && !familyClosed && !inv && !inviteErr && !inviteClosed && !busy) {
               try {
                 inv = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
                 inviteErr = '';
@@ -2939,7 +2969,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     });
   }
 
-  // ---- 設定子ページ: 家族を作り直す（版4: なくした端末選択 → 2回押し確認 → QR を出し続け受け入れ） ----
+  // ---- 設定子ページ: グループを作り直す（版4/版6: なくした端末選択 → 2回押し確認 → QR を出し続け受け入れ） ----
   function pushRecreateSubpage({ preselectedLost = [], onRecreated } = {}) {
     let stage = 'confirm'; // 'confirm' | 'invite'
     const preIds = new Set(preselectedLost.map((x) => x.id));
@@ -2949,12 +2979,14 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
     let inv = null;
     let pendingJoins = [];
-    let joinCollided = false;
+    let joinOthers = false;
     let joinRefused = null;
-    let acceptedName = null;
+    let accepted = false;
     let inviteErr = '';
     let inviteClosed = false;
     let busy = false;
+    let codeDrafts = {};
+    let codeFeedback = {};
 
     push({
       kind: 'settings-sub',
@@ -3055,9 +3087,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               if (!alive) return;
               stage = 'invite';
               inv = null;
-              acceptedName = null;
+              accepted = false;
               inviteClosed = false;
               inviteErr = '';
+              codeDrafts = {};
+              codeFeedback = {};
               renderCurrent(null);
             } catch (err) {
               const msg = (err && err.message) || STR.set.recreateErr;
@@ -3107,13 +3141,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             container: invHost,
             invite: inv,
             pendingJoins,
-            joinCollided,
+            joinOthers,
             joinRefused,
-            acceptedName,
+            accepted,
             inviteErr,
             inviteClosed,
             recreateWarning: true,
             busy,
+            codeDrafts,
+            codeFeedback,
             qrSize: 220,
             onReissue: async () => {
               if (busy) return;
@@ -3122,13 +3158,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paintInvite();
               try {
                 inv = await store.createInvite();
-                acceptedName = null;
+                accepted = false;
                 inviteClosed = false;
                 inviteErr = '';
+                codeDrafts = {};
+                codeFeedback = {};
                 await syncRecreateInvite();
               } catch (err) {
                 inv = null;
-                acceptedName = null;
+                accepted = false;
                 inviteClosed = false;
                 const msg = (err && err.message) || STR.setup.inviteCreateErr;
                 inviteErr = msg;
@@ -3138,25 +3176,46 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
                 paintInvite();
               }
             },
-            onAccept: async (req) => {
+            onAccept: async (req, digits, inputEl) => {
               if (busy) return;
               busy = true;
               paintInvite();
+              let focusInput = false;
               try {
-                await store.acceptJoin(req.id);
-                inv = null;
-                inviteClosed = true;
-                inviteErr = '';
-                acceptedName = req.memberName || req.deviceName || '';
-                note(STR.setup.inviteAcceptedToast);
-                await refresh();
-                await syncRecreateInvite();
+                const res = await store.acceptJoin(req.id, digits);
+                if (!alive) return;
+                if (res && res.ok === false) {
+                  if (res.left === 0) {
+                    inv = null;
+                    inviteClosed = 'code-failed';
+                    delete codeDrafts[req.id];
+                    delete codeFeedback[req.id];
+                    await syncRecreateInvite();
+                  } else {
+                    codeFeedback[req.id] = { left: res.left, short: !!res.short };
+                    focusInput = true;
+                    if (!res.short) await syncRecreateInvite();
+                  }
+                } else {
+                  delete codeDrafts[req.id];
+                  delete codeFeedback[req.id];
+                  inv = null;
+                  inviteClosed = true;
+                  inviteErr = '';
+                  accepted = true;
+                  note(STR.setup.inviteAcceptedToast);
+                  await refresh();
+                  await syncRecreateInvite();
+                }
               } catch (err) {
                 note((err && err.message) || STR.setup.inviteActionErr);
                 await syncRecreateInvite();
               } finally {
                 busy = false;
                 paintInvite();
+                if (focusInput && inputEl && inputEl.isConnected) {
+                  try { inputEl.focus(); } catch (_) {}
+                }
               }
             },
             onReject: async (req) => {
@@ -3165,6 +3224,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               paintInvite();
               try {
                 await store.rejectJoin(req.id);
+                delete codeDrafts[req.id];
+                delete codeFeedback[req.id];
                 inv = null;
                 inviteClosed = 'rejected';
                 note(STR.setup.inviteRejectedToast);
@@ -3187,15 +3248,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               typeof store.pendingJoins === 'function' ? store.pendingJoins() : Promise.resolve([]),
             ]);
             if (!alive) return;
-            joinCollided = !!(ss && ss.joinCollided);
+            joinOthers = !!(ss && ss.joinOthers);
             joinRefused = (ss && ss.joinRefused) || null;
             pendingJoins = Array.isArray(pj) ? pj : [];
-            if (joinCollided) {
-              inv = null;
-              inviteErr = '';
-              inviteClosed = false;
-            }
-            if (createIfMissing && !joinCollided && !inv && !inviteErr && !inviteClosed && !busy) {
+            if (createIfMissing && !inv && !inviteErr && !inviteClosed && !busy) {
               try {
                 inv = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
                 inviteErr = '';
@@ -3225,7 +3281,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     });
   }
 
-  // ---- 設定子ページ: 作り直した家族に入り直す（版4: 事前確認 → QR 読み取り／確認コード待ち） ----
+  // ---- 設定子ページ: 作り直したグループに入り直す（版4/版6: 事前確認 → QR 読み取り → 確認の数字と最終確認） ----
   function pushRejoinSubpage() {
     let confirmed = false;
     let joinCode = null;
@@ -3233,6 +3289,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     let joining = null;
     let joinReason = null;
     let wasWaiting = false;
+    let rejoinDone = false;
+    let actionBusy = false;
+    let noRoute = false;
+    let localHelperStatus = null;
     let errText = '';
     let camError = ''; // ''｜'denied'（カメラの使用を断った）｜'failed'（ほかの理由で使えない）
 
@@ -3254,24 +3314,33 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
         async function syncRejoinState() {
           const ss = typeof store.syncStatus === 'function' ? await store.syncStatus() : {};
-          if (!alive) return false;
+          if (!alive) return { done: false, changed: false };
           const next = (ss && ss.joining) || null;
+          const nextCode = (ss && ss.joinCode) || null;
+          const nextReason = (ss && ss.joinReason) || null;
+          const changed = next !== joining || nextCode !== joinCode || nextReason !== joinReason;
           joining = next;
-          joinReason = (ss && ss.joinReason) || null;
-          if (next === 'waiting' || next === 'rejected' || next === 'expired') {
+          joinCode = nextCode;
+          joinReason = nextReason;
+          if (isJoiningInProgress(next) || next === 'rejected' || next === 'expired') {
             confirmed = true;
           }
-          if (next === 'waiting') wasWaiting = true;
+          if (isJoiningInProgress(next)) {
+            wasWaiting = true;
+            noRoute = false;
+          }
           if (wasWaiting && next === null) {
             wasWaiting = false;
+            rejoinDone = true;
+            actionBusy = false;
             cameraStarting = false;
             stopCamera();
             note(STR.set.rejoinDoneToast);
             await refresh();
             if (alive) close();
-            return true;
+            return { done: true, changed: true };
           }
-          return false;
+          return { done: false, changed };
         }
 
         function paintJoinStatus(host) {
@@ -3281,35 +3350,56 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             joinCode,
             joining,
             joinReason,
-            showConfirmLater: !!joinCode || joining === 'waiting',
+            busy: actionBusy,
             onRetry: () => {
               cameraStarting = false;
               stopCamera();
               joinCode = null;
               joinText = '';
               joining = null;
+              joinReason = null;
               wasWaiting = false;
+              noRoute = false;
               errText = '';
               drawRejoin();
             },
-            onConfirmLater: async () => {
-              if (typeof store.confirmJoin === 'function') {
-                try {
-                  await store.confirmJoin();
-                  note(STR.set.rejoinConfirmedToast);
-                } catch (err) {
-                  note((err && err.message) || STR.setup.joinErrFailed);
+            onApprove: async () => {
+              if (actionBusy) return;
+              actionBusy = true;
+              wasWaiting = true;
+              paintJoinStatus(host);
+              try {
+                await store.approveJoin();
+                if (rejoinDone || !alive) return;
+                const { done } = await syncRejoinState();
+                if (!done && !rejoinDone && alive) {
+                  actionBusy = false;
+                  drawRejoin();
                 }
+              } catch (err) {
+                note((err && err.message) || STR.setup.joinApproveErr);
+                const { done } = await syncRejoinState();
+                actionBusy = false;
+                if (!done && !rejoinDone && alive) drawRejoin();
+              }
+            },
+            onCancel: async () => {
+              if (actionBusy) return;
+              actionBusy = true;
+              paintJoinStatus(host);
+              try {
+                await store.cancelJoin();
+                await syncRejoinState();
+              } catch (err) {
+                note((err && err.message) || STR.setup.joinCancelErr);
+                await syncRejoinState();
+              } finally {
+                actionBusy = false;
+                if (alive) drawRejoin();
               }
             },
           });
-          if (statusCard) {
-            const laterBtn = statusCard.querySelector('button:not(.primary)');
-            if (laterBtn && (joinCode || joining === 'waiting')) {
-              laterBtn.textContent = STR.set.rejoinConfirmCodeBtn;
-            }
-            host.appendChild(statusCard);
-          }
+          if (statusCard) host.appendChild(statusCard);
         }
 
         async function submitRejoinCode(raw) {
@@ -3322,18 +3412,78 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           }
           try {
             const fn = typeof store.rejoinWithQr === 'function' ? store.rejoinWithQr : store.joinWithQr;
-            const res = await fn.call(store, trimmed);
-            joinCode = res && res.code ? res.code : null;
+            await fn.call(store, trimmed);
+            noRoute = false;
             wasWaiting = true;
             errText = '';
-            const done = await syncRejoinState();
-            if (!done && alive) drawRejoin();
+            const { done } = await syncRejoinState();
+            if (!done && alive) {
+              if (isJoiningInProgress(joining)) {
+                cameraStarting = false;
+                stopCamera();
+              }
+              drawRejoin();
+            }
           } catch (err) {
             const msg = (err && err.message) || STR.setup.joinErrFailed;
             errText = msg;
             note(msg);
+            if (err && err.code === 'no-route') {
+              noRoute = true;
+              if (helperApi && !helperApi.isMobile) {
+                await helperApi.check({ recheck: false });
+              } else if (typeof store.helperStatus === 'function') {
+                localHelperStatus = await store.helperStatus({ recheck: false }).catch(() => null);
+              }
+            }
             if (alive) drawRejoin();
           }
+        }
+
+        function paintRejoinHelper(host) {
+          if (!host) return;
+          host.textContent = '';
+          const hs = helperApi && !helperApi.isMobile ? helperApi.getState() : null;
+          if (hs && hs.status && hs.status.route === 'pc' && noRoute) {
+            noRoute = false;
+            errText = '';
+          }
+          if (!noRoute && !(hs && hs.justConnected)) return;
+          const fallbackWin = /Win/i.test(navigator.userAgent || '') || /Win/i.test(navigator.platform || '');
+          const st = (hs && hs.status && hs.status.needed ? hs.status : null)
+            || (localHelperStatus && localHelperStatus.needed ? localHelperStatus : null)
+            || {
+              route: 'none',
+              needed: true,
+              windows: fallbackWin,
+              downloadUrl: fallbackWin ? 'https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe' : '',
+            };
+          const hCard = buildHelperGuideCard({
+            status: st,
+            checking: hs ? hs.checking : false,
+            justConnected: hs ? hs.justConnected : false,
+            downloadStarted: hs ? hs.downloadStarted : false,
+            showLater: false,
+            onDownload: () => { if (helperApi) helperApi.startDownload(); },
+            onRecheck: async () => {
+              if (helperApi) {
+                await helperApi.check({ recheck: true });
+              } else if (typeof store.helperStatus === 'function') {
+                localHelperStatus = await store.helperStatus({ recheck: true }).catch(() => null);
+                if (localHelperStatus && localHelperStatus.route === 'pc') {
+                  noRoute = false;
+                  errText = '';
+                  note(STR.helper.connectedToast);
+                }
+                if (alive) drawRejoin();
+              }
+            },
+            onCloseConnected: () => {
+              if (helperApi) helperApi.dismissConnected();
+              if (alive) drawRejoin();
+            },
+          });
+          if (hCard) host.appendChild(hCard);
         }
 
         function drawRejoin() {
@@ -3363,6 +3513,17 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           paintJoinStatus(statusHost);
           wrap.appendChild(statusHost);
 
+          if (isJoiningInProgress(joining)) {
+            cameraStarting = false;
+            stopCamera();
+            joinRefs = { statusHost };
+            return;
+          }
+
+          const helperHost = el('div', 'rejoin-helper-host');
+          paintRejoinHelper(helperHost);
+          wrap.appendChild(helperHost);
+
           const camFrame = el('div', 'camera-frame');
           const video = document.createElement('video');
           video.playsInline = true;
@@ -3370,7 +3531,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           camFrame.appendChild(video);
           camFrame.appendChild(el('div', 'camera-reticle'));
           const noScanText = INVITE_BY_TEXT ? STR.setup.joinCameraUnavailable : STR.set.rejoinNoScan;
-          const noScan = !INVITE_BY_TEXT && (!('BarcodeDetector' in window) || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia));
+          const noScan = !('BarcodeDetector' in window) || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
           const denied = camError === 'denied' && !noScan;
           const deniedEl = denied ? buildCameraDeniedCard() : null;
           if (deniedEl) wrap.appendChild(deniedEl);
@@ -3440,7 +3601,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           if (!noScan) wrap.appendChild(camBtn);
           wrap.appendChild(camMsg);
 
-          joinRefs = { statusHost, videoEl: video, camBtn, camMsg };
+          joinRefs = { statusHost, helperHost, videoEl: video, camBtn, camMsg };
 
           const pasteField = el('div', 'form-field');
           pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
@@ -3463,23 +3624,36 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           pasteField.appendChild(parseBtn);
           if (INVITE_BY_TEXT) wrap.appendChild(pasteField);
 
-          if (errText) wrap.appendChild(el('div', 'form-err', errText));
+          if (errText && !noRoute) wrap.appendChild(el('div', 'form-err', errText));
+        }
+
+        const onHelperSync = () => {
+          if (!alive || !joinRefs || !joinRefs.helperHost || !joinRefs.helperHost.isConnected) return;
+          paintRejoinHelper(joinRefs.helperHost);
+        };
+        helperSyncHandler = onHelperSync;
+        addCleanup(() => { if (helperSyncHandler === onHelperSync) helperSyncHandler = null; });
+
+        async function onRejoinStoreEvent() {
+          const { done, changed } = await syncRejoinState();
+          if (done || !changed || !alive) return;
+          if (isJoiningInProgress(joining)) {
+            cameraStarting = false;
+            stopCamera();
+            drawRejoin();
+          } else if ((activeStream || cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
+            paintJoinStatus(joinRefs.statusHost);
+          } else {
+            drawRejoin();
+          }
         }
 
         if (typeof store.on === 'function') {
-          addCleanup(store.on('sync', async () => {
-            const done = await syncRejoinState();
-            if (!done && alive) {
-              if ((activeStream || cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
-                paintJoinStatus(joinRefs.statusHost);
-              } else {
-                drawRejoin();
-              }
-            }
-          }));
+          addCleanup(store.on('sync', onRejoinStoreEvent));
+          addCleanup(store.on('change', onRejoinStoreEvent));
         }
 
-        syncRejoinState().then((done) => { if (!done && alive) drawRejoin(); });
+        syncRejoinState().then(({ done }) => { if (!done && alive) drawRejoin(); });
       },
     });
   }

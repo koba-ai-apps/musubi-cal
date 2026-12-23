@@ -50,11 +50,11 @@
 
   var METHODS = [
     'isSetupDone', 'getSettings', 'setSettings', 'members', 'saveMember', 'events', 'saveEvent', 'deleteEvent', 'days',
-    'syncStatus', 'devices', 'createInvite', 'joinWithQr', 'confirmJoin', 'removeDevice', 'exportFile', 'importFile',
+    'syncStatus', 'devices', 'createInvite', 'joinWithQr', 'approveJoin', 'cancelJoin', 'removeDevice', 'exportFile', 'importFile',
     'completeSetup', 'removeMember', 'appInfo', 'checkUpdate', 'dismissConflict',
     'comments', 'addComment', 'photos',
     'requestNotifications', // 約束への足し（通知の許可を聞く・利用者の操作の中で）
-    'pendingJoins', 'acceptJoin', 'rejectJoin', // 版3: 招く側が、参加の申し込みを見比べて受け入れる・断る
+    'pendingJoins', 'acceptJoin', 'rejectJoin', // 版3: 招く側が、相手の画面の数字を打ち込んで受け入れる・断る
     'recreateFamily', 'rejoinWithQr', // 版4: なくした・盗まれた端末がある時に家族を作り直す・作り直した家族へ入り直す
     'setMe', // 版4: この端末の自分を、家族の別の人（今ある Member）に付け替える
     'alarms', // 版5: リマインダーの時刻の一覧（Android のアプリの予約・PC の頁の通知の元）

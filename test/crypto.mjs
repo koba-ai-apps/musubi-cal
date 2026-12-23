@@ -239,14 +239,19 @@ await t('一時の鍵交換: 両側が同じ鍵を作り、nonce・用途が違�
   const grp = { groupId: 'g1', groupKey: ka };
   assert.deepEqual(await gc.open({ groupId: 'g1', groupKey: kb }, await gc.seal(grp, { hello: 'あ' })), { hello: 'あ' });
 });
-await t('確認コード（SAS）: 6桁。両方の一時の鍵と nonce が同じなら同じ・どれか1つ違えば違う', async () => {
-  const a = await idn.generateEcdh(), b = await idn.generateEcdh(), m = await idn.generateEcdh();
-  const c1 = await idn.sasCode('abc', a.pub, b.pub);
+await t('確認コード（SAS）: 6桁。招待の全文・一時の鍵・端末の id・署名の鍵・乱数 r が全部同じなら同じ・どれか1つ違えば違う。r の約束（hash）は r ごとに違う', async () => {
+  const a = await idn.generateEcdh(), m = await idn.generateEcdh();
+  const base = { qr: 'QRQR', joinPub: a.pub, devId: 'dev1', signPub: 'sp', r: 'rrrr' };
+  const c1 = await idn.sasCode(base);
   assert.match(c1, /^\d{3} \d{3}$/);
-  assert.equal(c1, await idn.sasCode('abc', a.pub, b.pub));
-  assert.notEqual(c1, await idn.sasCode('abd', a.pub, b.pub));
-  assert.notEqual(c1, await idn.sasCode('abc', a.pub, m.pub), '加わる側の一時の鍵が違えば（QR を盗み見た人は）同じ数字にならない');
-  assert.notEqual(c1, await idn.sasCode('abc', m.pub, b.pub));
+  assert.equal(c1, await idn.sasCode({ ...base }));
+  for (const [k, v] of Object.entries({ qr: 'QRQS', joinPub: m.pub, devId: 'dev2', signPub: 'sq', r: 'rrrs' })) {
+    assert.notEqual(c1, await idn.sasCode({ ...base, [k]: v }), k);
+    await assert.rejects(idn.sasCode({ ...base, [k]: undefined }), /そろっていません/, k + ' が無い時は数字を作らない');
+  }
+  assert.equal(await idn.commitOf('rrrr'), await idn.commitOf('rrrr'));
+  assert.notEqual(await idn.commitOf('rrrr'), await idn.commitOf('rrrs'));
+  assert.ok(!(await idn.commitOf('rrrr')).includes('rrrr'));
 });
 await t('署名つきの封筒: toWire で署名して包み、openSigned で取り出して署名を確かめられる。part に分けても1つ1つに署名が付く', async () => {
   const k = await idn.generateSignKey();

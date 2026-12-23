@@ -336,6 +336,11 @@ export function renderQrSvg(qrText, sizePx = 240) {
   return box;
 }
 
+/** 加わる途中（確認の数字待ち・数字表示・最終確認）か */
+export function isJoiningInProgress(joining) {
+  return joining === 'waiting' || joining === 'code' || joining === 'confirm';
+}
+
 // SyncStatus の表示用ドット種別・ランプ色（ok / sending / offline / warn）とテキスト
 export function syncStatusPresentation(s) {
   const st = s || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
@@ -347,6 +352,12 @@ export function syncStatusPresentation(s) {
   }
   if (st.joining === 'waiting') {
     return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.joiningWaiting, isWarn: false, action: null };
+  }
+  if (st.joining === 'code') {
+    return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.joiningCode, isWarn: false, action: null };
+  }
+  if (st.joining === 'confirm') {
+    return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.joiningConfirm, isWarn: false, action: null };
   }
   if (st.familyClosed) {
     return {
@@ -408,10 +419,10 @@ async function copyTextToClipboard(text) {
 }
 
 /**
- * 招待コード（文字）で招く・加わる口を出すか。今は QR コードだけ（目の前で読み取る）。
- * true にすると、コピー・共有・貼り付けの欄が戻る。中身の口（joinWithQr 等）は変わらない
+ * 招待コード（文字）で招く・加わる口を出すか。
+ * 招待コードは LINE 等で送れるが、確認の数字は別の手段（電話か目の前）で伝える前提で案内する。
  */
-export const INVITE_BY_TEXT = false;
+export const INVITE_BY_TEXT = true;
 
 /** カメラの使用を断った（許可すれば読み取れる）失敗か */
 export const isCameraDenied = (err) => !!err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
@@ -427,30 +438,182 @@ export function buildCameraDeniedCard() {
   return card;
 }
 
-// 招く側: QR・申し込み承認・重なり・作成失敗・受入後非表示・作り直し警告の共通描画（初期設定／設定／作り直しで使用）
+/** 6桁の数字入力を3桁ごとに空白で区切って見やすくする（全角数字もそのまま保つ） */
+function formatJoinCodeDisplay(raw) {
+  const s = String(raw || '');
+  if (!/^[0-9０-９\s\u3000]*$/.test(s)) return s;
+  const digits = s.replace(/[\s\u3000]+/g, '');
+  if (digits.length <= 3) {
+    return digits.length === 3 && /[\s\u3000]$/.test(s) ? `${digits} ` : digits;
+  }
+  return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+}
+
+function applyFormattedCodeInput(inp) {
+  const before = inp.value;
+  const formatted = formatJoinCodeDisplay(before);
+  if (formatted === before) return;
+  const pos = inp.selectionStart != null ? inp.selectionStart : before.length;
+  let nonSpaceBefore = 0;
+  for (let i = 0; i < pos && i < before.length; i++) {
+    if (!/[\s\u3000]/.test(before[i])) nonSpaceBefore++;
+  }
+  inp.value = formatted;
+  let newPos = 0;
+  let seen = 0;
+  while (newPos < formatted.length && seen < nonSpaceBefore) {
+    if (!/[\s\u3000]/.test(formatted[newPos])) seen++;
+    newPos++;
+  }
+  if (nonSpaceBefore === 3 && pos === 4 && formatted.length === 4 && formatted[3] === ' ') {
+    newPos = 4;
+  }
+  try { inp.setSelectionRange(newPos, newPos); } catch (_) {}
+}
+
+function ensureInviteSlots(container) {
+  const slots = container._inviteSlots;
+  if (slots && slots.top.parentElement === container) return slots;
+  container.textContent = '';
+  const created = {
+    top: el('div', 'invite-slot'),
+    reqs: el('div', 'invite-slot'),
+    qr: el('div', 'invite-slot'),
+    wait: el('div', 'invite-slot'),
+  };
+  container.appendChild(created.top);
+  container.appendChild(created.reqs);
+  container.appendChild(created.qr);
+  container.appendChild(created.wait);
+  container._inviteSlots = created;
+  return created;
+}
+
+function syncReqCardError(errEl, inputEl, feedback) {
+  let msg = '';
+  if (feedback && feedback.short) {
+    msg = STR.setup.inviteCodeShortErr;
+  } else if (feedback && typeof feedback.left === 'number' && feedback.left > 0) {
+    msg = STR.setup.inviteCodeMismatchErr(feedback.left);
+  }
+  errEl.textContent = msg;
+  errEl.hidden = !msg;
+  inputEl.classList.toggle('is-error', !!msg);
+}
+
+function createPendingJoinCard(req, { codeDrafts, codeFeedback, busy, onAccept, onReject }) {
+  const card = el('div', 'join-req-card');
+  card.dataset.reqId = req.id;
+
+  const titleEl = el('div', 'join-req-title', STR.setup.inviteReqTitle(req.deviceName));
+  card.appendChild(titleEl);
+
+  const inputBox = el('div', 'join-req-input-box');
+  const inputId = `join-code-input-${String(req.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const lbl = document.createElement('label');
+  lbl.className = 'join-req-code-label';
+  lbl.htmlFor = inputId;
+  lbl.textContent = STR.setup.inviteCodeInputLabel;
+  inputBox.appendChild(lbl);
+
+  const inp = el('input', 'kit-input join-code-input');
+  inp.id = inputId;
+  inp.type = 'text';
+  inp.inputMode = 'numeric';
+  inp.autocomplete = 'off';
+  inp.spellcheck = false;
+  inp.placeholder = STR.setup.inviteCodeInputPlaceholder;
+  inp.value = formatJoinCodeDisplay((codeDrafts && codeDrafts[req.id]) || '');
+  inputBox.appendChild(inp);
+
+  const errEl = el('div', 'join-code-err');
+  errEl.setAttribute('role', 'alert');
+  errEl.hidden = true;
+  inputBox.appendChild(errEl);
+  card.appendChild(inputBox);
+
+  const acts = el('div', 'join-req-actions');
+  const acceptBtn = el('button', 'kit-btn primary', STR.setup.inviteVerifyAcceptBtn);
+  acceptBtn.type = 'button';
+  acceptBtn.disabled = !!busy;
+
+  const rejectBtn = el('button', 'kit-btn danger-sm', STR.setup.inviteRejectBtn);
+  rejectBtn.type = 'button';
+  rejectBtn.disabled = !!busy;
+
+  acts.appendChild(acceptBtn);
+  acts.appendChild(rejectBtn);
+  card.appendChild(acts);
+
+  const state = { req, codeDrafts, codeFeedback, busy: !!busy, onAccept, onReject, composing: false };
+  card._reqState = state;
+  card._refs = { titleEl, inp, errEl, acceptBtn, rejectBtn };
+
+  inp.addEventListener('compositionstart', () => {
+    state.composing = true;
+  });
+  inp.addEventListener('compositionend', () => {
+    state.composing = false;
+    applyFormattedCodeInput(inp);
+    if (state.codeDrafts) state.codeDrafts[state.req.id] = inp.value;
+  });
+  inp.addEventListener('input', () => {
+    if (!state.composing) applyFormattedCodeInput(inp);
+    if (state.codeDrafts) state.codeDrafts[state.req.id] = inp.value;
+    if (state.codeFeedback && state.codeFeedback[state.req.id] && state.codeFeedback[state.req.id].short) {
+      delete state.codeFeedback[state.req.id];
+      syncReqCardError(errEl, inp, null);
+    }
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229 || state.composing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!state.busy && state.onAccept) state.onAccept(state.req, inp.value, inp);
+    }
+  });
+
+  acceptBtn.onclick = () => {
+    if (!state.busy && state.onAccept) state.onAccept(state.req, inp.value, inp);
+  };
+  rejectBtn.onclick = () => {
+    if (!state.busy && state.onReject) state.onReject(state.req);
+  };
+
+  syncReqCardError(errEl, inp, codeFeedback && codeFeedback[req.id]);
+  return card;
+}
+
+// 招く側: QR・数字入力での受け入れ・ほかの端末の注意・作成失敗・受入後表示・作り直し警告の共通描画（初期設定／設定／作り直しで使用）
 export function renderInviteContent({
   container,
   invite,
   pendingJoins,
-  joinCollided,
+  joinOthers,
   joinRefused,
-  acceptedName,
+  accepted,
   inviteErr,
   inviteClosed,
   familyClosed,
   maybeStranded,
   recreateWarning,
   busy,
+  codeDrafts,
+  codeFeedback,
   qrSize = 220,
   onReissue,
   onAccept,
   onReject,
   onOpenRejoin,
 }) {
-  container.textContent = '';
+  const slots = ensureInviteSlots(container);
+  slots.top.textContent = '';
+  slots.qr.textContent = '';
+  slots.wait.textContent = '';
 
-  // ほかの端末で家族が作り直された時は招待不可
+  // ほかの端末でグループが作り直された時は招待不可
   if (familyClosed) {
+    slots.reqs.textContent = '';
     const warnCard = el('div', 'join-warn-card');
     const head = el('div', 'join-warn-head');
     head.appendChild(iconEl('warn', 20));
@@ -462,7 +625,7 @@ export function renderInviteContent({
       rejoinBtn.onclick = onOpenRejoin;
       warnCard.appendChild(rejoinBtn);
     }
-    container.appendChild(warnCard);
+    slots.top.appendChild(warnCard);
     return;
   }
 
@@ -479,10 +642,10 @@ export function renderInviteContent({
       rejoinBtn.onclick = onOpenRejoin;
       strCard.appendChild(rejoinBtn);
     }
-    container.appendChild(strCard);
+    slots.top.appendChild(strCard);
   }
 
-  // 作り直し後の QR 画面では「チャットやメールで送らない」を目立たせる
+  // 作り直し後の QR 画面では「確認の数字は電話か目の前で聞く」を目立たせる
   if (recreateWarning) {
     const warnBox = el('div', 'recreate-qr-warning');
     warnBox.appendChild(iconEl('warn', 20));
@@ -491,23 +654,7 @@ export function renderInviteContent({
     txt.appendChild(el('strong', '', STR.set.recreateQrWarnStrong));
     txt.appendChild(document.createTextNode(STR.set.recreateQrWarnTail));
     warnBox.appendChild(txt);
-    container.appendChild(warnBox);
-  }
-
-  // 申し込みが重なった時は安全のため古い QR を隠し、作り直しを案内
-  if (joinCollided) {
-    const warnCard = el('div', 'join-warn-card');
-    const head = el('div', 'join-warn-head');
-    head.appendChild(iconEl('warn', 20));
-    head.appendChild(el('span', '', STR.setup.inviteCollidedMsg));
-    warnCard.appendChild(head);
-    const reissueBtn = el('button', 'kit-btn primary', STR.setup.inviteReissue);
-    reissueBtn.type = 'button';
-    reissueBtn.disabled = !!busy;
-    reissueBtn.onclick = onReissue;
-    warnCard.appendChild(reissueBtn);
-    container.appendChild(warnCard);
-    return;
+    slots.top.appendChild(warnBox);
   }
 
   // 受け付けなかった申し込みがある時は、短い案内と次にする事
@@ -518,44 +665,64 @@ export function renderInviteContent({
     head.appendChild(el('span', '', joinRefused === 'removed' ? STR.setup.joinRefusedRemoved : STR.setup.joinRefusedClash));
     refusedCard.appendChild(head);
     refusedCard.appendChild(el('p', 'kit-row-sub', STR.setup.joinRefusedNext));
-    container.appendChild(refusedCard);
+    slots.top.appendChild(refusedCard);
   }
 
-  // 参加申し込みが届いていたら最上部に確認コードと「受け入れる」「断る」を出す
-  if (Array.isArray(pendingJoins) && pendingJoins.length > 0) {
-    pendingJoins.forEach((req) => {
-      const card = el('div', 'join-req-card');
-      card.appendChild(el('div', 'join-req-title', STR.setup.inviteReqTitle(req.memberName, req.deviceName)));
-      const codeBox = el('div', 'join-req-code-box');
-      codeBox.appendChild(el('span', 'join-req-code-label', STR.setup.inviteCodeLabel));
-      codeBox.appendChild(el('div', 'qr-code-num', req.code));
-      codeBox.appendChild(el('span', 'kit-row-sub', STR.setup.inviteCodeCaption));
-      card.appendChild(codeBox);
+  // ほかの端末からも申し込みがあった時の短い注意（QR も申し込みのカードも消さない）
+  if (joinOthers) {
+    const othersCard = el('div', 'join-others-card');
+    othersCard.appendChild(iconEl('warn', 18));
+    othersCard.appendChild(el('span', '', STR.setup.inviteOthersMsg));
+    slots.top.appendChild(othersCard);
+  }
 
-      const acts = el('div', 'join-req-actions');
-      const acceptBtn = el('button', 'kit-btn primary', STR.setup.inviteAcceptBtn);
-      acceptBtn.type = 'button';
-      acceptBtn.disabled = !!busy;
-      acceptBtn.onclick = () => onAccept(req);
-
-      const rejectBtn = el('button', 'kit-btn danger-sm', STR.setup.inviteRejectBtn);
-      rejectBtn.type = 'button';
-      rejectBtn.disabled = !!busy;
-      rejectBtn.onclick = () => onReject(req);
-
-      acts.appendChild(acceptBtn);
-      acts.appendChild(rejectBtn);
-      card.appendChild(acts);
-      container.appendChild(card);
+  // 参加申し込み（既存の入力欄 DOM を再利用し、描き直しでも打ちかけの数字とフォーカスを失わない）
+  const list = Array.isArray(pendingJoins) ? pendingJoins : [];
+  if (list.length > 0) {
+    const wantedIds = new Set(list.map((r) => String(r.id)));
+    const existingById = new Map();
+    Array.from(slots.reqs.children).forEach((child) => {
+      const cid = child.dataset && child.dataset.reqId;
+      if (cid && wantedIds.has(cid)) {
+        existingById.set(cid, child);
+      } else {
+        child.remove();
+      }
     });
-  } else if (acceptedName !== null) {
-    const doneCard = el('div', 'join-done-card');
-    doneCard.appendChild(iconEl('check', 18));
-    doneCard.appendChild(el('span', '', STR.setup.inviteAcceptedDone(acceptedName)));
-    container.appendChild(doneCard);
+
+    list.forEach((req) => {
+      const key = String(req.id);
+      const existing = existingById.get(key);
+      if (existing && existing._reqState && existing._refs) {
+        existing._reqState.req = req;
+        existing._reqState.codeDrafts = codeDrafts;
+        existing._reqState.codeFeedback = codeFeedback;
+        existing._reqState.busy = !!busy;
+        existing._reqState.onAccept = onAccept;
+        existing._reqState.onReject = onReject;
+        existing._refs.titleEl.textContent = STR.setup.inviteReqTitle(req.deviceName);
+        existing._refs.acceptBtn.disabled = !!busy;
+        existing._refs.rejectBtn.disabled = !!busy;
+        syncReqCardError(existing._refs.errEl, existing._refs.inp, codeFeedback && codeFeedback[req.id]);
+      } else {
+        const card = createPendingJoinCard(req, { codeDrafts, codeFeedback, busy, onAccept, onReject });
+        slots.reqs.appendChild(card);
+      }
+    });
+  } else {
+    slots.reqs.textContent = '';
+    if (accepted) {
+      const doneCard = el('div', 'join-matched-card');
+      const head = el('div', 'join-matched-head');
+      head.appendChild(iconEl('check', 28));
+      head.appendChild(el('div', 'join-matched-title', STR.setup.inviteMatchedTitle));
+      doneCard.appendChild(head);
+      doneCard.appendChild(el('p', 'join-matched-sub', STR.setup.inviteMatchedSub));
+      slots.reqs.appendChild(doneCard);
+    }
   }
 
-  // QR コードと操作ボタン（版3: 確認コードは申し込みが来てから上に出す）
+  // QR コードと操作ボタン
   if (invite) {
     const canShare = typeof navigator.share === 'function';
     const qrWrap = el('div', 'invite-qr-block');
@@ -584,6 +751,9 @@ export function renderInviteContent({
     if (!recreateWarning) {
       const notes = el('div', 'invite-code-notes');
       notes.appendChild(el('p', 'invite-code-note-warn', INVITE_BY_TEXT ? STR.setup.inviteSecurityNote : STR.setup.inviteFaceOnly));
+      if (INVITE_BY_TEXT) {
+        notes.appendChild(el('p', 'invite-code-note-sub', STR.setup.inviteCodeChannelNote));
+      }
       qrWrap.appendChild(notes);
 
       const actStack = el('div', 'invite-actions-stack');
@@ -646,7 +816,7 @@ export function renderInviteContent({
       qrWrap.appendChild(rowActs);
     }
 
-    container.appendChild(qrWrap);
+    slots.qr.appendChild(qrWrap);
   } else if (inviteErr) {
     const errCard = el('div', 'join-warn-card');
     const head = el('div', 'join-warn-head');
@@ -658,7 +828,19 @@ export function renderInviteContent({
     retryBtn.disabled = !!busy;
     retryBtn.onclick = onReissue;
     errCard.appendChild(retryBtn);
-    container.appendChild(errCard);
+    slots.qr.appendChild(errCard);
+  } else if (inviteClosed === 'code-failed') {
+    const deadCard = el('div', 'join-warn-card invite-dead-card');
+    const head = el('div', 'join-warn-head');
+    head.appendChild(iconEl('warn', 20));
+    head.appendChild(el('span', '', STR.setup.inviteCodeExhaustedMsg));
+    deadCard.appendChild(head);
+    const reissueBtn = el('button', 'kit-btn primary', STR.setup.inviteReissue);
+    reissueBtn.type = 'button';
+    reissueBtn.disabled = !!busy;
+    reissueBtn.onclick = onReissue;
+    deadCard.appendChild(reissueBtn);
+    slots.qr.appendChild(deadCard);
   } else if (inviteClosed === 'rejected') {
     // 断った後の QR コードは使えないので隠し、作り直しを出す
     const deadCard = el('div', 'join-warn-card invite-dead-card');
@@ -671,7 +853,7 @@ export function renderInviteContent({
     reissueBtn.disabled = !!busy;
     reissueBtn.onclick = onReissue;
     deadCard.appendChild(reissueBtn);
-    container.appendChild(deadCard);
+    slots.qr.appendChild(deadCard);
   } else if (inviteClosed) {
     const closedCard = el('div', 'kit-card invite-closed-card');
     const row = el('div', 'kit-row');
@@ -684,60 +866,126 @@ export function renderInviteContent({
     reissueBtn.onclick = onReissue;
     actRow.appendChild(reissueBtn);
     closedCard.appendChild(actRow);
-    container.appendChild(closedCard);
+    slots.qr.appendChild(closedCard);
   }
 
   // 申し込みも完了もエラーも閉鎖も無い時は待ち状態カードを表示
-  if ((!pendingJoins || pendingJoins.length === 0) && acceptedName === null && !inviteErr && !inviteClosed) {
+  if (list.length === 0 && !accepted && !inviteErr && !inviteClosed) {
     const statusCard = el('div', 'kit-card invite-wait-card');
     const statusRow = el('div', 'kit-row');
     statusRow.appendChild(el('span', 'sync-dot'));
-    statusRow.appendChild(el('span', 'kit-row-main', STR.setup.inviteWaiting));
+    const statusMain = el('div', 'kit-row-main');
+    statusMain.appendChild(el('span', 'kit-row-label', STR.setup.inviteWaiting));
+    statusMain.appendChild(el('span', 'kit-row-sub', STR.setup.inviteKeepOpen));
+    statusRow.appendChild(statusMain);
     statusCard.appendChild(statusRow);
-    container.appendChild(statusCard);
+    slots.wait.appendChild(statusCard);
   }
 }
 
-// 加わる側: 確認コード待ち・断られた・期限切れカード（初期設定と設定の両方で使用）
-export function buildJoinStatusCard({ joinCode, joining, joinReason, onRetry, onConfirmLater, showConfirmLater }) {
+// 加わる側: 数字待ち・数字表示・最終確認・断られた・期限切れカード（初期設定と設定の両方で使用）
+export function buildJoinStatusCard({ joinCode, joining, joinReason, busy, onRetry, onApprove, onCancel }) {
   if (joining === 'rejected' || joining === 'expired') {
     const warnCard = el('div', 'join-warn-card');
     const head = el('div', 'join-warn-head');
     head.appendChild(iconEl('warn', 20));
-    // 断られた訳: 'replaced'（招く側が QR コードを作り直した）・'removed'（前に外した端末）・null（断った・申し込みが重なった）
-    const rejectedMsg = { replaced: STR.setup.joinReplacedMsg, removed: STR.setup.joinRemovedMsg }[joinReason] || STR.setup.joinRejectedMsg;
+    const rejectedMsg = {
+      replaced: STR.setup.joinReplacedMsg,
+      removed: STR.setup.joinRemovedMsg,
+      code: STR.setup.joinCodeFailedMsg,
+      cancel: STR.setup.joinCancelledMsg,
+      commit: STR.setup.joinCommitFailedMsg,
+    }[joinReason] || STR.setup.joinRejectedMsg;
     head.appendChild(el('span', '', joining === 'rejected' ? rejectedMsg : STR.setup.joinExpiredMsg));
     warnCard.appendChild(head);
     if (onRetry) {
       const retryBtn = el('button', 'kit-btn primary', STR.setup.joinRetryBtn);
       retryBtn.type = 'button';
+      retryBtn.disabled = !!busy;
       retryBtn.onclick = onRetry;
       warnCard.appendChild(retryBtn);
     }
     return warnCard;
   }
 
-  if (joinCode || joining === 'waiting') {
-    const card = el('div', 'join-wait-card');
-    if (joinCode) {
-      card.appendChild(el('span', 'join-req-code-label', STR.setup.joinVerifyTitle));
-      const codeEl = el('div', 'qr-code-num', joinCode);
-      card.appendChild(codeEl);
-    }
+  if (!isJoiningInProgress(joining)) return null;
+
+  const card = el('div', `join-wait-card is-${joining}`);
+  let localBusy = !!busy;
+  const actionBtns = [];
+
+  function setCardBusy(flag) {
+    localBusy = flag;
+    actionBtns.forEach((b) => { b.disabled = flag; });
+  }
+
+  function bindGuard(btn, fn) {
+    actionBtns.push(btn);
+    btn.disabled = localBusy;
+    btn.onclick = async () => {
+      if (localBusy || !fn) return;
+      setCardBusy(true);
+      try {
+        await fn();
+      } finally {
+        if (!busy && card.isConnected) setCardBusy(false);
+      }
+    };
+  }
+
+  if (joining === 'waiting') {
     const waitRow = el('div', 'join-wait-row');
     waitRow.appendChild(el('span', 'sync-dot sending'));
-    waitRow.appendChild(el('span', 'join-wait-text', STR.setup.joinWaitingDesc));
+    waitRow.appendChild(el('span', 'join-wait-title', STR.setup.joinWaitingTitle));
     card.appendChild(waitRow);
-    if (showConfirmLater && onConfirmLater) {
-      const laterBtn = el('button', 'kit-btn', STR.setup.joinConfirmLaterBtn);
-      laterBtn.type = 'button';
-      laterBtn.onclick = onConfirmLater;
-      card.appendChild(laterBtn);
+    card.appendChild(el('p', 'join-wait-sub', STR.setup.joinWaitingSub));
+    if (onCancel) {
+      const cancelBtn = el('button', 'kit-btn ghost join-cancel-btn', STR.setup.joinCancelSmallBtn);
+      cancelBtn.type = 'button';
+      bindGuard(cancelBtn, onCancel);
+      card.appendChild(cancelBtn);
     }
     return card;
   }
 
-  return null;
+  if (joining === 'code') {
+    if (joinCode) {
+      card.appendChild(el('span', 'join-req-code-label', STR.setup.joinCodeLabel));
+      card.appendChild(el('div', 'qr-code-num', joinCode));
+    }
+    card.appendChild(el('p', 'join-code-guide', STR.setup.joinCodeGuide));
+    if (onCancel) {
+      const cancelBtn = el('button', 'kit-btn ghost join-cancel-btn', STR.setup.joinCancelSmallBtn);
+      cancelBtn.type = 'button';
+      bindGuard(cancelBtn, onCancel);
+      card.appendChild(cancelBtn);
+    }
+    return card;
+  }
+
+  // joining === 'confirm'
+  if (joinCode) {
+    card.appendChild(el('span', 'join-req-code-label', STR.setup.joinCodeLabel));
+    card.appendChild(el('div', 'qr-code-num', joinCode));
+  }
+  card.appendChild(el('p', 'join-confirm-question', STR.setup.joinConfirmQuestion));
+  card.appendChild(el('p', 'join-confirm-warn', STR.setup.joinConfirmWarn));
+
+  const acts = el('div', 'join-confirm-actions');
+  if (onApprove) {
+    const yesBtn = el('button', 'kit-btn primary', STR.setup.joinApproveBtn);
+    yesBtn.type = 'button';
+    bindGuard(yesBtn, onApprove);
+    acts.appendChild(yesBtn);
+  }
+  if (onCancel) {
+    const noBtn = el('button', 'kit-btn danger-sm', STR.setup.joinDenyBtn);
+    noBtn.type = 'button';
+    bindGuard(noBtn, onCancel);
+    acts.appendChild(noBtn);
+  }
+  card.appendChild(acts);
+  return card;
 }
 
 // 加わる側: 受け入れ後に家族の中から自分を選ぶ共通部品（初期設定と設定パネルで共用）

@@ -1,7 +1,8 @@
 // sw.js - 通知（push）を受け取る係。module のサービスワーカー（頁から register(..., {type:'module'}) で登録される）。
 // push が来たら: 組の鍵で開く → IndexedDB に反映 → 開いている頁へ知らせる → 必ず通知を1つ出す（出さないと Chrome が自分で通知を出す）。
 //  ・他の人の予定の追加・変更・削除: 「{名前}さんが予定を追加／変更／削除」（本文は「{題}\n12月16日(水) 22:32〜23:32」＝アプリのウィジェットが読む形・作るのは sync/calendar.js の noticeWhen）
-//  ・参加の申し込み（招いた側）: 「参加の申し込みがあります」（開いて確認コードを見比べる）
+//  ・参加の申し込み（招いた側）: 「参加の申し込みがあります」（開くと相手の画面に数字が出る。その数字を打ち込む）
+//  ・確認の数字が出た・招いた人が受け入れた（加わる側）: 数字そのものは通知に書かない
 //  ・家族が作り直された（close の最初の1通）: 「家族が作り直されました」。頁が開いていれば、頁へ知らせて close をほかの端末へ回してもらう
 //  ・それ以外（確かめ合い・自分の端末の変更・設定で切っている時・開けない中身・署名の通らない中身）: tag 'tsunagu-sync' の静かな通知を1つ（同じ tag で置き換わる）
 // サービスワーカーからは送らない（Chrome の決まりとローカルネットワークの許可のため）。送るのはいつも頁。
@@ -35,7 +36,7 @@ async function handlePush(event) {
   }
   try {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const msg = { type: 'tsunagu-push', result: result ? { ok: result.ok, from: result.from, kind: result.kind, changed: !!result.changed, joinPending: !!result.joinPending, rewelcome: !!result.rewelcome, collided: !!result.collided, rejectPending: !!result.rejectPending, refused: result.refused || '', dup: !!result.dup, familyClosed: !!result.familyClosed, revived: Array.isArray(result.revived) ? result.revived : [] } : null };
+    const msg = { type: 'tsunagu-push', result: result ? { ok: result.ok, from: result.from, kind: result.kind, changed: !!result.changed, joinPending: !!result.joinPending, rewelcome: !!result.rewelcome, reveal: !!result.reveal, others: !!result.others, held: !!result.held, rejectPending: !!result.rejectPending, refused: result.refused || '', dup: !!result.dup, familyClosed: !!result.familyClosed, revived: Array.isArray(result.revived) ? result.revived : [] } : null };
     for (const c of list) c.postMessage(msg);
   } catch (_) { /* 頁が無くてよい */ }
 }

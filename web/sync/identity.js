@@ -1,7 +1,7 @@
 // identity.js - 端末の「誰が送ったか」を確かめる鍵と、招待・参加の時の一時の鍵（WebCrypto だけ・部品なし）。
 //  ・署名（ECDSA P-256・SHA-256）: 端末ごとに1組。送る中身（平文 JSON）に署名を付け、受け側が送り手の公開鍵で確かめる。
 //  ・一時の鍵交換（ECDH P-256）: 招待のたびに、招く側・加わる側が1組ずつ作る。組の鍵はまだ渡っていないので、join と welcome だけはこの鍵で包む。
-//  ・確認コード（SAS）: 招く側と加わる側の画面で見比べる6桁。
+//  ・確認コード（SAS）: 加わる側の画面に出し、招く側が打ち込む6桁。招く側の乱数 r を、相手の鍵が決まった後で明かす（先に出すのは r の hash＝commitOf だけ）。
 // 鍵はどれも base64url（公開鍵は 65 バイトの非圧縮点・秘密鍵は JWK の d の 32 バイト）。push-crypto.js の VAPID の鍵と同じ形。
 import { b64u, unb64u } from './push-crypto.js';
 
@@ -64,9 +64,20 @@ export async function deriveKey(myPriv, myPub, theirPub, salt, info) {
   return b64u(out);
 }
 
-/** 確認コード（SAS）: 「123 456」の形。招く側の一時の公開鍵・加わる側の一時の公開鍵・nonce の3つから作る（どちらの側でも同じ値）。 */
-export async function sasCode(nonce, invitePub, joinPub) {
-  const h = new Uint8Array(await subtle.digest('SHA-256', enc.encode(['tsunagu-sas', nonce, invitePub, joinPub].join('|'))));
+const sha256 = async (s) => new Uint8Array(await subtle.digest('SHA-256', enc.encode(s)));
+
+/** 招く側の乱数 r の約束（招待に入れる hash）。r は申し込みを受けた後に明かす */
+export async function commitOf(r) {
+  return b64u(await sha256(JSON.stringify(['tsunagu commit v3', r])));
+}
+
+/**
+ * 確認コード（SAS）: 「123 456」の形。招待の全文の字・加わる側の一時の公開鍵・端末の id・署名の公開鍵・招く側の乱数 r から作る。
+ * r は、加わる側の鍵が決まるまで誰にも出さない。だから、間に入る人は数字が合う鍵を探せない（当たるのは1回の招待につき 100 万分の1）。
+ */
+export async function sasCode({ qr, joinPub, devId, signPub, r }) {
+  for (const x of [qr, joinPub, devId, signPub, r]) if (typeof x !== 'string' || !x) throw new Error('確認コードの元がそろっていません');
+  const h = await sha256(JSON.stringify(['tsunagu sas v3', qr, joinPub, devId, signPub, r]));
   const n = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0;
   const s = String(n % 1000000).padStart(6, '0');
   return s.slice(0, 3) + ' ' + s.slice(3);

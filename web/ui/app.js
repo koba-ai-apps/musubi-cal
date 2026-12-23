@@ -4,6 +4,7 @@ import { ICONS, iconEl } from './icons.js';
 import {
   addDays,
   el,
+  isJoiningInProgress,
   iso,
   memberShort,
   note,
@@ -171,6 +172,7 @@ async function boot() {
       store,
       settings,
       members,
+      syncStatus,
       applyTheme: (th, auto) => applyThemeAttr(th, auto),
       onDone: () => startMain(),
     });
@@ -223,7 +225,7 @@ async function boot() {
     async function maybeOpenPickSelf(ss) {
       const cur = ss || state.syncStatus || {};
       const nextJoining = cur.joining || null;
-      const transitioned = prevJoining === 'waiting' && nextJoining === null;
+      const transitioned = isJoiningInProgress(prevJoining) && nextJoining === null;
       prevJoining = nextJoining;
       if (pickSelfPrompted || nextJoining !== null || cur.familyClosed) return;
       let flagged = false;

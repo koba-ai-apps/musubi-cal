@@ -80,7 +80,7 @@ try {
     for (const i of m.icons) assert.equal((await fetch(srv.url + i.src)).status, 200, i.src);
     assert.equal(await page.evaluate(() => window.Store.isSetupDone()), false);
     // 約束の版3の口が Store にある（招く側が見比べて受け入れる）
-    assert.deepEqual(await page.evaluate(() => ['pendingJoins', 'acceptJoin', 'rejectJoin', 'on'].map((k) => typeof window.Store[k])), ['function', 'function', 'function', 'function']);
+    assert.deepEqual(await page.evaluate(() => ['pendingJoins', 'acceptJoin', 'rejectJoin', 'approveJoin', 'cancelJoin', 'on'].map((k) => typeof window.Store[k])), Array(6).fill('function'));
   });
 
   await t('最初の設定（新しく作る）が最後まで進む', async () => {
@@ -372,37 +372,31 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('button.kit-row')].some((b) => /文字の大きさ/.test(b.innerText) && /標準/.test(b.innerText)), null, { timeout: 8000 });
   });
 
-  // 2026-12-22: 今は招待は QR コードだけ（コピー・共有・貼り付けの口は出さない）
-  const noTextInvite = async (p) => {
-    for (const text of ['招待コードをコピー', 'LINE などで送る', 'コードを読み込む']) assert.equal(await p.locator('button', { hasText: text }).count(), 0, text);
-    assert.equal(await p.locator('.invite-actions-stack .invite-copy-block, input[placeholder="招待コードを貼り付け"]').count(), 0);
-    assert.doesNotMatch(await p.locator('body').innerText(), /招待コードを(コピー|送|貼り付け)/);
-  };
-  await t('直し14 招待: 出るのは QR コードと作り直しだけ（共有できる端末でも）。手順は目の前のスマホの1行と、安全のための案内', async () => {
+  await t('招待: QR コードと、招待コードを送る・コピーする口が出る。数字は別の方法で伝える案内がある。入り直す画面には貼り付けの欄がある', async () => {
     const inviteRow = () => page.locator('button.kit-row', { hasText: 'メンバーを招待' }).first();
-    assert.match(await inviteRow().innerText(), /新しいスマホをグループに追加します/);
     await page.evaluate(() => {
-      Object.defineProperty(Navigator.prototype, 'share', { value: async () => {}, configurable: true, writable: true });
+      window.__shared = [];
+      Object.defineProperty(Navigator.prototype, 'share', { value: async (x) => { window.__shared.push(x); }, configurable: true, writable: true });
     });
     await inviteRow().click();
     await page.waitForSelector('.invite-actions-stack button', { timeout: 8000 });
-    assert.deepEqual(await page.locator('.invite-actions-stack button').allInnerTexts(), ['QR コードを作り直す']);
-    assert.equal(await page.locator('.invite-steps-box .invite-step-line').count(), 1);
+    const texts = await page.locator('.invite-actions-stack button').allInnerTexts();
+    for (const want of ['LINE などで送る', '招待コードをコピー', 'QR コードを作り直す']) assert.ok(texts.some((x) => x.includes(want)), want + ': ' + texts);
     assert.equal(await page.locator('.qr-box svg').count() > 0, true);
-    assert.match(await page.locator('.invite-code-notes').innerText(), /目の前で QR コードを読み取る形だけ/);
-    await noTextInvite(page);
+    assert.match(await page.locator('.invite-code-notes').innerText(), /電話か目の前/);
+    await page.locator('button', { hasText: 'LINE などで送る' }).click();
+    const qr = await page.locator('.qr-box').first().getAttribute('data-qr-text');
+    assert.equal((await page.evaluate(() => window.__shared))[0].text, qr);
     await page.locator('button', { hasText: '‹ 設定' }).first().click();
     await inviteRow().waitFor({ timeout: 8000 });
-    // 作り直したグループに入り直す画面にも、貼り付けの欄は無い
     await page.locator('button.kit-row', { hasText: '作り直したグループに入り直す' }).first().click();
     await page.locator('button', { hasText: 'QR を読む' }).click();
-    await page.waitForSelector('.join-status-host', { state: 'attached', timeout: 8000 });
-    await noTextInvite(page);
+    await page.waitForSelector('input[placeholder="招待コードを貼り付け"]', { timeout: 8000 });
     await page.locator('button', { hasText: '‹ 設定' }).first().click();
     await page.keyboard.press('Escape');
   });
 
-  await t('招待 加わる側: 貼り付けの欄は無い。カメラで読み取れない端末は案内が出て、戻って「新しく作る」へ行ける', async () => {
+  await t('招待 加わる側: カメラで読み取れない端末は、カメラの枠の代わりに貼り付けの案内が出る。戻って「新しく作る」へ行ける', async () => {
     const c = await browser.newContext({ viewport: { width: 375, height: 740 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
     try {
       const p = await c.newPage();
@@ -415,15 +409,14 @@ try {
       await p.fill('input.kit-input', 'こども');
       await click('次へ');
       await click('予定表に加わる');
-      await p.waitForSelector('text=カメラで QR コードを読み取れません', { timeout: 5000 });
-      await noTextInvite(p);
+      await p.waitForSelector('text=この端末ではカメラ読み取りが使えません', { timeout: 5000 });
+      assert.equal(await p.locator('input[placeholder="招待コードを貼り付け"]:visible').count(), 1);
       assert.equal(await p.locator('.camera-frame, button:has-text("カメラを起動する")').count(), 0, '使えないカメラの枠とボタンは出さない');
       assert.equal(await p.locator('button:has-text("次へ進む")').count(), 0, '加わらないまま先へ進むボタンは出さない');
       await click('戻って選び直す');
       await p.waitForSelector('button:has-text("新しく作る")', { timeout: 5000 });
       await click('新しく作る');
       await p.waitForSelector('.qr-box svg', { state: 'attached', timeout: 8000 });
-      await noTextInvite(p);
     } finally {
       await c.close();
     }
@@ -1108,27 +1101,27 @@ try {
     assert.equal(await countOf(p, '戻って選び直す'), 1);
     await retry.click();
     await p.waitForFunction(() => window.__cam.calls === 2, null, { timeout: 5000 });
-    // カメラが無いなど、許可のほかの失敗は「読み取れません」
+    // カメラが無いなど、許可のほかの失敗は「使えません」
     await p.evaluate(() => { window.__cam.mode = 'NotFoundError'; });
     await press(p, 'もう一度試す');
-    await p.waitForSelector('text=カメラで QR コードを読み取れません', { timeout: 5000 });
+    await p.waitForSelector('text=この端末ではカメラ読み取りが使えません', { timeout: 5000 });
     assert.equal(await p.locator('text=カメラの使用を許可してください').count(), 0);
     assert.equal(await countOf(p, '次へ進む'), 0);
-    // 許可して読み取れたら「次へ進む」が出る
+    // 許可して読み取れたら確認の数字が出る（カメラと貼り付けの欄は消える・加わり終わるまで先へは進めない）
     await p.evaluate(() => {
-      window.__joining = 'waiting';
-      window.Store.joinWithQr = async () => ({ code: '123 456' });
-      window.Store.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: window.__joining });
+      window.__joining = null;
+      window.Store.joinWithQr = async () => { window.__joining = 'code'; return { code: '' }; };
+      window.Store.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: window.__joining, joinCode: window.__joining === 'code' ? '123 456' : null });
+      window.Store.cancelJoin = async () => { window.__joining = 'rejected'; return true; };
       window.__cam.mode = '';
       window.__cam.code = 'test-qr';
     });
     await press(p, 'カメラを起動する');
-    await p.waitForSelector('button:has-text("次へ進む")', { timeout: 8000 });
-    assert.equal(await countOf(p, '戻って選び直す'), 0);
-    // 申し込みが断られていたら、また先へ進めない
-    await p.evaluate(() => { window.__joining = 'rejected'; });
-    await press(p, '‹ 戻る');
-    await press(p, '予定表に加わる');
+    await p.waitForFunction(() => /123\s*456/.test(document.body.innerText), null, { timeout: 8000 });
+    for (const text of ['戻って選び直す', '次へ進む', 'カメラを']) assert.equal(await countOf(p, text), 0, text);
+    assert.equal(await p.locator('.camera-frame:visible, input[placeholder="招待コードを貼り付け"]:visible').count(), 0);
+    // やめたら、また読み取れる
+    await press(p, 'やめる');
     await p.waitForSelector('button:has-text("戻って選び直す")', { timeout: 5000 });
     assert.equal(await countOf(p, '次へ進む'), 0);
     await press(p, '戻って選び直す');
@@ -1172,7 +1165,7 @@ try {
     await p.keyboard.press('Escape');
     await open([{ name: 'ママのスマホ', kind: 'android' }, { name: '居間のパソコン', kind: 'pc' }]);
     const warn = p.locator('.recreate-pc-warning:visible');
-    assert.match(await warn.innerText(), /パソコンは今は入り直せません[\s\S]*居間のパソコン[\s\S]*そのパソコンで作り直して、スマホを招いてください/);
+    assert.match(await warn.innerText(), /居間のパソコン[\s\S]*招待コードを貼り付けて入り直します/);
     await p.locator('label.kit-row', { hasText: '居間のパソコン' }).click();
     assert.equal(await p.locator('.recreate-pc-warning:visible').count(), 0, 'なくした端末に選んだパソコンは数えない');
   });
@@ -1255,7 +1248,10 @@ try {
 
   await t('断りの文（加わる側）: 訳ごとに分かれる。QR が作り直された・外した端末の時は「招いた人が断った」と言わない', async () => {
     const want = [
-      [null, /招いた人が参加を断ったか、申し込みが重なりました/],
+      [null, /招いた人が参加を断りました/],
+      ['code', /確認の数字が3回合わなかった/],
+      ['cancel', /参加をやめました/],
+      ['commit', /正しい招待ではないかもしれません/],
       ['replaced', /この QR コードは使えなくなりました。新しい QR コードを読み取ってください/],
       ['removed', /前にグループから外されています。QR コードをもう一度読み取ると加われます/],
     ];
@@ -1281,7 +1277,7 @@ try {
     await stub(p, 'replaced');
     await openSettingsRow(p, '作り直したグループに入り直す');
     await p.waitForSelector('.join-status-host .join-warn-card', { timeout: 5000 });
-    assert.match(await p.locator('.join-status-host').innerText(), want[1][1]);
+    assert.match(await p.locator('.join-status-host').innerText(), want.find(([r]) => r === 'replaced')[1]);
   });
 
   await t('受け付けなかった申し込み（招く側）: 短い案内と次にする事が出る（設定の招待・最初の設定）。無ければ出ない', async () => {
@@ -1396,7 +1392,7 @@ try {
     const p = await open();
     await stub(p);
     const arrive = (pg) => pg.evaluate(() => {
-      window.__req = [{ id: 'r1', deviceName: 'こどものスマホ', memberName: 'こども', code: '123 456', at: new Date().toISOString() }];
+      window.__req = [{ id: 'r1', deviceName: 'スマホ', left: 3, at: new Date().toISOString() }];
       window.__joinCbs.forEach((cb) => cb({}));
     });
     const reject = async (pg, where) => {

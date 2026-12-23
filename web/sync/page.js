@@ -7,6 +7,7 @@ import { createPageTransport, helperStatusOf } from './transport.js';
 const SW_URL = new URL('../sw.js', import.meta.url);
 const PERMISSION_WAIT_MS = 20000;
 const SYNC_INTERVAL_MS = 60 * 60 * 1000;
+const JOIN_RETRY_MS = 65 * 1000;
 
 function detectKind() {
   return /Android/i.test(navigator.userAgent || '') ? 'android' : 'pc';
@@ -167,6 +168,10 @@ export async function createPageStore({ bridge, emit }) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) open(); });
   window.addEventListener('online', open);
   setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); } }, SYNC_INTERVAL_MS);
+  // 加わる途中で確認の数字がまだ来ない間は、申し込みを送り直す（1分に1回まで＝engine の JOIN_RETRY_GAP）
+  setInterval(() => {
+    if (!document.hidden) engine.bg(engine.syncStatus().then((s) => (s.joining === 'waiting' || s.joining === 'code' ? engine.sync() : null)));
+  }, JOIN_RETRY_MS);
   open();
   scheduleWidget();
 
@@ -187,6 +192,21 @@ export async function createPageStore({ bridge, emit }) {
     const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
     return helperStatusOf(transport.state(), { inApp: inApp(), platform });
   };
+  // 送る道が無い PC では申し込みを送れない: 身元や予定を触る前に止める（画面は code を見て PC ヘルパーの案内を出す）
+  // 続けて2回押しても、申し込みは1つだけにする（鍵が2組できると数字が出なくなる）
+  let applying = null;
+  for (const name of ['joinWithQr', 'rejoinWithQr']) {
+    const apply = async (text) => {
+      if ((await store.helperStatus({ recheck: true })).needed) {
+        throw Object.assign(new Error('このパソコンから参加の申し込みを送れません。先に PC ヘルパーを入れてください'), { code: 'no-route' });
+      }
+      return engine[name](text);
+    };
+    store[name] = (text) => {
+      if (!applying) applying = apply(text).finally(() => { applying = null; });
+      return applying;
+    };
+  }
   // 設定のリマインダーの入り切り（notify.beforeEvent）で、予約し直す
   store.setSettings = async (patch) => { const r = await engine.setSettings(patch); scheduleWidget(); return r; };
   /** 約束への足し: 通知の許可を聞いて購読する（利用者の操作の中で呼ぶ）。戻り値は許可の状態 */

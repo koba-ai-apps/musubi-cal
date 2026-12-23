@@ -15,8 +15,12 @@ import * as P from '../web/sync/protocol.js';
 import { buildPushRequest, unb64u } from '../web/sync/push-crypto.js';
 import { createPageTransport, helperStatusOf, HELPER_DOWNLOAD_URL } from '../web/sync/transport.js';
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, seen = 0;
+// 分けて並べて回す時: SHARD=0/4 … 3/4。最初の家族（A・B・C・net）を続けて使う試験は順番どおり 0 番だけで、ほかは順に配る
+const [shard, shards] = (process.env.SHARD || '0/1').split('/').map(Number);
+const SHARED = /\b[ABC]\.(page|sw|storage|results|snap|id|me|sub|pageOpen)\b|\(net\b/;
 async function t(name, fn) {
+  if ((SHARED.test(String(fn)) ? 0 : seen++ % shards) !== shard) return;
   try { await fn(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${(e && e.stack) || e}`); }
 }
 
@@ -173,6 +177,23 @@ async function createFamily(net, name, color) {
   await settle(net);
   return A;
 }
+/**
+ * 招く側が、加わる側の画面の数字を打ち込んで受け入れ、加わる側が［はい］を押す（welcome が落ちた時は［はい］は押せない）。
+ * id＝申し込みの id・yes: false なら［はい］を押さない
+ */
+async function accept(net, inviter, X, id, { yes = true } = {}) {
+  const { joinCode } = await X.page.syncStatus();
+  assert.match(String(joinCode), /^\d{3} \d{3}$/, '加わる側の画面に数字が出ている');
+  assert.deepEqual(await inviter.page.acceptJoin(id, joinCode), { ok: true });
+  await settle(net);
+  if (yes) await sayYes(net, X);
+}
+async function sayYes(net, X) {
+  if ((await X.page.syncStatus()).joining !== 'confirm') return false;
+  await X.page.approveJoin();
+  await settle(net);
+  return true;
+}
 async function joinFamily(net, inviter, name, color, opts = {}) {
   const X = new Device(net, name, opts);
   await X.page.saveMember({ name, color, isMe: true });
@@ -181,9 +202,7 @@ async function joinFamily(net, inviter, name, color, opts = {}) {
   await settle(net);
   const pend = await inviter.page.pendingJoins();
   assert.equal(pend.length, 1, '招く側に参加の申し込みが1件');
-  assert.equal(pend[0].code, j.code, '確認コードが招く側と同じ');
-  await X.page.confirmJoin();
-  await inviter.page.acceptJoin(pend[0].id);
+  await accept(net, inviter, X, pend[0].id);
   await settle(net);
   return { X, inv };
 }
@@ -480,17 +499,15 @@ await t('⑦ 続き: 期限（10 分）切れの招待は断る・招く側の�
   assert.equal((await Z.storage.get('meta', 'join')).state, 'sent');
   const pend = await A.page.pendingJoins();
   assert.equal(pend.length, 1, 'sw は申し込みを控える');
-  assert.equal(pend[0].code, jz.code);
   assert.equal(A.results[A.results.length - 1].notification.title, '参加の申し込みがあります', '閉じていても通知は出る');
   assert.equal((await Z.page.events('2026-01-01', '2028-12-31')).length, 0, 'まだ welcome は来ない');
   A.pageOpen = true;
   await A.page.onOpen();
   await settle(net);
   assert.equal((await Z.page.events('2026-01-01', '2028-12-31')).length, 0, '頁を開いただけでは受け入れない');
-  await A.page.acceptJoin(pend[0].id);
+  await accept(net, A, Z, pend[0].id);
   await settle(net);
   assert.equal(await Z.snap(), await A.snap(), '受け入れて welcome が届いた');
-  await Z.page.confirmJoin();
   // 後始末: Z を外す
   await A.page.removeDevice((await Z.id()));
   await settle(net);
@@ -594,7 +611,7 @@ await t('⑪ 届かない相手（410）は印が付き、画面の syncStatus �
 
 await t('Store の形: 約束の関数がそろい、画面が使う形で返る（設定・家族・予定・祝日・書き出し・読み込み）', async () => {
   const names = ['isSetupDone', 'getSettings', 'setSettings', 'members', 'saveMember', 'events', 'saveEvent', 'deleteEvent', 'days',
-    'syncStatus', 'devices', 'createInvite', 'joinWithQr', 'confirmJoin', 'removeDevice', 'exportFile', 'importFile',
+    'syncStatus', 'devices', 'createInvite', 'joinWithQr', 'approveJoin', 'cancelJoin', 'removeDevice', 'exportFile', 'importFile',
     'completeSetup', 'removeMember', 'appInfo', 'checkUpdate', 'dismissConflict', 'comments', 'addComment', 'photos',
     'pendingJoins', 'acceptJoin', 'rejectJoin'];
   for (const n of names) assert.equal(typeof A.page[n], 'function', n);
@@ -602,8 +619,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.12', buildDate: '2026-12-22' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.12', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.13', buildDate: '2026-12-23' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.13', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -712,20 +729,20 @@ await t('⑭ welcome が落ちても、加わる側が頁を開くたびに join
   await X.page.joinWithQr(inv.qrText);
   await settle(n);
   const [pend] = await a.page.pendingJoins();
-  await X.page.confirmJoin();
   X.dropIncoming = true;                               // welcome が届かない（push は受け付けたが、端末が受け取れなかった）
-  await a.page.acceptJoin(pend.id);
+  await accept(n, a, X, pend.id);
   await settle(n);
   assert.ok(X.dropped.length > 0, 'welcome は落ちた');
   assert.notEqual((await X.storage.get('meta', 'join')).state, 'welcomed');
-  assert.equal((await X.page.syncStatus()).joining, 'waiting', '招いた人の受け入れ待ち');
+  assert.equal((await X.page.syncStatus()).joining, 'code', '数字を伝えて、招いた人の受け入れ待ち');
   const vapidBefore = (await a.page._ensureSelf()).vapid.pub;
   assert.equal(vapidBefore, decodeQr(inv.qrText).inviter.vapid.pub, '受け取りが確かめられるまで VAPID は替えない');
   X.dropIncoming = false; X.dropped = [];
   T.ms += 15 * 60000;                                   // 招待の期限（10 分）は過ぎたが、24 時間以内
   const before = n.log.length;
   await X.page.onOpen(); await settle(n);
-  assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed', '頁を開いたら join を送り直して welcome が届いた');
+  assert.equal((await X.page.syncStatus()).joining, 'confirm', '頁を開いたら join を送り直して welcome が届いた');
+  await sayYes(n, X);
   assert.equal(await X.snap(), await a.snap());
   assert.equal(n.log.slice(before).filter((l) => l.from === 'D' && l.kind === 'join').length >= 1, true, 'join の送り直し');
   assert.ok(n.log.slice(before).some((l) => l.from === 'A' && l.to === 'D' && (l.kind === 'welcome')), 'welcome の送り直し');
@@ -745,10 +762,10 @@ await t('⑭ welcome が落ちても、加わる側が頁を開くたびに join
   assert.equal((await Y.page.syncStatus()).joining, 'expired');
   await assert.rejects(X.page.joinWithQr((await a.page.createInvite()).qrText), /すでにグループに入っています/); // 入り終わった端末は断る
   // 24 時間たって諦めた端末は、新しい QR でやり直せる
-  const jY = await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-  const pY = (await a.page.pendingJoins()).find((p) => p.code === jY.code);
+  await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  const [pY] = await a.page.pendingJoins();
   assert.ok(pY, '新しい申し込みが立つ');
-  await a.page.acceptJoin(pY.id); await settle(n);
+  await accept(n, a, Y, pY.id);
   assert.equal((await Y.storage.get('meta', 'join')).state, 'welcomed');
   assert.equal((await Y.page.syncStatus()).joining, null);
 });
@@ -762,7 +779,6 @@ await t('⑭ 続き: welcome の「受け取り済み」は組み立ての前の
   await X.page.joinWithQr(inv.qrText);
   await settle(n);
   const [pend] = await a.page.pendingJoins();
-  await X.page.confirmJoin();
   const orig = a.storage.getAll.bind(a.storage);
   let armed = true;
   a.storage.getAll = async (s) => {
@@ -770,7 +786,7 @@ await t('⑭ 続き: welcome の「受け取り済み」は組み立ての前の
     if (s === 'events' && armed) { armed = false; await a.page.saveEvent(ev('組み立て中の変更', 20)); } // 予定を読んだ「後」に変更が入る
     return r;
   };
-  await a.page.acceptJoin(pend.id);
+  await accept(n, a, X, pend.id);
   a.storage.getAll = orig;
   await settle(n);
   assert.equal(armed, false, '組み立て中に変更を入れた');
@@ -850,53 +866,49 @@ await t('⑯ 招待の QR に組の鍵は入らない。確認コードは6桁�
   assert.deepEqual(qr.inviter.vapid, aSelf.vapid, '招く端末の VAPID の鍵対（push を送るのに要る）');
   assert.ok(typeof qr.ek === 'string' && typeof qr.nonce === 'string');
   assert.equal(qr.exp - T.ms, 10 * 60 * 1000, '期限は10分');
-  assert.equal(inv.code, '', '確認コードは加わる側の申し込みが来てから（pendingJoins）');
+  assert.equal(inv.code, '', '確認の数字は加わる側の画面にだけ出る');
   // 同じ QR を読む2台（X と M）
   const X = new Device(n, 'D', {}); await X.page.saveMember({ name: 'D', color: '#445566', isMe: true });
   const M = new Device(n, 'M', {}); await M.page.saveMember({ name: 'M', color: '#000000', isMe: true });
   // M が先に申し込む: 申し込みは1件並び、数字は M の画面の物
-  const jM = await M.page.joinWithQr(inv.qrText);
+  await M.page.joinWithQr(inv.qrText);
   await settle(n);
   let pend = await a.page.pendingJoins();
   assert.equal(pend.length, 1);
-  assert.deepEqual(Object.keys(pend[0]).sort(), ['at', 'code', 'deviceName', 'id', 'memberName']);
+  assert.deepEqual(Object.keys(pend[0]).sort(), ['at', 'deviceName', 'id', 'left']);
   assert.match(pend[0].at, /^\d{4}-\d\d-\d\dT/);
   const pM = pend[0];
-  assert.equal(pM.code, jM.code);
-  assert.equal(pM.memberName, 'M');
-  // 同じ招待に X も申し込むと申し込みが重なる: 招待は無効になり、M も X も断られる
-  const jX1 = await X.page.joinWithQr(inv.qrText);
+  assert.equal(pM.deviceName, 'スマホ', '名乗った名前は出さない');
+  // 同じ招待に X も申し込む: X には数字が出ない（先の M だけ）。M の数字を聞いていない招く人は、招待を作り直す
+  await X.page.joinWithQr(inv.qrText);
   await settle(n);
-  assert.match(jX1.code, /^\d{3} \d{3}$/);
-  assert.notEqual(jM.code, jX1.code, '数字は端末ごとに違う');
-  assert.equal((await a.page.pendingJoins()).length, 0, '重なった申し込みは全部断った');
-  assert.equal((await M.page.syncStatus()).joining, 'rejected');
-  assert.equal((await X.page.syncStatus()).joining, 'rejected');
-  await assert.rejects(a.page.acceptJoin(pM.id), /受け入れられません/);
+  assert.equal((await M.page.syncStatus()).joining, 'code');
+  assert.deepEqual([(await X.page.syncStatus()).joining, (await X.page.syncStatus()).joinCode], ['waiting', null]);
+  assert.equal((await a.page.pendingJoins()).length, 1, '控えは先の1件だけ');
+  await a.page.rejectJoin(pM.id); await settle(n);
+  await assert.rejects(a.page.acceptJoin(pM.id, '000000'), /受け入れられません/);
   // 招待を作り直して、X だけが申し込む
   const inv2 = await a.page.createInvite();
-  const jX = await X.page.joinWithQr(inv2.qrText);
+  await X.page.joinWithQr(inv2.qrText);
   await settle(n);
   pend = await a.page.pendingJoins();
   assert.equal(pend.length, 1);
   const pX = pend[0];
-  assert.equal(pX.code, jX.code, '申し込みの数字は加わる側の画面と同じ');
   // 受け入れる前は、組の鍵も予定も渡らない
   assert.equal(await X.storage.get('meta', 'group'), undefined);
   assert.equal((await X.page.events('2026-01-01', '2028-12-31')).length, 0);
   assert.equal((await a.page.devices()).length, 3, '端末はまだ増えない');
+  assert.equal(await X.page.isSetupDone(), false, '［はい］を押すまで済みにしない');
   // X を受け入れる
-  await X.page.confirmJoin(); await M.page.confirmJoin();
-  assert.equal(await X.page.isSetupDone(), true);
-  assert.equal((await X.page.syncStatus()).joining, 'waiting');
-  await a.page.acceptJoin(pX.id);
+  await accept(n, a, X, pX.id);
   await settle(n);
   assert.deepEqual(await X.storage.get('meta', 'group'), group, '受け入れで組の鍵が渡った');
   assert.equal((await X.page.syncStatus()).joining, null);
   assert.equal(await X.snap(), await a.snap());
   assert.equal((await a.page.devices()).length, 4);
+  assert.equal(await X.page.isSetupDone(), true);
   // 受け入れていない M は何も受け取れない・端末にもならない
-  await assert.rejects(a.page.acceptJoin(pM.id), /受け入れられません/);
+  await assert.rejects(a.page.acceptJoin(pM.id, '000000'), /受け入れられません/);
   await M.page.onOpen(); await settle(n);
   assert.equal(await M.storage.get('meta', 'group'), undefined, 'M は組の鍵を持たない');
   assert.equal((await M.page.events('2026-01-01', '2028-12-31')).length, 0);
@@ -926,8 +938,7 @@ await t('⑯ 続き: 招待が済むと、招く端末の VAPID の鍵対と購�
   const X = new Device(n, 'D', {}); await X.page.saveMember({ name: 'D', color: '#445566', isMe: true });
   await X.page.joinWithQr(inv.qrText); await settle(n);
   const [pend] = await a.page.pendingJoins();
-  await X.page.confirmJoin();
-  await a.page.acceptJoin(pend.id); await settle(n);
+  await accept(n, a, X, pend.id);
   const nu = await a.page._ensureSelf();
   assert.notEqual(nu.vapid.pub, oldVapid.pub, 'VAPID の鍵対が替わった');
   assert.notEqual(nu.vapid.priv, oldVapid.priv);
@@ -1085,31 +1096,29 @@ await t('⑳ 今より1日を超えて先の記録（予定・家族）は書き
   }
 });
 
-await t('㉑ 中1: 1つの招待に申し込みが2件来たら招待を無効にして全部断り、招く側に「申し込みが重なった」印が立つ。断られた側は joining が rejected になり、受け入れも通らない', async () => {
+await t('㉑ 1つの招待に2件目の申し込みが来ても、控えも返事もせず、先の申し込みはそのまま（後から来た人は邪魔できない）。招く側に「ほかの端末からも申し込みがあった」印が立ち、作り直すと消える', async () => {
   const { net: n, A: a } = await threeFamily();
   const inv = await a.page.createInvite();
   const X = new Device(n, 'D', {}); await X.page.saveMember({ name: 'D', color: '#445566', isMe: true });
   const Y = new Device(n, 'E', {}); await Y.page.saveMember({ name: 'E', color: '#445566', isMe: true });
   await X.page.joinWithQr(inv.qrText); await settle(n);
   const [first] = await a.page.pendingJoins();
-  assert.equal((await a.page.syncStatus()).joinCollided, false, '1件の間は印なし');
+  assert.equal((await a.page.syncStatus()).joinOthers, false, '1件の間は印なし');
+  const mark = n.log.length;
   await Y.page.joinWithQr(inv.qrText); await settle(n);
-  assert.equal((await a.page.pendingJoins()).length, 0, '申し込みは全部断った');
-  assert.equal((await a.page.syncStatus()).joinCollided, true, '申し込みが重なった印');
-  await assert.rejects(a.page.acceptJoin(first.id), /受け入れられません/);
-  for (const d of [X, Y]) assert.equal((await d.page.syncStatus()).joining, 'rejected', `${d.name} は断られた`);
-  assert.equal((await a.page.devices()).length, 3, '端末は増えない');
-  assert.equal(await X.storage.get('meta', 'group'), undefined);
-  // 作り直すと印は消え、新しい QR で普通に加われる
-  const inv2 = await a.page.createInvite();
-  assert.equal((await a.page.syncStatus()).joinCollided, false, '招待を作り直したら印は消える');
-  const jX = await X.page.joinWithQr(inv2.qrText); await settle(n);
-  const pend = await a.page.pendingJoins();
-  assert.equal(pend.length, 1);
-  assert.equal(pend[0].code, jX.code);
-  await a.page.acceptJoin(pend[0].id); await settle(n);
-  assert.equal((await X.page.syncStatus()).joining, null);
+  assert.deepEqual((await a.page.pendingJoins()).map((p) => p.id), [first.id], '先の申し込みはそのまま');
+  assert.equal((await a.page.syncStatus()).joinOthers, true);
+  assert.equal(n.log.slice(mark).filter((l) => l.from === 'A').length, 0, '2件目へは何も返さない');
+  assert.deepEqual([(await Y.page.syncStatus()).joining, (await Y.page.syncStatus()).joinCode], ['waiting', null], '数字は出ない');
+  await accept(n, a, X, first.id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
+  // 待っている2件目は、招待が済んだ後の送り直しで「使えなくなった」と伝わる。新しい QR で普通に加われる
+  a.subscribed = true;
+  const inv2 = await a.page.createInvite();
+  assert.equal((await a.page.syncStatus()).joinOthers, false, '招待を作り直したら印は消える');
+  await Y.page.joinWithQr(inv2.qrText); await settle(n);
+  await accept(n, a, Y, (await a.page.pendingJoins())[0].id);
+  assert.equal((await Y.page.syncStatus()).joining, null);
 });
 
 await t('㉒ 断りを加わる側へ伝える: rejectJoin で相手の joining が rejected になり join の送り直しも止まる。届かなかった時は、相手が join を送り直した時にもう一度伝える', async () => {
@@ -1117,7 +1126,7 @@ await t('㉒ 断りを加わる側へ伝える: rejectJoin で相手の joining 
   const X = new Device(n, 'D', {}); await X.page.saveMember({ name: 'D', color: '#445566', isMe: true });
   const inv = await a.page.createInvite();
   await X.page.joinWithQr(inv.qrText); await settle(n);
-  assert.equal((await X.page.syncStatus()).joining, 'waiting');
+  assert.equal((await X.page.syncStatus()).joining, 'code');
   const [p1] = await a.page.pendingJoins();
   const m = n.log.length;
   await a.page.rejectJoin(p1.id); await settle(n);
@@ -1136,7 +1145,7 @@ await t('㉒ 断りを加わる側へ伝える: rejectJoin で相手の joining 
   await a.page.createInvite(); // 別の招待（まだ誰も申し込まない）
   Y.dropIncoming = true;
   await a.page.rejectJoin(p2.id); await settle(n);
-  assert.equal((await Y.page.syncStatus()).joining, 'waiting', '断りが落ちたので、まだ待っている表示');
+  assert.equal((await Y.page.syncStatus()).joining, 'code', '断りが落ちたので、まだ待っている表示');
   Y.dropIncoming = false; Y.dropped = [];
   T.ms += 5 * 60000;
   await Y.page.onOpen(); await settle(n);
@@ -1144,8 +1153,7 @@ await t('㉒ 断りを加わる側へ伝える: rejectJoin で相手の joining 
   // 断られた端末は、新しい QR でやり直せる
   const jY = await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   const [p3] = await a.page.pendingJoins();
-  assert.equal(p3.code, jY.code);
-  await a.page.acceptJoin(p3.id); await settle(n);
+  await accept(n, a, Y, p3.id);
   assert.equal((await Y.storage.get('meta', 'join')).state, 'welcomed');
 });
 
@@ -1218,7 +1226,7 @@ await t('㉕ 低: 同じ端末からの再申し込みでも、署名の公開�
   const xId = await X.id();
   const xDev = await X.storage.get('devices', xId);
   async function rejoinAs(ek, signKey) {
-    const key = await I.deriveKey(ek.priv, ek.pub, qr.ek, qr.nonce, 'tsunagu join v1');
+    const key = await I.deriveKey(ek.priv, ek.pub, qr.ek, qr.nonce, 'tsunagu join v3');
     const envp = { v: 1, g: qr.g, from: xId, seq: 0, hlc: H.format(T.ms, 0, xId), kind: 'join', vec: {},
       body: { nonce: qr.nonce, device: { ...xDev, sub: (await X.page._ensureSelf()).sub, vapid: (await X.page._ensureSelf()).vapid, signPub: signKey.pub }, member: null } };
     const [w] = await P.toWire({ groupId: qr.g, groupKey: key }, envp, { sign: (text) => I.signText(signKey, text), tag: { t: 'join', n: qr.nonce, ek: ek.pub } });
@@ -1228,8 +1236,7 @@ await t('㉕ 低: 同じ端末からの再申し込みでも、署名の公開�
   assert.equal((await rejoinAs(atkEk, atkSign)).ignored, 'join-mismatch', '受け入れる前: 別の鍵での再申し込みは捨てる');
   const [p] = await a.page.pendingJoins();
   assert.equal((await a.page.pendingJoins()).length, 1, '申し込みは1件のまま');
-  await X.page.confirmJoin();
-  await a.page.acceptJoin(p.id); await settle(n);
+  await accept(n, a, X, p.id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
   assert.equal((await rejoinAs(atkEk, atkSign)).ignored, 'join-mismatch', '受け入れた後: 別の鍵での再申し込みに welcome を送り直さない');
   assert.deepEqual(await a.storage.get('meta', 'welcomePending') || {}, {}, 'welcome の送り直しの印も立たない');
@@ -1316,9 +1323,7 @@ async function rejoin(n, inviter, X, { qrText = null } = {}) {
   await settle(n);
   const pend = await inviter.page.pendingJoins();
   assert.equal(pend.length, 1, '招く側に入り直しの申し込みが1件');
-  assert.equal(pend[0].code, j.code, '確認コードが招く側と同じ');
-  await X.page.confirmJoin();
-  await inviter.page.acceptJoin(pend[0].id);
+  await accept(n, inviter, X, pend[0].id);
   await settle(n);
 }
 /** rec（端末の記録の宛先と VAPID）へ、from から中身の無い push を送ってみる（配達の返事だけ見る） */
@@ -1463,11 +1468,11 @@ await t('㉛ 入り直す: 自分で書いた予定（作った・直した・�
   await settle(n);
   const hB2 = (await b.storage.get('events', eA2.id)).hlc;
   const meB = await b.storage.get('meta', 'meId');
-  const inv = await a.page.createInvite({ memberId: 'm-zzzz' });            // QR に家族の名前が入っていても使わない
+  const inv = await a.page.createInvite();
   const m = n.log.length, na = a.results.length;
   await rejoin(n, a, b, { qrText: inv.qrText });
   // B の手元
-  assert.equal(await b.storage.get('meta', 'meId'), meB, 'QR の家族の名前は使わない');
+  assert.equal(await b.storage.get('meta', 'meId'), meB, '自分は替わらない');
   assert.equal((await b.storage.get('events', eA.id)).title, 'A が新しい家族で直した', '自分で書いていない予定は新しい家族の物に置き換わる');
   assert.equal(await b.storage.get('events', eC.id), undefined, '新しい家族に無い（自分で書いていない）予定は消える');
   assert.equal((await b.storage.get('events', eA2.id)).title, 'B が閉じた後に直した');
@@ -1498,7 +1503,7 @@ await t('㉛ 入り直す: 自分で書いた予定（作った・直した・�
   assert.equal((await st(b)).familyClosed, null);
 });
 
-await t('㉜ 作り直した後、外した X が送っても届かない（古い宛先は 410・新しい宛先に古い VAPID は 403・古い組の包みは開かない・新しい家族の送り手の表にいない）。漏れた QR で申し込んでも、重なれば招待ごと無効', async () => {
+await t('㉜ 作り直した後、外した X が送っても届かない（古い宛先は 410・新しい宛先に古い VAPID は 403・古い組の包みは開かない・新しい家族の送り手の表にいない）。漏れた QR で先に申し込まれても、本物の C の数字が出ないので受け入れない', async () => {
   const { net: n, A: a, B: b, C: c, X: x } = await fourFamily();
   const xId = await x.id();
   const aOldRec = await x.storage.get('devices', await a.id());
@@ -1521,13 +1526,14 @@ await t('㉜ 作り直した後、外した X が送っても届かない（古�
   const [w2] = await P.toWire(gNew, { ...envp, g: gNew.groupId }, { sign: (text) => I.signText(xSelf.signKey, text) });
   assert.equal((await a.sw.receive(w2)).ignored, 'unknown', '新しい家族の送り手の表に X はいない');
   assert.equal(await a.storage.get('events', 'x-ev'), undefined);
-  // 漏れた QR: X が先に申し込み、本物の C も申し込むと、重なって招待ごと無効（X は組の鍵を得ない）
+  // 漏れた QR: X が先に申し込むと、本物の C には数字が出ない（招く人は聞く数字が無いので受け入れず、作り直す）
   const inv = await a.page.createInvite();
   x.oldGroups.push(gOld); c.oldGroups.push(await grp(c));
-  const jX = await x.page.rejoinWithQr(inv.qrText); await settle(n);
-  const jC = await c.page.rejoinWithQr(inv.qrText); await settle(n);
-  assert.notEqual(jX.code, jC.code, 'X の確認コードは C と合わない');
-  assert.equal((await a.page.pendingJoins()).length, 0, '重なった申し込みは全部断った');
+  await x.page.rejoinWithQr(inv.qrText); await settle(n);
+  await c.page.rejoinWithQr(inv.qrText); await settle(n);
+  assert.deepEqual([(await st(c)).joining, (await st(c)).joinCode], ['waiting', null], 'C には数字が出ない');
+  assert.equal((await st(a)).joinOthers, true);
+  await a.page.rejectJoin((await a.page.pendingJoins())[0].id); await settle(n);
   assert.equal((await st(x)).joining, 'rejected');
   assert.equal(await grp(x), undefined, 'X は新しい組の鍵を持たない');
 });
@@ -1680,7 +1686,7 @@ await t('㊲ 作り直し・入り直しが途中で落ちても、開いた時�
     assert.equal(await b.storage.get('meta', 'famReset'), undefined);
     const [p] = await a.page.pendingJoins();
     assert.ok(p, '続きから申し込んだ');
-    await b.page.confirmJoin(); await a.page.acceptJoin(p.id); await settle(n);
+    await accept(n, a, b, p.id);
     assert.equal((await b.storage.get('meta', 'join')).state, 'welcomed');
   }
   { // 入り直し: welcome を受けた印を書く所で落ちても lwPending は先に書いてある。頁が閉じていて持ち越しを送れなくても、開いた時に送る
@@ -1691,16 +1697,17 @@ await t('㊲ 作り直し・入り直しが途中で落ちても、開いた時�
     b.oldGroups.push(await grp(b));
     await b.page.rejoinWithQr(inv.qrText); await settle(n);
     const [p] = await a.page.pendingJoins();
-    await b.page.confirmJoin();
     b.pageOpen = false;
+    await accept(n, a, b, p.id, { yes: false });
+    assert.equal(await b.storage.get('meta', 'lwPending'), undefined, '［はい］の前は持ち越しを積まない');
     b.fault = (op, s, k, v) => op === 'update' && s === 'meta' && k === 'join' && !!v && v.state === 'welcomed';
-    await a.page.acceptJoin(p.id); await settle(n);
+    await assert.rejects(b.page.approveJoin(), /落ちた/);
     assert.ok(await b.storage.get('meta', 'lwPending'), 'lwPending は welcome を受けた印より先に書いてある');
     assert.notEqual((await b.storage.get('meta', 'join')).state, 'welcomed', 'welcome を受けた印は落ちた');
     b.pageOpen = true;
     T.ms += 2 * 60000;
     await b.page.onOpen(); await settle(n);
-    assert.equal((await b.storage.get('meta', 'join')).state, 'welcomed', 'join を送り直して welcome を受け直した');
+    assert.equal((await b.storage.get('meta', 'join')).state, 'welcomed', '開いた時に［はい］の続きから加わった');
     assert.equal((await a.page.events(dayStr(8), dayStr(8))).length, 1, '持ち越しが届いた');
     assert.equal(await b.storage.get('meta', 'lwPending'), undefined);
   }
@@ -1860,10 +1867,9 @@ await t('㊹ 査読5: サービスワーカーが古い家族の中身を受け�
     await ticks();
     assert.deepEqual(await grp(b), g0, 'サービスワーカーが受け終わるまで、入り直しは家族を消さない');
     pz.resume();
-    await pRecv; const j = await pRe; await settle(n);
+    await pRecv; await pRe; await settle(n);
     const [p] = await a.page.pendingJoins();
-    assert.equal(p.code, j.code);
-    await b.page.confirmJoin(); await a.page.acceptJoin(p.id); await settle(n);
+    await accept(n, a, b, p.id);
     const s = await st(b);
     assert.equal(s.familyClosed, null, '古い家族の familyClosed は新しい家族に残らない');
     assert.equal(await b.storage.get('meta', 'closeRelay'), undefined);
@@ -1889,7 +1895,7 @@ await t('㊹ 査読5: サービスワーカーが古い家族の中身を受け�
   }
 });
 
-await t('㊺ 査読の軽微: 偽の close をたくさん送られても回すのは送り手ごとに1通。familyClosed には作り直した端末の名前が並ぶ。familyClosed の間は受け入れも止まる。招く側が書いた家族の記録には lw を付けない。閉じた家族の一覧は消さない', async () => {
+await t('㊺ 査読の軽微: 偽の close をたくさん送られても回すのは送り手ごとに1通。familyClosed には作り直した端末の名前が並ぶ。familyClosed の間は受け入れも止まる。ほかの端末から届いた家族の記録には lw を付けない。閉じた家族の一覧は消さない', async () => {
   const { net: n, A: a, B: b, C: c, X: x } = await fourFamily();
   const aId = await a.id(), xId = await x.id();
   // familyClosed の前に、B が招待を作り、申し込みが来ている
@@ -1978,7 +1984,7 @@ await t('㊼ 重要1: 断られた・期限切れの後に自分で家族を作�
     const Y = new Device(n, 'E', {}); await Y.page.saveMember({ name: 'E', color: '#445566', isMe: true });
     await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
     Y.dropIncoming = true;
-    await Y.page.confirmJoin(); await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, Y, (await a.page.pendingJoins())[0].id);
     const late = Y.dropped; Y.dropIncoming = false; Y.dropped = [];
     assert.ok(late.length > 0, 'welcome は落ちた');
     T.ms += 25 * 3600000;
@@ -3378,8 +3384,7 @@ await t('71 続き: 申し込みの後で id が重なった物は、受け入�
   await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   await Z.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   const [pY, pZ] = await a.page.pendingJoins();
-  await Y.page.confirmJoin();
-  await a.page.acceptJoin(pY.id); await settle(n);
+  await accept(n, a, Y, pY.id);
   const signY = (await Y.page._ensureSelf()).signKey.pub;
   await assert.rejects(a.page.acceptJoin(pZ.id), DEVICE_ID_ERR, '後の受け入れは断る');
   await settle(n);
@@ -3390,12 +3395,11 @@ await t('71 続き: 申し込みの後で id が重なった物は、受け入�
   const X = await newDevice(n, 'D');
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   X.dropIncoming = true;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   X.dropIncoming = false; X.dropped = [];
   const j = await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   const [p] = await a.page.pendingJoins();
-  assert.equal(p.code, j.code, '招き直しの申し込みは並ぶ');
-  await a.page.acceptJoin(p.id); await settle(n);
+  await accept(n, a, X, p.id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
 });
 
@@ -3449,16 +3453,20 @@ await t('72 続き: 正しい全部の写し（予定 5,000 件・中身はば�
 });
 
 await t('73 期限（申し込みから 24 時間 10 分）を過ぎた welcome は断り、一時の秘密の鍵を消す。期限の内に遅れて届く welcome は受ける', async () => {
-  for (const [label, wait, ok] of [['24 時間 5 分', 24 * 3600000 + 5 * 60000, true], ['24 時間 11 分', 24 * 3600000 + 11 * 60000, false]]) {
+  for (const [label, wait, ok] of [['23 時間 55 分', 23 * 3600000 + 55 * 60000, true], ['24 時間 11 分', 24 * 3600000 + 11 * 60000, false]]) {
     const { net: n, A: a } = await threeFamily();
     const X = await newDevice(n, 'D');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
     X.dropIncoming = true;
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     const late = X.dropped; X.dropIncoming = false; X.dropped = [];
     assert.ok(late.length > 0);
     T.ms += wait;
     for (const w of late) await X.sw.receive(w);
+    if (ok) { // 受け取って置く。ただし［はい］を押せるのは 24 時間まで
+      assert.equal((await X.storage.get('meta', 'join')).state, 'held', `${label}後の welcome は受ける`);
+      await sayYes(n, X);
+    }
     const j = await X.storage.get('meta', 'join');
     if (ok) {
       assert.equal(j.state, 'welcomed', `${label}後の welcome は受ける`);
@@ -3469,7 +3477,7 @@ await t('73 期限（申し込みから 24 時間 10 分）を過ぎた welcome 
       assert.equal((await st(X)).joining, 'expired');
       // 新しい招待ではやり直せる
       await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-      await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+      await accept(n, a, X, (await a.page.pendingJoins())[0].id);
       assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
     }
   }
@@ -3485,7 +3493,7 @@ await t('74 無効になった招待への申し込みは、控えも断りの�
   /** 端末 id を名乗る申し込みの包み */
   async function joinWire(id) {
     const ek = await I.generateEcdh(), sign = await I.generateSignKey();
-    const key = await I.deriveKey(ek.priv, ek.pub, qr.ek, qr.nonce, 'tsunagu join v1');
+    const key = await I.deriveKey(ek.priv, ek.pub, qr.ek, qr.nonce, 'tsunagu join v3');
     const device = { id, memberId: 'm-' + id, name: id, kind: 'android', sub: xs.sub, vapid: xs.vapid, signPub: sign.pub, removed: false, hlc: H.format(T.ms, 0, id), dev: id };
     const envp = { v: 1, g: qr.g, from: id, seq: 0, hlc: H.format(T.ms, 0, id), kind: 'join', vec: {}, body: { nonce: qr.nonce, device, member: null } };
     return (await P.toWire({ groupId: qr.g, groupKey: key }, envp, { sign: (text) => I.signText(sign, text), tag: { t: 'join', n: qr.nonce, ek: ek.pub } }))[0];
@@ -3526,14 +3534,16 @@ await t('75 QR を作り直すと前の招待は閉じる（前の QR への新�
   await a.page.createInvite();
   const pend = await a.page.pendingJoins();
   assert.equal(pend.length, 1, '作り直しの前に届いた申し込みは残る');
-  assert.equal((await a.page.syncStatus()).joinCollided, false);
-  await a.page.acceptJoin(pend[0].id); await settle(n);
+  assert.equal((await a.page.syncStatus()).joinOthers, false);
+  await accept(n, a, Y, pend[0].id);
   assert.equal((await Y.storage.get('meta', 'join')).state, 'welcomed');
   // 同じ端末が作り直した QR を読み直すと、申し込みは新しい1件だけ
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-  const j = await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   const again = await a.page.pendingJoins();
-  assert.deepEqual(again.map((p) => p.code), [j.code]);
+  assert.equal(again.length, 1);
+  await accept(n, a, X, again[0].id);
+  assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
 });
 
 await t('76 色は #rrggbb だけを受ける（ほかは既定の色）。長すぎる繰り返しは画面の保存を断り、受け取った物は消さずに上限の長さで広げる', async () => {
@@ -3565,7 +3575,7 @@ await t('76 色は #rrggbb だけを受ける（ほかは既定の色）。長�
   assert.equal((await a.page.events(dayStr(6), dayStr(6))).filter((e) => e.title === 'その後の B').length, 1, '同期は続く');
 });
 
-await t('77 受け入れ待ちが残る前の招待へ2台目が申し込んだら、作り直した後でも申し込みが重なった扱いにして全部断る', async () => {
+await t('77 受け入れ待ちが残る前の招待へ2台目が申し込んでも、作り直した後でも、先の申し込みはそのまま', async () => {
   const { net: n, A: a } = await threeFamily();
   const inv = await a.page.createInvite();
   const X = await newDevice(n, 'D'), Y = await newDevice(n, 'E');
@@ -3573,10 +3583,10 @@ await t('77 受け入れ待ちが残る前の招待へ2台目が申し込んだ�
   const [pX] = await a.page.pendingJoins();
   await a.page.createInvite();
   await Y.page.joinWithQr(inv.qrText); await settle(n);
-  assert.deepEqual(await a.page.pendingJoins(), [], '先の申し込みも断る');
-  await assert.rejects(a.page.acceptJoin(pX.id), /受け入れられません/);
-  assert.equal((await a.page.syncStatus()).joinCollided, true);
-  for (const d of [X, Y]) assert.equal((await st(d)).joining, 'rejected', `${d.name} は断られた`);
+  assert.deepEqual((await a.page.pendingJoins()).map((p) => p.id), [pX.id]);
+  assert.equal((await st(Y)).joinCode, null);
+  await accept(n, a, X, pX.id);
+  assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
 });
 
 await t('78 welcome が届かない端末を一覧から外し、QR を作り直して読み直させると、加われて同期もする（2台だけの時・ほかに2台いる時）。外した id は受けないまま', async () => {
@@ -3587,11 +3597,10 @@ await t('78 welcome が届かない端末を一覧から外し、QR を作り直
     for (let i = 0; i < others; i++) rest.push((await joinFamily(n, a, 'B' + i, '#b4472f')).X);
     const X = await newDevice(n, 'D');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    await X.page.confirmJoin();
     await X.page.setSettings({ theme: 'sumi' });
     await X.page.saveEvent(ev('待っている間に入れた予定', 2));
     X.dropIncoming = true;
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     X.dropIncoming = false; X.dropped = [];
     const oldId = await X.id();
     await a.page.removeDevice(oldId); await settle(n);
@@ -3599,7 +3608,7 @@ await t('78 welcome が届かない端末を一覧から外し、QR を作り直
     assert.notEqual(await X.id(), oldId, '端末の id を作り直す');
     const [p] = await a.page.pendingJoins();
     assert.ok(p, `ほかに ${others} 台: 1回の読み直しで申し込みが並ぶ`);
-    await a.page.acceptJoin(p.id); await settle(n);
+    await accept(n, a, X, p.id);
     assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
     assert.equal((await a.storage.get('devices', oldId)).removed, true, '外した記録はそのまま');
     await X.page.saveEvent(ev('入った後の D', 4)); await a.page.saveEvent(ev('入った後の A', 5)); await settle(n);
@@ -3622,11 +3631,11 @@ await t('78 続き: 外さずに招き直した時は、受け入れた時に前
     const X = await newDevice(n, 'D');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
     X.dropIncoming = true;
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     X.dropIncoming = false; X.dropped = [];
     const oldId = await X.id();
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     assert.equal((await a.storage.get('devices', oldId)).removed, true);
     const all = [a, X, ...rest];
     for (const d of all) assert.equal((await d.page.devices()).length, 2 + others, `${d.name} の一覧`);
@@ -3644,7 +3653,7 @@ await t('78 続き: 身元を替えずに外した端末が申し込んだら（
   const X = await newDevice(n, 'D');
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   X.dropIncoming = true;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   X.dropIncoming = false; X.dropped = [];
   await a.page.removeDevice(await X.id()); await settle(n);
   await X.storage.del('meta', 'join');                         // 前の版の読み直し＝端末の id と鍵はそのまま
@@ -3653,7 +3662,7 @@ await t('78 続き: 身元を替えずに外した端末が申し込んだら（
   assert.equal((await st(X)).joining, 'rejected');
   assert.equal((await st(X)).joinReason, 'removed');
   assert.equal((await st(a)).joinRefused, 'removed');
-  assert.equal((await st(a)).joinCollided, false);
+  assert.equal((await st(a)).joinOthers, false);
   assert.equal(a.results.filter((r) => r.kind === 'join').pop().notification.silent, false);
   await a.page.createInvite();
   assert.equal((await st(a)).joinRefused, null, '招待を作り直すと消える');
@@ -3663,12 +3672,13 @@ await t('82 待っている途中で同じ QR をもう一度読んでも、確�
   const { net: n, A: a } = await threeFamily();
   const X = await newDevice(n, 'D');
   const inv = await a.page.createInvite();
-  const j1 = await X.page.joinWithQr(inv.qrText); await settle(n);
-  const j2 = await X.page.joinWithQr(inv.qrText); await settle(n);
-  assert.equal(j2.code, j1.code);
+  await X.page.joinWithQr(inv.qrText); await settle(n);
+  const { joinCode } = await st(X);
+  assert.equal((await X.page.joinWithQr(inv.qrText)).code, joinCode); await settle(n);
+  assert.equal((await st(X)).joinCode, joinCode);
   const pend = await a.page.pendingJoins();
-  assert.deepEqual(pend.map((p) => p.code), [j1.code]);
-  await a.page.acceptJoin(pend[0].id); await settle(n);
+  assert.equal(pend.length, 1);
+  await accept(n, a, X, pend[0].id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
 });
 
@@ -3785,7 +3795,7 @@ await t('81 メンバーの名前は控える字数に上限があり、画面�
 /** 参加の受け取りを落として受け入れる（招く側の一覧には載るが、加わる端末には welcome が届かない） */
 async function acceptButLose(n, a, X) {
   X.dropIncoming = true;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   X.dropIncoming = false; X.dropped = [];
 }
 /** 全部の端末の一覧が count 台で、13 時間たっても取り残された見込みが出ず、同じ中身になる */
@@ -3822,7 +3832,7 @@ await t('85 断った後・使い終わった後の招待を読み直した端�
     assert.deepEqual(await a.page.pendingJoins(), []);
     if (!stillOpen) assert.equal((await X.storage.get('meta', 'join')).myEk, undefined, '届かなかった申し込みの一時の秘密の鍵は消える');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
   }
   const { n, a } = await familyWith(0);
@@ -3830,7 +3840,7 @@ await t('85 断った後・使い終わった後の招待を読み直した端�
   const Y = await newDevice(n, 'E'), Z = await newDevice(n, 'F');
   await Y.page.joinWithQr(inv.qrText); await settle(n);
   a.subscribed = false;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, Y, (await a.page.pendingJoins())[0].id);
   a.subscribed = true;
   await Z.page.joinWithQr(inv.qrText); await settle(n);
   assert.equal((await st(Z)).joinReason, 'replaced', '使い終わった QR');
@@ -3842,13 +3852,14 @@ await t('85 続き: 申し込みが届いた後に招く側の宛先が替わっ
   const X = await newDevice(n, 'D');
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
   X.dropIncoming = true;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   const late = X.dropped; X.dropIncoming = false; X.dropped = [];
   n.goneEndpoints.add((await a.page._ensureSelf()).sub.endpoint); // 招く側の宛先が替わった
   T.ms += 5 * 60000;
   await X.page.sync(); await settle(n);                          // 送り直しは 410
-  assert.equal((await st(X)).joining, 'waiting');
+  assert.equal((await st(X)).joining, 'code');
   for (const w of late) await X.sw.receive(w);
+  await sayYes(n, X);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
 });
 
@@ -3857,10 +3868,9 @@ await t('86 設定を終えた後に「入り直す」で読み直しても、�
     const { n, a, rest } = await familyWith(others);
     const X = await newDevice(n, 'D');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    await X.page.confirmJoin();
     await acceptButLose(n, a, X);
     await X.page.rejoinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
     await noLeftover(n, [a, X, ...rest], 2 + others);
   }
@@ -3871,7 +3881,7 @@ await t('86 設定を終えた後に「入り直す」で読み直しても、�
   await X.page.rejoinWithQr((await a.page.createInvite()).qrText); await settle(n);
   await acceptButLose(n, a, X);
   await X.page.rejoinWithQr((await a.page.createInvite()).qrText); await settle(n);
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
   await noLeftover(n, [a, X], 2);
 });
@@ -3881,7 +3891,6 @@ await t('87 期限切れになっても前の身元は覚えておき、読み�
     const { n, a } = await familyWith(0);
     const X = await newDevice(n, 'D');
     await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-    if (rejoin) await X.page.confirmJoin();
     await acceptButLose(n, a, X);
     const read = async () => { const qr = (await a.page.createInvite()).qrText; await (rejoin ? X.page.rejoinWithQr(qr) : X.page.joinWithQr(qr)); await settle(n); };
     await read();                                                 // 読み直し（受け入れられないまま）
@@ -3890,7 +3899,7 @@ await t('87 期限切れになっても前の身元は覚えておき、読み�
     assert.equal((await st(X)).joining, 'expired');
     assert.equal((await X.storage.get('meta', 'join')).myEk, undefined);
     await read();
-    await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
     await noLeftover(n, [a, X], 2);
   }
 });
@@ -3902,17 +3911,16 @@ await t('88 読み直しの途中で頁が閉じても「加わる途中」は�
     const X = await newDevice(n, 'D');
     const first = await a.page.createInvite();
     await X.page.joinWithQr(first.qrText); await settle(n);
-    await X.page.confirmJoin();
     await acceptButLose(n, a, X);
     const qr = (await a.page.createInvite()).qrText;
     X.fault = at;
     await assert.rejects(X.page.joinWithQr(qr), /落ちた/, label);
-    assert.equal((await st(X)).joining, 'waiting', `${label}で閉じても、加わる途中のまま`);
+    assert.equal((await st(X)).joining, 'code', `${label}で閉じても、加わる途中のまま`);
     await X.page.onOpen(); await settle(n);
     await X.page.joinWithQr(qr); await settle(n);
     const pend = await a.page.pendingJoins();
     assert.equal(pend.length, 1, `${label}: 読み直せる`);
-    await a.page.acceptJoin(pend[0].id); await settle(n);
+    await accept(n, a, X, pend[0].id);
     assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
     assert.equal((await a.page.devices()).length, 3, `${label}: 前の端末の記録は残らない`);
   }
@@ -3922,9 +3930,8 @@ await t('89 前の版の「加わる途中」（どの身元の申し込みか�
   const { n, a } = await familyWith(0);
   const X = await newDevice(n, 'D');
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-  await X.page.confirmJoin();
   X.dropIncoming = true;
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   const late = X.dropped; X.dropIncoming = false; X.dropped = [];
   await X.storage.update('meta', 'join', ({ self, ...j }) => j);      // 前の版の控えの形
   const qr = (await a.page.createInvite()).qrText;
@@ -3933,7 +3940,7 @@ await t('89 前の版の「加わる途中」（どの身元の申し込みか�
   for (const w of late) await X.sw.receive(w);
   assert.equal(await X.storage.get('meta', 'group'), undefined, '今の身元あてでない welcome は受けない');
   await X.page.joinWithQr(qr); await settle(n);
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   assert.equal((await X.storage.get('meta', 'join')).state, 'welcomed');
   await noLeftover(n, [a, X], 2);
 });
@@ -3967,7 +3974,6 @@ await t('91 読み直しが何度も途中で閉じても、受け入れ済み�
   const { n, a } = await familyWith(0);
   const X = await newDevice(n, 'D');
   await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
-  await X.page.confirmJoin();
   await acceptButLose(n, a, X);
   const qr = (await a.page.createInvite()).qrText;
   for (let i = 0; i < 4; i++) {
@@ -3975,8 +3981,493 @@ await t('91 読み直しが何度も途中で閉じても、受け入れ済み�
     await assert.rejects(X.page.joinWithQr(qr), /落ちた/);
   }
   await X.page.joinWithQr(qr); await settle(n);
-  await a.page.acceptJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
   await noLeftover(n, [a, X], 2);
+});
+
+// ======================================================================
+// 招待 v3（数字の元 r を後から明かす・数字を打ち込む・［はい］まで当てない）
+// ======================================================================
+const enc64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const digits = async (d) => (await st(d)).joinCode;
+/** 招待 qr へ、好きな鍵と端末で申し込みの包みを作る */
+async function craftJoin(qr, { id, ek, sign, sub, vapid }) {
+  const key = await I.deriveKey(ek.priv, ek.pub, qr.ek, qr.nonce, 'tsunagu join v3');
+  const device = { id, memberId: 'm-' + id, kind: 'android', sub, vapid, signPub: sign.pub };
+  const envp = { v: 1, g: qr.g, from: id, seq: 0, hlc: H.format(T.ms, 0, id), kind: 'join', vec: {}, body: { nonce: qr.nonce, device } };
+  return (await P.toWire({ groupId: qr.g, groupKey: key }, envp, { sign: (x) => I.signText(sign, x), tag: { t: 'join', n: qr.nonce, ek: ek.pub } }))[0];
+}
+const reveals = (n, from = 0) => n.log.slice(from).filter((l) => l.kind === 'reveal');
+
+await t('92 招待には r の約束（hash）だけが入り、r は申し込みの後に1台へだけ渡る。招く側の口・控えの一覧に正しい数字は出ない。通知にも数字を書かない', async () => {
+  const { n, a } = await familyWith(0);
+  const inv = await a.page.createInvite();
+  const qr = decodeQr(inv.qrText);
+  const { r } = (await a.storage.get('meta', 'invites'))[qr.nonce];
+  assert.equal(qr.v, 3);
+  assert.equal(qr.c, await I.commitOf(r));
+  assert.ok(!JSON.stringify(qr).includes(r), '招待に r は入っていない');
+  const X = await newDevice(n, 'D');
+  assert.equal((await X.page.joinWithQr(inv.qrText)).code, '', '申し込んだ時は数字がまだ無い');
+  await settle(n);
+  const code = await digits(X);
+  assert.match(code, /^\d{3} \d{3}$/);
+  const plain = code.replace(' ', '');
+  for (const v of [await a.page.pendingJoins(), await st(a), a.results, X.results]) assert.ok(!JSON.stringify(v).includes(code) && !JSON.stringify(v).includes('"' + plain + '"'));
+  assert.deepEqual(X.results.filter((x) => x.kind === 'reveal').map((x) => [x.notification.title, x.notification.silent]), [['確認の数字が出ました', false]]);
+  // 申し込みに名前・誕生日は入っていない（控えにも無い）
+  const j = Object.values((await a.storage.get('meta', 'invites'))[qr.nonce].joins)[0];
+  assert.deepEqual([j.device.name, j.member], ['スマホ', undefined]);
+  await accept(n, a, X, j.id);
+  assert.ok((await a.page.members()).some((m) => m.name === 'D'), '名前は加わった後に届く');
+  assert.ok((await a.page.devices()).some((d) => d.name === 'Dのスマホ'));
+});
+
+await t('93 すり替え: 間に入る人は、本物の招待へ出す鍵を r を見る前に決めるしかない。r を見た後に数字が合う鍵を見つけても、2組目としては受け付けられず r も数字も替わらない', async () => {
+  const { n, a } = await familyWith(0);
+  const M = await newDevice(n, 'M'); await M.page.ensureSubscription({ ask: true });
+  const ms = await M.page._ensureSelf();
+  const real = await a.page.createInvite();
+  const qr = decodeQr(real.qrText);
+  // 加わる人 X には、M が自分の鍵と自分の r で作った偽の招待を渡す
+  const mEk = await I.generateEcdh(), mR = G.randomB64u(32), mNonce = G.randomB64u(16);
+  const fake = enc64({ ...qr, inviter: { ...qr.inviter, id: ms.deviceId, sub: ms.sub, vapid: ms.vapid, signPub: ms.signKey.pub }, ek: mEk.pub, nonce: mNonce, c: await I.commitOf(mR) });
+  const got = [];
+  M.pushIn = async (w) => { got.push(w); };
+  const X = await newDevice(n, 'D');
+  await X.page.joinWithQr(fake); await settle(n);
+  const xs = await X.page._ensureSelf();
+  const xEk = (await X.storage.get('meta', 'join')).myEk.pub;
+  assert.equal(got.length, 1, 'X の申し込みは M に届く');
+  const codeX = await I.sasCode({ qr: fake, joinPub: xEk, devId: xs.deviceId, signPub: xs.signKey.pub, r: mR }); // X の画面に出せる数字は、この時点で1つに決まっている
+  // M は1組だけ選んで本物へ申し込み、r を受け取る
+  const ek1 = await I.generateEcdh(), sign1 = await I.generateSignKey();
+  await a.pushIn(await craftJoin(qr, { id: 'mallory0', ek: ek1, sign: sign1, sub: ms.sub, vapid: ms.vapid })); await settle(n);
+  const w = got.find((x) => x.t === 'reveal');
+  const key = await I.deriveKey(ek1.priv, ek1.pub, qr.ek, qr.nonce, 'tsunagu join v3');
+  const r = (await P.openSigned({ groupId: qr.g, groupKey: key }, w)).envp.body.r;
+  assert.equal(await I.commitOf(r), qr.c);
+  const code1 = await I.sasCode({ qr: real.qrText, joinPub: ek1.pub, devId: 'mallory0', signPub: sign1.pub, r });
+  if (code1 === codeX) return; // 100 万分の1の当たり
+  // r を知った後なら数字が合う端末の id は探せる（数が小さい3桁だけ合わせて、探せる事を示す）。でも2組目は受け付けない
+  let id2 = null;
+  for (let i = 0; i < 20000 && !id2; i++) { const id = 'mal' + i.toString(36).padStart(6, '0'); if ((await I.sasCode({ qr: real.qrText, joinPub: ek1.pub, devId: id, signPub: sign1.pub, r })).slice(0, 3) === codeX.slice(0, 3)) id2 = id; }
+  assert.ok(id2, '後からなら合わせられる（だから順番が要）');
+  const m = n.log.length;
+  assert.equal((await a.sw.receive(await craftJoin(qr, { id: id2, ek: ek1, sign: sign1, sub: ms.sub, vapid: ms.vapid }))).others, true);
+  assert.equal(reveals(n, m).length, 0);
+  const [p] = await a.page.pendingJoins();
+  for (const left of [2, 1, 0]) assert.deepEqual(await a.page.acceptJoin(p.id, codeX), { ok: false, left }, 'X から聞いた数字では受け入れられない');
+  await settle(n);
+  assert.deepEqual(await a.page.pendingJoins(), []);
+  assert.equal((await a.page.devices()).length, 1, '端末は増えない');
+  // 偽の招待の側から r と welcome を続けて送っても、［はい］を押すまで何も当てない・何も出さない
+  const kx = await I.deriveKey(mEk.priv, mEk.pub, xEk, mNonce, 'tsunagu join v3'), kw = await I.deriveKey(mEk.priv, mEk.pub, xEk, mNonce, 'tsunagu welcome v3');
+  const env = (kind, body) => ({ v: 1, g: qr.g, from: ms.deviceId, seq: 0, hlc: H.format(T.ms, 0, ms.deviceId), kind, body, vec: {} });
+  const wire = async (k, kind, body) => (await P.toWire({ groupId: qr.g, groupKey: k }, env(kind, body), { sign: (x) => I.signText(ms.signKey, x), tag: { t: kind, n: mNonce } }))[0];
+  const m2 = n.log.length;
+  await X.pushIn(await wire(kx, 'reveal', { nonce: mNonce, r: mR }));
+  await X.pushIn(await wire(kw, 'welcome', { group: { groupId: qr.g, groupKey: G.generateGroup().groupKey }, events: [], members: [], devices: [], vec: {} })); await settle(n);
+  assert.deepEqual([(await st(X)).joining, await digits(X)], ['confirm', codeX], '［はい］を待つ間も数字は出たまま');
+  assert.equal(await grp(X), undefined);
+  assert.equal(n.log.slice(m2).filter((l) => l.from === 'D').length, 0);
+  const oldId = await X.id(), oldEp = X.sub.endpoint;
+  await X.page.cancelJoin();
+  assert.deepEqual([(await st(X)).joining, (await st(X)).joinReason], ['rejected', 'cancel']);
+  assert.equal(await X.storage.get('meta', 'welcomeHeld'), undefined);
+  assert.ok(n.goneEndpoints.has(oldEp), '渡した宛先はすぐ使えなくなる');
+  // 本物の招待で加わり直す時は、身元も替わる
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  assert.notEqual(await X.id(), oldId);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+  await sameState([a, X]);
+});
+
+await t('94 r を渡す相手は1つの招待で1組だけ: 鍵だけ・署名の鍵だけ・id だけを替えた物、断った後、頁とサービスワーカーが同時に受けた時も', async () => {
+  const { n, a } = await familyWith(0);
+  const M = await newDevice(n, 'M'); await M.page.ensureSubscription({ ask: true });
+  const { sub, vapid } = await M.page._ensureSelf();
+  const got = []; M.pushIn = async (w) => { if (w.t === 'reveal') got.push(w); };
+  const ek = [await I.generateEcdh(), await I.generateEcdh()], sign = [await I.generateSignKey(), await I.generateSignKey()];
+  const variants = [['aaaa1', 0, 0], ['aaaa1', 1, 0], ['aaaa1', 0, 1], ['bbbb2', 0, 0], ['bbbb2', 1, 1]];
+  for (const order of [variants, [...variants].reverse()]) {
+    got.length = 0;
+    const qr = decodeQr((await a.page.createInvite()).qrText);
+    const wires = await Promise.all(order.map(([id, e, g]) => craftJoin(qr, { id, ek: ek[e], sign: sign[g], sub, vapid })));
+    const rs = await Promise.all(wires.flatMap((w) => [a.sw.receive(w), a.page.receive(w)]));
+    for (const r of rs) await a.page.afterPush(r);
+    await settle(n);
+    const iv = (await a.storage.get('meta', 'invites'))[qr.nonce];
+    const [id, e, g] = order[0];
+    assert.deepEqual(iv.first, { id, ek: ek[e].pub, signPub: sign[g].pub });
+    assert.ok(got.length >= 1);
+    for (const w of got) { // 渡した物は全部、最初の1組の鍵でだけ開く
+      const open = async (k) => P.openSigned({ groupId: qr.g, groupKey: await I.deriveKey(k.priv, k.pub, qr.ek, qr.nonce, 'tsunagu join v3') }, w);
+      await open(ek[e]);
+      await assert.rejects(open(ek[1 - e]));
+    }
+    await a.page.rejectJoin((await a.page.pendingJoins())[0].id); await settle(n);
+    const k = got.length;
+    T.ms += 60000;
+    for (const w of wires) await a.pushIn(w);
+    await a.page.sync(); await settle(n);
+    assert.equal(got.length, k, '断った後は誰にも渡さない');
+    T.ms += 3 * 60000;
+  }
+});
+
+await t('95 受け入れ待ちの間の 100 通の申し込みで、控えは1件・返事は1通も出ない。先の人はそのまま加われる', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  const inv = await a.page.createInvite(), qr = decodeQr(inv.qrText);
+  await X.page.joinWithQr(inv.qrText); await settle(n);
+  const { sub, vapid } = await X.page._ensureSelf();
+  const m = n.log.length;
+  for (let i = 0; i < 100; i++) await a.pushIn(await craftJoin(qr, { id: 'flood' + i, ek: await I.generateEcdh(), sign: await I.generateSignKey(), sub, vapid }));
+  await a.page.sync(); await settle(n);
+  assert.equal(Object.keys((await a.storage.get('meta', 'invites'))[qr.nonce].joins).length, 1);
+  assert.equal(n.log.slice(m).filter((l) => l.from === 'A').length, 0);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+  await sameState([a, X]);
+});
+
+await t('96 打ち込む数字: 全角・空白まじりも受ける。6桁に足りない物は数えない。違えば残りの回数だけ返り、開き直しても数え直さない。3回で招待は無効・相手へ伝わる', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  let [p] = await a.page.pendingJoins();
+  assert.equal(p.left, 3);
+  for (const short of [undefined, '', '12345', '1234567', 'あいうえおか']) assert.deepEqual(await a.page.acceptJoin(p.id, short), { ok: false, left: 3, short: true });
+  const code = (await digits(X)).replace(' ', '');
+  const wrong = code === '000000' ? '000001' : '000000';
+  assert.deepEqual(await a.page.acceptJoin(p.id, wrong), { ok: false, left: 2 });
+  await a.page.onOpen(); await settle(n);
+  assert.equal((await a.page.pendingJoins())[0].left, 2);
+  const wide = [...code].map((c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join('');
+  assert.deepEqual(await a.page.acceptJoin(p.id, wide.slice(0, 3) + '　' + wide.slice(3)), { ok: true });
+  await settle(n); await sayYes(n, X);
+  await sameState([a, X]);
+  const Y = await newDevice(n, 'E');
+  await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  [p] = await a.page.pendingJoins();
+  const bad = (await digits(Y)).replace(' ', '') === '000000' ? '000001' : '000000';
+  // 同時に押しても回数は1回ずつ減る
+  const rs = await Promise.all([a.page.acceptJoin(p.id, bad), a.page.acceptJoin(p.id, bad), a.page.acceptJoin(p.id, bad)]);
+  assert.deepEqual(rs.map((r) => r.left).sort(), [0, 1, 2]);
+  await settle(n);
+  await assert.rejects(a.page.acceptJoin(p.id, await digits(Y) || '123456'), /受け入れられません/, '無効になった後は正しい数字でも通らない');
+  assert.deepEqual([(await st(Y)).joining, (await st(Y)).joinReason], ['rejected', 'code']);
+  assert.equal(await grp(Y), undefined);
+});
+
+await t('97 ［はい］の前: 組の鍵・予定・端末・受け取り済み・時計を当てず、1通も出さない（最初の参加・入り直し）。入り直しで自分が書いた予定も出ない', async () => {
+  for (const re of [false, true]) {
+    const { n, a } = await familyWith(1);
+    let X;
+    await a.page.saveEvent(ev('A の予定', 3)); await settle(n);
+    if (re) {
+      X = (await joinFamily(n, a, 'D', '#335577')).X;
+      await recreate(a, []); await settle(n);
+      await X.page.saveEvent(ev('X が書いた予定', 6)); await settle(n);
+      X.oldGroups.push(await grp(X));
+      await X.page.rejoinWithQr((await a.page.createInvite()).qrText);
+    } else {
+      X = await newDevice(n, 'D');
+      await X.page.joinWithQr((await a.page.createInvite()).qrText);
+    }
+    await settle(n);
+    const look = async () => JSON.stringify([await grp(X), await X.storage.getAll('events'), await X.storage.getAll('members'), await X.storage.getAll('devices'), await X.storage.getAll('outbox'), await X.storage.get('meta', 'vec'), await X.storage.get('meta', 'peers'), await X.storage.get('meta', 'lwPending')]);
+    const before = await look(), m = n.log.length;
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+    assert.equal((await st(X)).joining, 'confirm');
+    assert.equal(X.results.at(-1).notification.title, '参加の返事が届きました');
+    await X.page.onOpen(); await settle(n);
+    assert.equal(await look(), before, '当てていない');
+    assert.equal(n.log.slice(m).filter((l) => l.from === 'D').length, 0, '1通も出していない');
+    // 待っている間に招く側で足した予定も、［はい］の後で届く
+    await a.page.saveEvent(ev('待っている間の A の予定', 4)); await settle(n);
+    T.ms += 3 * 3600000;
+    await X.page.approveJoin(); await settle(n);
+    assert.equal((await a.page.events(dayStr(6), dayStr(6))).length + (await a.page.events(dayStr(5), dayStr(5))).filter((e) => e.title === 'X が書いた予定').length, 0 + (re ? 1 : 0));
+    await rounds(n, [a, X], 2);
+    await sameState([a, X]);
+    assert.equal(await X.page.isSetupDone(), true);
+    await assert.rejects(X.page.approveJoin(), /確かめられません/, '二度目は何もしない');
+  }
+});
+
+await t('98 期限: 受け入れの期限（20分）を過ぎたら r を渡さない・受け入れない。申し込みから 24 時間を過ぎたら［はい］を断り、置いてある物と鍵を消す', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  a.pageOpen = false;
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  assert.equal((await st(X)).joining, 'waiting', '招く側の頁が閉じている間は数字が出ない');
+  const [p] = await a.page.pendingJoins();
+  T.ms += 21 * 60000;
+  a.pageOpen = true;
+  const m = n.log.length;
+  await a.page.onOpen(); await settle(n);
+  assert.equal(reveals(n, m).length, 0);
+  await assert.rejects(a.page.acceptJoin(p.id, '000000'), /受け入れられません/);
+  // 開き直した頁が期限の内なら、数字が出る
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+  T.ms += 24 * 3600000 + 1000;
+  await assert.rejects(X.page.approveJoin(), /期限/);
+  assert.equal((await st(X)).joining, 'expired');
+  assert.equal(await X.storage.get('meta', 'welcomeHeld'), undefined);
+  assert.equal((await X.storage.get('meta', 'join')).myEk, undefined);
+  assert.equal(await grp(X), undefined);
+});
+
+await t('99 r が落ちた・招く側の頁が閉じていた時: 加わる側の送り直しか、招く側が開いた時に数字が出る。違う r は受けない（招待と食い違えば止める）', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  X.dropIncoming = true;
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  X.dropIncoming = false; X.dropped = [];
+  assert.equal((await st(X)).joining, 'waiting');
+  T.ms += 65000;
+  await X.page.sync(); await settle(n);
+  assert.equal((await st(X)).joining, 'code');
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+  const Y = await newDevice(n, 'E');
+  a.pageOpen = false;
+  const inv = await a.page.createInvite(), qr = decodeQr(inv.qrText);
+  await Y.page.joinWithQr(inv.qrText); await settle(n);
+  a.pageOpen = true;
+  await a.page.onOpen(); await settle(n);
+  assert.equal((await st(Y)).joining, 'code');
+  // 招く側の鍵で署名された、約束と違う r（招待と食い違う）
+  const Z = await newDevice(n, 'F');
+  const inv2 = await a.page.createInvite();
+  await a.storage.update('meta', 'invites', (all) => { all[decodeQr(inv2.qrText).nonce].r = G.randomB64u(32); return all; });
+  await Z.page.joinWithQr(inv2.qrText); await settle(n);
+  assert.deepEqual([(await st(Z)).joining, (await st(Z)).joinReason, await digits(Z)], ['rejected', 'commit', null]);
+  assert.ok(qr);
+});
+
+await t('100 前の版: v2 の招待は読まない。残っている v2 の招待と途中の参加は、頁を開く前（サービスワーカー）でも受けず、開いた時に閉じる', async () => {
+  const { n, a } = await familyWith(0);
+  const inv = await a.page.createInvite(), qr = decodeQr(inv.qrText);
+  const X = await newDevice(n, 'D');
+  const { c, ...rest } = qr;
+  await assert.rejects(X.page.joinWithQr(enc64({ ...rest, v: 2 })), /招く側のむす日が古い版/);
+  await assert.rejects(X.page.joinWithQr(enc64({ ...qr, v: 4 })), /この端末のむす日が古い版/);
+  await assert.rejects(X.page.joinWithQr(enc64(rest)), /読み取れません/);
+  await X.page.joinWithQr(inv.qrText); await settle(n);
+  await a.storage.update('meta', 'invites', (all) => { const { r, first, ...old } = all[qr.nonce]; all[qr.nonce] = old; return all; });
+  await X.storage.update('meta', 'join', ({ c: _c, qr: _q, ...j }) => ({ ...j, code: '123 456' }));
+  const Y = await newDevice(n, 'E'); await Y.page.ensureSubscription({ ask: true });
+  const ys = await Y.page._ensureSelf();
+  assert.equal((await a.sw.receive(await craftJoin(qr, { id: 'yyyy1', ek: await I.generateEcdh(), sign: ys.signKey, sub: ys.sub, vapid: ys.vapid }))).ignored, 'oldinvite');
+  await a.page.onOpen(); await X.page.onOpen(); await settle(n);
+  assert.deepEqual(await a.page.pendingJoins(), []);
+  assert.equal((await st(X)).joining, 'expired');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+  await sameState([a, X]);
+});
+
+await t('101 ［はい］の後の各書き込みで落ちても、開き直せば続きから加わり、名前と予定がそろう（最初の参加・入り直し）', async () => {
+  for (const re of [false, true]) {
+    for (let k = 0, done = false; !done; k++) {
+      const { n, a } = await familyWith(0);
+      let X;
+      if (re) {
+        X = (await joinFamily(n, a, 'D', '#335577')).X;
+        await recreate(a, []); await settle(n);
+        await X.page.saveEvent(ev('X が書いた予定', 6)); await settle(n);
+        X.oldGroups.push(await grp(X));
+        await X.page.rejoinWithQr((await a.page.createInvite()).qrText);
+      } else {
+        X = await newDevice(n, 'D');
+        await X.page.joinWithQr((await a.page.createInvite()).qrText);
+      }
+      await settle(n);
+      await a.page.saveEvent(ev('A の予定', 3)); await settle(n);
+      await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+      let c = 0;
+      X.fault = () => c++ === k;
+      await X.page.approveJoin().catch(() => {});
+      await settle(n);
+      done = X.fault !== null; X.fault = null; // k 回目の書き込みが無かった＝全部試した
+      T.ms += 6 * 60000;
+      await X.page.onOpen(); await settle(n);
+      assert.equal(await sayYes(n, X), k === 0, `${k}: 押し直しが要るのは、押した印を書く前に落ちた時だけ`);
+      await rounds(n, [a, X], 2);
+      assert.equal((await st(X)).joining, null, `${re ? '入り直し' : '最初'}・${k} 回目で落ちた後`);
+      assert.equal(await X.page.isSetupDone(), true);
+      assert.equal(await X.storage.get('meta', 'welcomeHeld'), undefined);
+      assert.ok((await a.page.members()).some((m) => m.name === 'D'), `${k}: 名前が届く`);
+      if (re) assert.equal((await a.page.events('2026-01-01', '2028-12-31')).filter((e) => e.title === 'X が書いた予定').length, 1, `${k}: 持ち越し`);
+      await sameState([a, X]);
+      if (k > 80) throw new Error('終わらない');
+    }
+  }
+});
+
+await t('102 2台だけのグループ: ［はい］が遅れても、招く側の宛先の作り直しの後に互いに届く。断られた後に自分のグループを作る時は身元を替える', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  const vp = (await a.page._ensureSelf()).vapid.pub;
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+  T.ms += 23.9 * 3600000;
+  await a.page.onOpen(); await settle(n);
+  assert.equal((await a.page._ensureSelf()).vapid.pub, vp, '［はい］を待つ間は替えない');
+  await X.page.approveJoin(); await settle(n);
+  assert.notEqual((await a.page._ensureSelf()).vapid.pub, vp);
+  await X.page.saveEvent(ev('X から', 4)); await a.page.saveEvent(ev('A から', 5)); await settle(n);
+  await sameState([a, X]);
+  const Y = await newDevice(n, 'E');
+  await Y.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await a.page.rejectJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  const id = await Y.id();
+  await Y.page.completeSetup({ name: 'E', color: '#445566' });
+  assert.notEqual(await Y.id(), id);
+  await joinFamily(n, Y, 'F', '#2d7a35');
+});
+
+await t('103 前に読んだ別の招待の相手は、加わった後の端末の一覧にも送り先にも残らない（やめた・断られた・期限切れ・数字待ちのまま読み直した）', async () => {
+  for (const how of ['やめた', '断られた', '期限切れ', '読み直した']) {
+    const { n, a } = await familyWith(0);
+    const M = await createFamily(n, 'M', '#000000');              // 別のグループの招待を先に読む
+    const X = await newDevice(n, 'D');
+    await X.page.joinWithQr((await M.page.createInvite()).qrText); await settle(n);
+    if (how === 'やめた') { await accept(n, M, X, (await M.page.pendingJoins())[0].id, { yes: false }); await X.page.cancelJoin(); }
+    if (how === '断られた') { await M.page.rejectJoin((await M.page.pendingJoins())[0].id); await settle(n); }
+    if (how === '期限切れ') { T.ms += 25 * 3600000; await X.page.onOpen(); await settle(n); }
+    await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+    await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+    assert.deepEqual((await X.storage.getAll('devices')).map((d) => d.id).sort(), [await a.id(), await X.id()].sort(), how);
+    assert.ok(!Object.keys((await X.storage.get('meta', 'peers')) || {}).includes(await M.id()));
+    const m = n.log.length;
+    await X.page.saveEvent(ev('本物のグループの予定', 4)); await settle(n);
+    assert.equal(n.log.slice(m).filter((l) => l.to === 'M').length, 0, how + ': M へ送らない');
+    await sameState([a, X]);
+  }
+});
+
+await t('104 前の版の申し込みは、開いた時の片付けより前に画面が読んでも、出さない・受け入れない・数字も出さない', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  const inv = await a.page.createInvite(), { nonce } = decodeQr(inv.qrText);
+  await X.page.joinWithQr(inv.qrText); await settle(n);
+  const [p] = await a.page.pendingJoins();
+  const code = await digits(X);
+  await a.storage.update('meta', 'invites', (all) => { const { r, first, ...old } = all[nonce]; all[nonce] = old; return all; });
+  await X.storage.update('meta', 'join', ({ c, qr, ...j }) => j);
+  assert.deepEqual(await a.page.pendingJoins(), []);
+  await assert.rejects(a.page.acceptJoin(p.id, code), /受け入れられません/);
+  assert.equal((await a.page.devices()).length, 1);
+  assert.deepEqual([(await st(X)).joining, await digits(X)], ['expired', null]);
+});
+
+await t('105 受け入れの各書き込みで招く側が落ちても、開き直せば続きをして、加わる側は加われる（読み直した端末の前の記録も外れる）', async () => {
+  for (let k = 0, done = false; !done; k++) {
+    const { n, a } = await familyWith(1);
+    const X = await newDevice(n, 'D');
+    await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+    await acceptButLose(n, a, X);
+    await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+    const [p] = await a.page.pendingJoins(), code = await digits(X);
+    let c = 0;
+    a.fault = () => c++ === k;
+    await a.page.acceptJoin(p.id, code).catch(() => {});
+    await settle(n);
+    done = a.fault !== null; a.fault = null;
+    T.ms += 2 * 60000;
+    await a.page.onOpen(); await settle(n);
+    if ((await a.page.pendingJoins()).length) { assert.equal(k, 0, '受け入れを書く前に落ちた時だけ、もう一度打つ'); await a.page.acceptJoin(p.id, code); await settle(n); }
+    assert.equal((await st(X)).joining, 'confirm', `${k} 回目で落ちた後に返事が届く`);
+    await sayYes(n, X);
+    await rounds(n, [a, X], 2);
+    assert.equal((await a.page.devices()).length, 3, `${k}: 一覧に二重に残らない`);
+    await sameState([a, X]);
+    if (k > 80) throw new Error('終わらない');
+  }
+});
+
+await t('106 別の招待への断りが確かめの途中で遅れても、読み直した新しい申し込みは断られない。待っている間に宛先や名前が替わっても、新しい方で加わる', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  X.dropIncoming = true;
+  await a.page.rejectJoin((await a.page.pendingJoins())[0].id); await settle(n);
+  X.dropIncoming = false;
+  const [late] = X.dropped.splice(0);
+  const pz = pauseAt(X, (op, s, k) => op === 'update' && s === 'meta' && k === 'join');
+  const slow = X.sw.receive(late);
+  await pz.hit;
+  const qr = (await a.page.createInvite()).qrText;
+  const again = X.page.joinWithQr(qr);
+  while (((await X.storage.get('meta', 'join')) || {}).nonce !== decodeQr(qr).nonce) await ticks(1);
+  pz.resume(); await slow; await again; await settle(n);
+  assert.equal((await st(X)).joining, 'code');
+  // 待っている間に購読が失効して宛先が替わった・名前を直した
+  await X.page.saveMember({ name: '直した名前', color: '#8a5a12', isMe: true });
+  n.routes.delete(X.sub.endpoint); n.goneEndpoints.add(X.sub.endpoint); X.sub = null;
+  T.ms += 2 * 60000;
+  await X.page.onOpen(); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id);
+  assert.equal((await st(X)).joining, null);
+  assert.ok((await a.page.members()).some((m) => m.name === '直した名前' && m.color === '#8a5a12'));
+  await sameState([a, X]);
+});
+
+await t('107 1台目が加わった直後（宛先の作り直しの途中）に次の招待を作っても、その QR で加われる', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D'), Y = await newDevice(n, 'E');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+  let go; a.subscribeGate = new Promise((r) => { go = r; });
+  const yes = X.page.approveJoin();
+  await ticks(); await ticks();
+  const inv = a.page.createInvite();
+  await ticks();
+  a.subscribeGate = null; go();
+  const qr = (await inv).qrText; await yes; await settle(n);
+  await Y.page.joinWithQr(qr); await settle(n);
+  await accept(n, a, Y, (await a.page.pendingJoins())[0].id);
+  await sameState([a, X, Y]);
+});
+
+await t('108 通知を受け取れない端末は、申し込む前に断る（入り直しではグループも予定もそのまま）。数字が出ないまま期限を過ぎたら、待たせず期限切れにする', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  X.subscribed = false;
+  const m = n.log.length;
+  await assert.rejects(X.page.joinWithQr((await a.page.createInvite()).qrText), (e) => e.code === 'no-notify' && /通知を許可/.test(e.message));
+  assert.deepEqual([(await st(X)).joining, n.log.length], [null, m]);
+  X.subscribed = true;
+  await joinFamily(n, a, 'E', '#2d7a35').then(async ({ X: Y }) => {
+    await recreate(a, []); await settle(n);
+    const g = await grp(Y);
+    Y.subscribed = false;
+    await assert.rejects(Y.page.rejoinWithQr((await a.page.createInvite()).qrText), /通知を許可/);
+    assert.deepEqual(await grp(Y), g);
+    Y.subscribed = true;
+  });
+  a.pageOpen = false;                                             // 招く側が開かないまま
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  T.ms += 19 * 60000;
+  assert.equal((await st(X)).joining, 'waiting');
+  T.ms += 2 * 60000;
+  assert.equal((await st(X)).joining, 'expired');
+  await X.page.onOpen(); await settle(n);
+  assert.equal((await X.storage.get('meta', 'join')).myEk, undefined);
+  a.pageOpen = true;
+});
+
+await t('109 受け入れた相手が加わるのをやめても、招く側は「届かなくなった」と言わない', async () => {
+  const { n, a } = await familyWith(0);
+  const X = await newDevice(n, 'D');
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  await accept(n, a, X, (await a.page.pendingJoins())[0].id, { yes: false });
+  await X.page.cancelJoin();
+  for (let i = 0; i < 3; i++) { T.ms += 7 * 3600000; await a.page.sync({ force: true }); await settle(n); }
+  assert.equal((await st(a)).maybeStranded, false);
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

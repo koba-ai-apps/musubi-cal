@@ -5,6 +5,7 @@ import {
   buildJoinStatusCard,
   buildPickSelfContent,
   el,
+  isJoiningInProgress,
   makeSwitchRow,
   note,
   renderInviteContent,
@@ -16,31 +17,43 @@ import {
   THEME_PREVIEW,
   VIEW_ORDER,
 } from './kit.js';
+import { buildHelperGuideCard } from './panels.js';
 
 const NEED_PICK_SELF_KEY = 'tsunagu.needPickSelf';
+const HELPER_DOWNLOAD_URL = 'https://github.com/koba-ai-apps/musubi-cal/releases/latest/download/musubi-helper-windows-x64.exe';
 
-export function renderSetup({ root, store, settings, members, applyTheme, onDone }) {
+export function renderSetup({ root, store, settings, members, syncStatus, applyTheme, onDone }) {
   const me = members.find((m) => m.isMe) || members[0] || { id: null, name: '', color: '#b4472f', isMe: true, hasDevice: true, birthday: null };
+  const initJoining = (syncStatus && syncStatus.joining) || null;
+  const resumeJoin = initJoining !== null;
 
   const st = {
-    step: 0,
-    mode: 'create', // 'create' | 'join'
+    step: resumeJoin ? 3 : 0,
+    mode: resumeJoin ? 'join' : 'create', // 'create' | 'join'
     name: me.name || '',
     color: me.color || '#b4472f',
     invite: null,
     pendingJoins: [],
-    joinCollided: false,
-    acceptedName: null,
+    joinOthers: false,
+    accepted: false,
     inviteErr: '',
     inviteClosed: false,
     joinRefused: null,
-    joinReason: null,
+    joinReason: (syncStatus && syncStatus.joinReason) || null,
     inviteBusy: false,
+    codeDrafts: {},
+    codeFeedback: {},
     joinInput: '',
-    joinCode: null,
-    joining: null,
-    wasWaitingJoin: false,
+    joinCode: (syncStatus && syncStatus.joinCode) || null,
+    joining: initJoining,
+    wasWaitingJoin: isJoiningInProgress(initJoining),
     joinedOk: false,
+    joinActionBusy: false,
+    noRoute: false,
+    helperStatus: null,
+    helperChecking: false,
+    helperDownloadStarted: false,
+    helperJustConnected: false,
     usedTempProfile: false,
     pickMemberStage: false,
     pickMembers: [],
@@ -62,6 +75,8 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
   let disposed = false;
   let joinRefs = null;
+  let inviteHost = null;
+  let lastHelperRecheckAt = 0;
   const unsubs = [];
 
   function stopCamera() {
@@ -82,11 +97,67 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
   function cleanup() {
     disposed = true;
     joinRefs = null;
+    inviteHost = null;
     stopCamera();
     unsubs.splice(0).forEach((fn) => {
       try { if (typeof fn === 'function') fn(); } catch (_) {}
     });
   }
+
+  function fallbackHelperStatus() {
+    const isWin = /Win/i.test(navigator.userAgent || '') || /Win/i.test(navigator.platform || '');
+    return {
+      route: 'none',
+      needed: true,
+      windows: isWin,
+      downloadUrl: isWin ? HELPER_DOWNLOAD_URL : '',
+    };
+  }
+
+  async function checkSetupHelper({ recheck = false } = {}) {
+    if (st.helperChecking) return;
+    st.helperChecking = true;
+    if (!disposed) draw();
+    try {
+      const res = typeof store.helperStatus === 'function'
+        ? await store.helperStatus({ recheck: !!recheck })
+        : fallbackHelperStatus();
+      if (disposed) return;
+      st.helperStatus = res || fallbackHelperStatus();
+      if (st.helperStatus.route === 'pc') {
+        st.helperJustConnected = true;
+        st.helperDownloadStarted = false;
+        st.noRoute = false;
+        st.err = '';
+        note(STR.helper.connectedToast);
+      } else if (!st.helperStatus.needed && st.noRoute) {
+        st.helperStatus = fallbackHelperStatus();
+      }
+    } catch (_) {
+      if (!st.helperStatus) st.helperStatus = fallbackHelperStatus();
+    } finally {
+      st.helperChecking = false;
+      if (!disposed) draw();
+    }
+  }
+
+  function maybeRecheckSetupHelper() {
+    if (disposed || st.step !== 3 || st.mode !== 'join' || isJoiningInProgress(st.joining)) return;
+    if (!st.noRoute && !st.helperDownloadStarted) return;
+    const now = Date.now();
+    if (now - lastHelperRecheckAt < 2000) return;
+    lastHelperRecheckAt = now;
+    checkSetupHelper({ recheck: true });
+  }
+
+  const onVisChange = () => { if (!document.hidden) maybeRecheckSetupHelper(); };
+  const onWinFocus = () => { maybeRecheckSetupHelper(); };
+  document.addEventListener('visibilitychange', onVisChange);
+  window.addEventListener('focus', onWinFocus);
+  unsubs.push(() => {
+    document.removeEventListener('visibilitychange', onVisChange);
+    window.removeEventListener('focus', onWinFocus);
+  });
 
   async function refreshInviteState({ createIfMissing = false } = {}) {
     try {
@@ -95,15 +166,10 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         typeof store.pendingJoins === 'function' ? store.pendingJoins() : Promise.resolve([]),
       ]);
       if (disposed) return;
-      st.joinCollided = !!(ss && ss.joinCollided);
+      st.joinOthers = !!(ss && ss.joinOthers);
       st.joinRefused = (ss && ss.joinRefused) || null;
       st.pendingJoins = Array.isArray(pj) ? pj : [];
-      if (st.joinCollided) {
-        st.invite = null;
-        st.inviteErr = '';
-        st.inviteClosed = false;
-      }
-      if (createIfMissing && !st.joinCollided && !st.invite && !st.inviteErr && !st.inviteClosed && !st.inviteBusy) {
+      if (createIfMissing && !st.invite && !st.inviteErr && !st.inviteClosed && !st.inviteBusy) {
         try {
           st.invite = await store.createInvite({ reuse: true }); // 画面を開き直しただけなら同じ QR
           st.inviteErr = '';
@@ -122,33 +188,146 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     }
   }
 
+  function paintInvite(container) {
+    if (!container || disposed) return;
+    renderInviteContent({
+      container,
+      invite: st.invite,
+      pendingJoins: st.pendingJoins,
+      joinOthers: st.joinOthers,
+      joinRefused: st.joinRefused,
+      accepted: st.accepted,
+      inviteErr: st.inviteErr,
+      inviteClosed: st.inviteClosed,
+      busy: st.inviteBusy,
+      codeDrafts: st.codeDrafts,
+      codeFeedback: st.codeFeedback,
+      qrSize: 220,
+      onReissue: async () => {
+        if (st.inviteBusy) return;
+        st.inviteBusy = true;
+        st.inviteErr = '';
+        paintInvite(container);
+        try {
+          st.invite = await store.createInvite();
+          st.accepted = false;
+          st.inviteClosed = false;
+          st.inviteErr = '';
+          st.codeDrafts = {};
+          st.codeFeedback = {};
+          await refreshInviteState();
+        } catch (err) {
+          st.invite = null;
+          st.accepted = false;
+          st.inviteClosed = false;
+          const msg = (err && err.message) || STR.setup.inviteCreateErr;
+          st.inviteErr = msg;
+          note(msg);
+        } finally {
+          st.inviteBusy = false;
+          paintInvite(container);
+        }
+      },
+      onAccept: async (req, digits, inputEl) => {
+        if (st.inviteBusy) return;
+        st.inviteBusy = true;
+        paintInvite(container);
+        let focusInput = false;
+        try {
+          const res = await store.acceptJoin(req.id, digits);
+          if (disposed) return;
+          if (res && res.ok === false) {
+            if (res.left === 0) {
+              st.invite = null;
+              st.inviteClosed = 'code-failed';
+              delete st.codeDrafts[req.id];
+              delete st.codeFeedback[req.id];
+              await refreshInviteState();
+            } else {
+              st.codeFeedback[req.id] = { left: res.left, short: !!res.short };
+              focusInput = true;
+              if (!res.short) await refreshInviteState();
+            }
+          } else {
+            delete st.codeDrafts[req.id];
+            delete st.codeFeedback[req.id];
+            st.invite = null;
+            st.inviteClosed = true;
+            st.inviteErr = '';
+            st.accepted = true;
+            note(STR.setup.inviteAcceptedToast);
+            await refreshInviteState();
+          }
+        } catch (err) {
+          note((err && err.message) || STR.setup.inviteActionErr);
+          await refreshInviteState();
+        } finally {
+          st.inviteBusy = false;
+          paintInvite(container);
+          if (focusInput && inputEl && inputEl.isConnected) {
+            try { inputEl.focus(); } catch (_) {}
+          }
+        }
+      },
+      onReject: async (req) => {
+        if (st.inviteBusy) return;
+        st.inviteBusy = true;
+        paintInvite(container);
+        try {
+          await store.rejectJoin(req.id);
+          delete st.codeDrafts[req.id];
+          delete st.codeFeedback[req.id];
+          st.invite = null;
+          st.inviteClosed = 'rejected';
+          note(STR.setup.inviteRejectedToast);
+          await refreshInviteState();
+        } catch (err) {
+          note((err && err.message) || STR.setup.inviteActionErr);
+          await refreshInviteState();
+        } finally {
+          st.inviteBusy = false;
+          paintInvite(container);
+        }
+      },
+    });
+  }
+
   async function refreshJoinState() {
     const ss = typeof store.syncStatus === 'function' ? await store.syncStatus() : {};
-    if (disposed) return false;
-    const nextJoining = (ss && ss.joining) || null;
+    if (disposed) return { advanced: false, changed: false };
+    const ended = !!ss && (ss.joining === 'rejected' || ss.joining === 'expired');
+    if (!ended) st.hideEnded = false;
+    const nextJoining = (st.hideEnded ? null : ss && ss.joining) || null; // ［もう一度 QR を読み取る］を押した後は、前の断りを出さない
+    const nextCode = (ss && ss.joinCode) || null;
+    const nextReason = (ss && ss.joinReason) || null;
+    const changed = nextJoining !== st.joining || nextCode !== st.joinCode || nextReason !== st.joinReason;
     st.joining = nextJoining;
-    st.joinReason = (ss && ss.joinReason) || null;
-    if (nextJoining === 'waiting') {
+    st.joinCode = nextCode;
+    st.joinReason = nextReason;
+    if (isJoiningInProgress(nextJoining)) {
       st.wasWaitingJoin = true;
+      st.noRoute = false;
     }
     if (st.step === 3 && st.mode === 'join' && st.wasWaitingJoin && nextJoining === null) {
       st.wasWaitingJoin = false;
       st.joinedOk = true;
+      st.joinActionBusy = false;
       stopCamera();
       note(STR.setup.joinAcceptedToast);
       const latest = typeof store.members === 'function' ? await store.members().catch(() => []) : [];
-      if (disposed) return true;
+      if (disposed) return { advanced: true, changed: true };
       if (Array.isArray(latest) && latest.some((m) => !m.isMe)) {
         st.pickMemberStage = true;
         st.pickMembers = latest;
         st.step = 3;
       } else {
+        try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
         st.step = 4;
       }
       draw();
-      return true;
+      return { advanced: true, changed: true };
     }
-    return false;
+    return { advanced: false, changed };
   }
 
   function paintJoinStatus(host) {
@@ -158,7 +337,7 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       joinCode: st.joinCode,
       joining: st.joining,
       joinReason: st.joinReason,
-      showConfirmLater: true,
+      busy: st.joinActionBusy,
       onRetry: () => {
         stopCamera();
         st.joinCode = null;
@@ -166,21 +345,66 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
         st.joining = null;
         st.joinReason = null;
         st.wasWaitingJoin = false;
+        st.hideEnded = true;
+        st.noRoute = false;
         st.err = '';
         draw();
       },
-      onConfirmLater: async () => {
-        stopCamera();
+      onApprove: async () => {
+        if (st.joinActionBusy) return;
+        st.joinActionBusy = true;
+        st.wasWaitingJoin = true;
+        paintJoinStatus(host);
         try { localStorage.setItem(NEED_PICK_SELF_KEY, '1'); } catch (_) {}
-        if (typeof store.confirmJoin === 'function') {
-          await store.confirmJoin();
+        try {
+          await store.approveJoin();
+          if (st.joinedOk || disposed) return;
+          const { advanced } = await refreshJoinState();
+          if (!advanced && !st.joinedOk && !disposed) {
+            st.joinActionBusy = false;
+            draw();
+          }
+        } catch (err) {
+          note((err && err.message) || STR.setup.joinApproveErr);
+          const { advanced } = await refreshJoinState();
+          if (!advanced && !st.joinedOk && st.joining !== null) {
+            try { localStorage.removeItem(NEED_PICK_SELF_KEY); } catch (_) {}
+          }
+          st.joinActionBusy = false;
+          if (!advanced && !st.joinedOk && !disposed) draw();
         }
-        note(STR.setup.joinConfirmedLaterToast);
-        st.step = 4;
-        draw();
+      },
+      onCancel: async () => {
+        if (st.joinActionBusy) return;
+        st.joinActionBusy = true;
+        paintJoinStatus(host);
+        try {
+          await store.cancelJoin();
+          await refreshJoinState();
+        } catch (err) {
+          note((err && err.message) || STR.setup.joinCancelErr);
+          await refreshJoinState();
+        } finally {
+          st.joinActionBusy = false;
+          if (!disposed) draw();
+        }
       },
     });
     if (statusCard) host.appendChild(statusCard);
+  }
+
+  async function onJoinStoreEvent() {
+    if (disposed || st.step !== 3 || st.mode !== 'join' || st.pickMemberStage) return;
+    const { advanced, changed } = await refreshJoinState();
+    if (advanced || !changed || disposed) return;
+    if (isJoiningInProgress(st.joining)) {
+      stopCamera();
+      draw();
+    } else if ((st.cameraActive || st.cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
+      paintJoinStatus(joinRefs.statusHost);
+    } else {
+      draw();
+    }
   }
 
   if (typeof store.on === 'function') {
@@ -188,23 +412,28 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       if (disposed) return;
       if (st.step === 3 && st.mode === 'create') {
         await refreshInviteState();
-        if (!disposed) draw();
+        if (!disposed) {
+          if (inviteHost && inviteHost.isConnected) paintInvite(inviteHost);
+          else draw();
+        }
       }
     }));
     unsubs.push(store.on('sync', async () => {
       if (disposed) return;
       if (st.step === 3 && st.mode === 'create') {
         await refreshInviteState();
-        if (!disposed) draw();
-      } else if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
-        const advanced = await refreshJoinState();
-        if (!advanced && !disposed) {
-          if ((st.cameraActive || st.cameraStarting) && joinRefs && joinRefs.statusHost && joinRefs.statusHost.isConnected) {
-            paintJoinStatus(joinRefs.statusHost);
-          } else {
-            draw();
-          }
+        if (!disposed) {
+          if (inviteHost && inviteHost.isConnected) paintInvite(inviteHost);
+          else draw();
         }
+      } else if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
+        await onJoinStoreEvent();
+      }
+    }));
+    unsubs.push(store.on('change', async () => {
+      if (disposed) return;
+      if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
+        await onJoinStoreEvent();
       }
     }));
   }
@@ -217,24 +446,33 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       return;
     }
     try {
-      const res = await store.joinWithQr(trimmed);
-      st.joinCode = res && res.code ? res.code : null;
+      await store.joinWithQr(trimmed);
+      st.hideEnded = false;
+      st.noRoute = false;
+      st.helperJustConnected = false;
       st.wasWaitingJoin = true;
       st.err = '';
-      const advanced = await refreshJoinState();
-      if (!advanced && !disposed) draw();
+      const { advanced } = await refreshJoinState();
+      if (!advanced && !disposed) {
+        if (isJoiningInProgress(st.joining)) stopCamera();
+        draw();
+      }
     } catch (err) {
       const msg = (err && err.message) || STR.setup.joinErrFailed;
       st.err = msg;
       note(msg);
+      if (err && err.code === 'no-route') {
+        st.noRoute = true;
+        st.helperJustConnected = false;
+        await checkSetupHelper({ recheck: false });
+        return;
+      }
       if (!disposed) draw();
     }
   }
 
   /** カメラで読み取れない時の案内の字（招待コードの欄がある間は、そちらへ案内する） */
   const noScanText = () => (INVITE_BY_TEXT ? STR.setup.joinCameraUnavailable : STR.setup.joinNoScan);
-  /** 参加の申し込みが済んでいる（断られた・期限切れは済んでいない） */
-  const joinApplied = () => st.joining !== 'rejected' && st.joining !== 'expired' && !!(st.joinCode || st.joining === 'waiting');
   const canScan = () => 'BarcodeDetector' in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 
   async function startCamera(videoEl) {
@@ -302,11 +540,12 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       await refreshInviteState({ createIfMissing: true });
       if (disposed) return;
     } else if (st.step === 3 && st.mode === 'join' && !st.pickMemberStage) {
-      const advanced = await refreshJoinState();
+      const { advanced } = await refreshJoinState();
       if (advanced || disposed) return;
     }
 
     joinRefs = null;
+    inviteHost = null;
     root.textContent = '';
 
     const shell = el('div', 'setup-shell');
@@ -314,7 +553,8 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
     // 上部バー（戻る・ステップ名）
     const top = el('div', 'setup-top');
-    if (st.step > 0 && st.step < 6 && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
+    const hideBack = st.step === 3 && st.mode === 'join' && (st.pickMemberStage || isJoiningInProgress(st.joining));
+    if (st.step > 0 && st.step < 6 && !hideBack) {
       const backBtn = el('button', 'panel-close', `‹ ${STR.back}`);
       backBtn.type = 'button';
       backBtn.onclick = () => {
@@ -431,80 +671,9 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     } else if (st.step === 3 && st.mode === 'create') {
       body.appendChild(el('h1', 'setup-h1', STR.setup.inviteTitle));
       const invBox = el('div', 'invite-stack');
-      renderInviteContent({
-        container: invBox,
-        invite: st.invite,
-        pendingJoins: st.pendingJoins,
-        joinCollided: st.joinCollided,
-        joinRefused: st.joinRefused,
-        acceptedName: st.acceptedName,
-        inviteErr: st.inviteErr,
-        inviteClosed: st.inviteClosed,
-        busy: st.inviteBusy,
-        qrSize: 220,
-        onReissue: async () => {
-          if (st.inviteBusy) return;
-          st.inviteBusy = true;
-          st.inviteErr = '';
-          draw();
-          try {
-            st.invite = await store.createInvite();
-            st.acceptedName = null;
-            st.inviteClosed = false;
-            st.inviteErr = '';
-            await refreshInviteState();
-          } catch (err) {
-            st.invite = null;
-            st.acceptedName = null;
-            st.inviteClosed = false;
-            const msg = (err && err.message) || STR.setup.inviteCreateErr;
-            st.inviteErr = msg;
-            note(msg);
-          } finally {
-            st.inviteBusy = false;
-            if (!disposed) draw();
-          }
-        },
-        onAccept: async (req) => {
-          if (st.inviteBusy) return;
-          st.inviteBusy = true;
-          draw();
-          try {
-            await store.acceptJoin(req.id);
-            st.invite = null;
-            st.inviteClosed = true;
-            st.inviteErr = '';
-            st.acceptedName = req.memberName || req.deviceName || '';
-            note(STR.setup.inviteAcceptedToast);
-            await refreshInviteState();
-          } catch (err) {
-            note((err && err.message) || STR.setup.inviteActionErr);
-            await refreshInviteState();
-          } finally {
-            st.inviteBusy = false;
-            if (!disposed) draw();
-          }
-        },
-        onReject: async (req) => {
-          if (st.inviteBusy) return;
-          st.inviteBusy = true;
-          draw();
-          try {
-            await store.rejectJoin(req.id);
-            st.invite = null;
-            st.inviteClosed = 'rejected';
-            note(STR.setup.inviteRejectedToast);
-            await refreshInviteState();
-          } catch (err) {
-            note((err && err.message) || STR.setup.inviteActionErr);
-            await refreshInviteState();
-          } finally {
-            st.inviteBusy = false;
-            if (!disposed) draw();
-          }
-        },
-      });
       body.appendChild(invBox);
+      inviteHost = invBox;
+      paintInvite(invBox);
     } else if (st.step === 3 && st.mode === 'join' && st.pickMemberStage) {
       body.appendChild(el('h1', 'setup-h1', STR.setup.pickSelfTitle));
       const picker = buildPickSelfContent({
@@ -556,74 +725,99 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
       });
       body.appendChild(picker);
     } else if (st.step === 3 && st.mode === 'join') {
-      body.appendChild(el('h1', 'setup-h1', STR.setup.joinTitle));
+      const inProgress = isJoiningInProgress(st.joining);
+      body.appendChild(el('h1', 'setup-h1', inProgress ? STR.setup.joinProgressTitle : STR.setup.joinTitle));
 
       const statusHost = el('div', 'join-status-host');
       paintJoinStatus(statusHost);
       body.appendChild(statusHost);
 
-      const camFrame = el('div', 'camera-frame');
-      const video = document.createElement('video');
-      video.playsInline = true;
-      video.muted = true;
-      camFrame.appendChild(video);
-      camFrame.appendChild(el('div', 'camera-reticle'));
-      // 招待コードの欄が無い時、読み取れない端末には案内と戻り道を出す（カメラの枠とボタンは出さない）
-      const noScan = !INVITE_BY_TEXT && !canScan();
-      const denied = st.cameraDenied && !noScan;
-      const deniedEl = denied ? buildCameraDeniedCard() : null;
-      if (deniedEl) body.appendChild(deniedEl);
-      camFrame.hidden = denied;
-      if (!noScan) body.appendChild(camFrame);
+      if (inProgress) {
+        stopCamera();
+        joinRefs = { statusHost };
+      } else {
+        if (st.noRoute || st.helperJustConnected) {
+          const helperCard = buildHelperGuideCard({
+            status: st.helperStatus,
+            checking: st.helperChecking,
+            justConnected: st.helperJustConnected,
+            downloadStarted: st.helperDownloadStarted,
+            showLater: false,
+            onDownload: () => {
+              st.helperDownloadStarted = true;
+              draw();
+            },
+            onRecheck: () => checkSetupHelper({ recheck: true }),
+            onCloseConnected: () => {
+              st.helperJustConnected = false;
+              draw();
+            },
+          });
+          if (helperCard) body.appendChild(helperCard);
+        }
 
-      const camBtn = el('button', 'kit-btn', st.cameraActive ? STR.setup.joinCameraStop : (denied ? STR.setup.cameraRetry : STR.setup.joinCameraStart));
-      camBtn.type = 'button';
-      camBtn.onclick = () => {
-        if (st.cameraActive) stopCamera();
-        else startCamera(video);
-      };
-      if (!noScan) body.appendChild(camBtn);
+        const camFrame = el('div', 'camera-frame');
+        const video = document.createElement('video');
+        video.playsInline = true;
+        video.muted = true;
+        camFrame.appendChild(video);
+        camFrame.appendChild(el('div', 'camera-reticle'));
+        // 読み取れない端末には案内だけを出す（使えないカメラの枠とボタンは出さない）
+        const noScan = !canScan();
+        const denied = st.cameraDenied && !noScan;
+        const deniedEl = denied ? buildCameraDeniedCard() : null;
+        if (deniedEl) body.appendChild(deniedEl);
+        camFrame.hidden = denied;
+        if (!noScan) body.appendChild(camFrame);
 
-      const camMsgEl = el('p', 'kit-row-sub', noScan ? noScanText() : (st.cameraMsg || STR.setup.joinCameraHint));
-      camMsgEl.hidden = denied;
-      body.appendChild(camMsgEl);
-      // 参加の申し込みが済むまでは「次へ進む」の代わりに戻り道を出す
-      if (!joinApplied()) {
+        const camBtn = el('button', 'kit-btn', st.cameraActive ? STR.setup.joinCameraStop : (denied ? STR.setup.cameraRetry : STR.setup.joinCameraStart));
+        camBtn.type = 'button';
+        camBtn.onclick = () => {
+          if (st.cameraActive) stopCamera();
+          else startCamera(video);
+        };
+        if (!noScan) body.appendChild(camBtn);
+
+        const camMsgEl = el('p', 'kit-row-sub', noScan ? noScanText() : (st.cameraMsg || STR.setup.joinCameraHint));
+        camMsgEl.hidden = denied;
+        body.appendChild(camMsgEl);
+
+        joinRefs = { statusHost, videoEl: video, camBtn, camMsgEl, deniedEl };
+
+        const pasteField = el('div', 'form-field');
+        pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
+        pasteField.appendChild(el('p', 'kit-row-sub join-paste-hint', STR.setup.joinPasteHint));
+        const inp = el('input', 'kit-input');
+        inp.type = 'text';
+        inp.value = st.joinInput;
+        inp.placeholder = STR.setup.joinPastePlaceholder;
+        inp.addEventListener('input', () => { st.joinInput = inp.value; st.err = ''; });
+        pasteField.appendChild(inp);
+
+        const parseBtn = el('button', 'kit-btn', STR.setup.joinPasteBtn);
+        parseBtn.type = 'button';
+        parseBtn.onclick = () => {
+          stopCamera();
+          handleJoinCodeSubmit(st.joinInput);
+        };
+        pasteField.appendChild(parseBtn);
+        if (INVITE_BY_TEXT) body.appendChild(pasteField);
+
         const choiceBtn = el('button', 'kit-btn', STR.setup.joinBackToChoice);
         choiceBtn.type = 'button';
         choiceBtn.onclick = () => {
           stopCamera();
           st.cameraMsg = '';
           st.cameraDenied = false;
+          st.noRoute = false;
           st.err = '';
           st.step = 2;
           draw();
         };
         body.appendChild(choiceBtn);
+
+        if (st.err && !st.noRoute) body.appendChild(el('div', 'form-err', st.err));
       }
-
-      joinRefs = { statusHost, videoEl: video, camBtn, camMsgEl, deniedEl };
-
-      const pasteField = el('div', 'form-field');
-      pasteField.appendChild(el('label', 'form-label', STR.setup.joinPasteLabel));
-      pasteField.appendChild(el('p', 'kit-row-sub join-paste-hint', STR.setup.joinPasteHint));
-      const inp = el('input', 'kit-input');
-      inp.type = 'text';
-      inp.value = st.joinInput;
-      inp.placeholder = STR.setup.joinPastePlaceholder;
-      inp.addEventListener('input', () => { st.joinInput = inp.value; st.err = ''; });
-      pasteField.appendChild(inp);
-
-      const parseBtn = el('button', 'kit-btn', STR.setup.joinPasteBtn);
-      parseBtn.type = 'button';
-      parseBtn.onclick = () => {
-        stopCamera();
-        handleJoinCodeSubmit(st.joinInput);
-      };
-      pasteField.appendChild(parseBtn);
-      if (INVITE_BY_TEXT) body.appendChild(pasteField);
-
-      if (st.err) body.appendChild(el('div', 'form-err', st.err));
     } else if (st.step === 4) {
       const isAndroid = /Android/i.test(navigator.userAgent || '');
       body.appendChild(el('h1', 'setup-h1', STR.setup.notifyTitle));
@@ -730,9 +924,9 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
 
     // フッターボタン
     const foot = el('div', 'setup-foot');
-    // 加わる画面では、参加の申し込みが済むまで「次へ進む」を出さない（加わらないまま1人のグループができる）
-    const cannotJoin = st.step === 3 && st.mode === 'join' && !joinApplied();
-    if (st.step !== 2 && !cannotJoin && !(st.step === 3 && st.mode === 'join' && st.pickMemberStage)) {
+    // 加わる画面では、加わり終わる（joining が null になって自動で先へ進む）まで「次へ進む」を出さない
+    const isJoinStep = st.step === 3 && st.mode === 'join';
+    if (st.step !== 2 && !isJoinStep) {
       const primary = el('button', 'setup-primary-btn');
       primary.type = 'button';
       if (st.step === 0) primary.textContent = STR.setup.btnStart;
@@ -760,15 +954,6 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
             birthday: me.birthday || null,
           });
           st.step = 2;
-          draw();
-          return;
-        }
-        if (st.step === 3 && st.mode === 'join' && (st.joinCode || st.joining === 'waiting')) {
-          try { localStorage.setItem(NEED_PICK_SELF_KEY, '1'); } catch (_) {}
-          if (typeof store.confirmJoin === 'function') {
-            await store.confirmJoin();
-          }
-          st.step = 4;
           draw();
           return;
         }
@@ -868,5 +1053,23 @@ export function renderSetup({ root, store, settings, members, applyTheme, onDone
     root.appendChild(shell);
   }
 
-  draw();
+  if (syncStatus === undefined && typeof store.syncStatus === 'function') {
+    store.syncStatus().then((ss) => {
+      if (disposed) return;
+      const j = (ss && ss.joining) || null;
+      if (j !== null && st.step === 0) {
+        st.step = 3;
+        st.mode = 'join';
+        st.joining = j;
+        st.joinCode = (ss && ss.joinCode) || null;
+        st.joinReason = (ss && ss.joinReason) || null;
+        st.wasWaitingJoin = isJoiningInProgress(j);
+      }
+      draw();
+    }).catch(() => {
+      if (!disposed) draw();
+    });
+  } else {
+    draw();
+  }
 }

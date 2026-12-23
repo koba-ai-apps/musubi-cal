@@ -620,6 +620,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-color: transparent;
   color: var(--muted);
 }
+.kit-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 
 .kit-input, .kit-select, .kit-textarea {
   width: 100%;
@@ -3194,12 +3198,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: color-mix(in srgb, var(--bad-text) 10%, var(--card));
 }
 
-/* QR 表示・参加申し込み承認・重なり警告・待ち表示 */
+/* QR 表示・数字入力受け入れ・ほかの端末注意・一致表示・待ち表示 */
 .invite-stack {
   display: flex;
   flex-direction: column;
   gap: 12px;
   width: 100%;
+}
+.invite-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+.invite-slot:empty {
+  display: none;
 }
 .invite-qr-block {
   display: flex;
@@ -3349,13 +3362,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   height: auto;
 }
 .qr-code-num {
-  font-size: 32px;
+  font-size: clamp(28px, 8vw, 36px);
   font-weight: 700;
-  letter-spacing: 5px;
+  letter-spacing: 0.14em;
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, "BIZ UDGothic", monospace;
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   line-height: 1.2;
   text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .join-req-card {
   background: var(--card);
@@ -3374,28 +3390,78 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--fg);
   overflow-wrap: anywhere;
 }
-.join-req-code-box {
+.join-req-input-box {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--pad);
-  border: 1px solid var(--line);
+  gap: 6px;
+  width: 100%;
 }
 .join-req-code-label {
-  font-size: calc(13px * var(--z));
+  font-size: calc(13.5px * var(--z));
   font-weight: 700;
   color: var(--muted);
 }
-.join-req-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.join-req-actions .kit-btn {
+.join-code-input {
   width: 100%;
+  min-height: 56px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 2px solid var(--control-line);
+  background: var(--card);
+  color: var(--fg);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, "BIZ UDGothic", monospace;
+  font-size: clamp(22px, 6.5vw, 30px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.join-code-input:focus {
+  border-color: var(--accent);
+}
+.join-code-input.is-error {
+  border-color: var(--bad-text);
+}
+.join-code-err {
+  font-size: calc(14px * var(--z));
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--bad-text);
+  overflow-wrap: anywhere;
+}
+.join-req-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.join-req-actions .kit-btn.primary {
+  flex: 2 1 176px;
+  white-space: normal;
+  text-align: center;
+}
+.join-req-actions .kit-btn.danger-sm {
+  flex: 1 1 88px;
+  white-space: normal;
+  text-align: center;
+}
+.join-others-card {
+  background: color-mix(in srgb, var(--warn) 11%, var(--card));
+  border: 1.5px solid var(--warn);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  font-size: calc(13.5px * var(--z));
+  line-height: 1.45;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.join-others-card .ico-svg {
+  color: var(--warn);
+  margin-top: 2px;
 }
 .join-warn-card {
   background: color-mix(in srgb, var(--bad-text) 10%, var(--card));
@@ -3420,47 +3486,127 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .join-warn-head .ico-svg {
   margin-top: 2px;
 }
-.join-done-card {
+.join-matched-card {
   background: color-mix(in srgb, var(--good) 12%, var(--card));
-  border: 1.5px solid var(--good);
+  border: 2px solid var(--good);
   border-radius: 14px;
-  padding: 12px 14px;
+  padding: 18px 16px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 8px;
-  color: var(--fg);
-  font-size: calc(15px * var(--z));
-  font-weight: 700;
+  text-align: center;
   width: 100%;
 }
-.join-done-card .ico-svg {
+.join-matched-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   color: var(--good);
+}
+.join-matched-title {
+  font-size: clamp(24px, 7vw, 32px);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--fg);
+}
+.join-matched-sub {
+  margin: 0;
+  font-size: calc(13.5px * var(--z));
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .join-wait-card {
   background: var(--card);
   border: 1.5px solid var(--control-line);
   border-radius: 14px;
-  padding: 14px;
+  padding: 16px 14px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
   width: 100%;
 }
+.join-wait-card.is-confirm {
+  border-color: var(--accent);
+  border-width: 2px;
+}
 .join-wait-row {
   display: flex;
   align-items: flex-start;
+  justify-content: center;
   gap: 8px;
   width: 100%;
 }
 .join-wait-row .sync-dot {
-  margin-top: 6px;
+  margin-top: 7px;
 }
-.join-wait-text {
+.join-wait-title {
+  font-size: calc(16px * var(--z));
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.join-wait-sub {
+  margin: 0;
+  font-size: calc(13.5px * var(--z));
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.join-code-guide {
+  margin: 0;
   font-size: calc(14px * var(--z));
   line-height: 1.55;
   color: var(--fg);
+  text-align: center;
   overflow-wrap: anywhere;
+  width: 100%;
+}
+.join-confirm-question {
+  margin: 4px 0 0;
+  font-size: calc(16px * var(--z));
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--fg);
+  text-align: center;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.join-confirm-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--card));
+  border: 1px solid var(--warn);
+  font-size: calc(13px * var(--z));
+  line-height: 1.45;
+  color: var(--fg);
+  text-align: center;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.join-confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+}
+.join-confirm-actions .kit-btn {
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+.join-cancel-btn {
+  min-height: 44px;
+  padding: 6px 14px;
+  font-size: calc(14px * var(--z));
 }
 .setup-note-box {
   margin: 0;

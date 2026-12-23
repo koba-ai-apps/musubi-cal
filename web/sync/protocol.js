@@ -1,7 +1,8 @@
 // protocol.js - 送る中身の形（封筒）と、大きい中身の分割（part）。
 // 封筒（平文 JSON）: { v:1, g, from, seq, hlc, kind, body, vec, sup? }
-//   kind: 'ev' | 'mem' | 'dev' | 'join' | 'welcome' | 'reject' | 'snap' | 'part' | 'ping' | 'close'
+//   kind: 'ev' | 'mem' | 'dev' | 'join' | 'reveal' | 'welcome' | 'reject' | 'snap' | 'part' | 'ping' | 'close'
 //   reject（版 3.1）: 招く側が加わる側へ「断った（または申し込みが重なって招待を無効にした）」を伝える。join と同じ一時の鍵で包む
+//   reveal（招待 v3）: 招く側が、最初の申し込みを受けた後で、確認コードの元の乱数 r を渡す { nonce, r }。join と同じ一時の鍵で包む
 //   close（版 4）: 家族を作り直した端末が、古い身元・古い組の鍵で古い家族へ「作り直しました・入り直してください」を伝える { lost: [deviceId], at }。
 //     受けた端末は、中身も署名も元のまま（sealPresigned で包み直して）ほかの端末へ1回だけ回す。古い版は知らない kind として捨てる
 //   sup（約束への足し）: この変更が置き換えた古い seq の一覧（控えをまとめた時、受け側が「飛んだ番号」を待ち続けないため）
@@ -17,7 +18,7 @@ import { b64u, unb64u, MAX_PLAINTEXT } from './push-crypto.js';
 import { seal, open, randomB64u } from './group-crypto.js';
 
 export const VERSION = 1;
-export const KINDS = ['ev', 'mem', 'dev', 'join', 'welcome', 'reject', 'snap', 'part', 'ping', 'close'];
+export const KINDS = ['ev', 'mem', 'dev', 'join', 'reveal', 'welcome', 'reject', 'snap', 'part', 'ping', 'close'];
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const PART_EXPIRE_MS = 3 * 24 * 3600 * 1000;
