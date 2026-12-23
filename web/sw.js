@@ -15,6 +15,7 @@ const engine = createEngine({ storage: createIdbStorage(), lock });
 
 const FALLBACK = { title: '予定表を同期しました', body: '', tag: 'tsunagu-sync', silent: true };
 // 通知の小さなアイコン（白一色の PNG・test/make-icons.mjs が作る）。付けないと Chrome のマークで出る（アプリの委任でも Chrome は vector のアイコンを読めない）
+const ICON = new URL('icons/icon-192.png', self.registration.scope).href; // 付けないと、Chrome が住所の頭文字（K）の丸を出す。アプリの委任では、アプリの側で外す
 const BADGE = new URL('icons/badge-96.png', self.registration.scope).href;
 
 async function handlePush(event) {
@@ -28,7 +29,7 @@ async function handlePush(event) {
     console.error('push の処理で例外', e);
   }
   // どの道でも、通知は必ず出す
-  const opts = { body: note.body || '', tag: note.tag, silent: !!note.silent, badge: BADGE, data: { url: './' } };
+  const opts = { body: note.body || '', tag: note.tag, silent: !!note.silent, badge: BADGE, icon: ICON, data: { url: './' } };
   try {
     await self.registration.showNotification(note.title, opts);
   } catch (e) {

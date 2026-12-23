@@ -902,7 +902,7 @@ async function boot() {
       function drawSyncPop() {
         pop.textContent = '';
         const s = state.syncStatus || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
-        const pres = syncStatusPresentation(s);
+        const pres = steadyPresentation();
 
         const head = el('div', 'sync-pop-head');
         const dot = el('span', `sync-lamp-dot is-${pres.tone}`);
@@ -1413,9 +1413,28 @@ async function boot() {
       return changed;
     }
 
+    // 送る・受けるが短い間に何度も続く間（開いた直後など）は、ランプを黄色のまま動かさない。落ち着いて3秒たってから、結果の色にする
+    const LAMP_SETTLE_MS = 3000;
+    const LAMP_RECHECK_MS = 10000; // 黄色のまま知らせが来ない時は、状態を読み直す（知らせの取りこぼし）
+    const clock = () => performance.now(); // 端末の時計が直されても戻らない時計
+    let lampBusyAt = -Infinity;
+    let lampTimer = null;
+    const lampLater = (fn, ms) => { clearTimeout(lampTimer); lampTimer = setTimeout(() => { lampTimer = null; fn(); }, ms); };
+    function steadyPresentation() {
+      const pres = syncStatusPresentation(state.syncStatus);
+      if (pres.tone === 'sending') {
+        lampBusyAt = clock();
+        lampLater(async () => { try { state.syncStatus = await store.syncStatus(); } catch (_) {} renderSyncBar(); }, LAMP_RECHECK_MS);
+        return pres;
+      }
+      const left = lampBusyAt + LAMP_SETTLE_MS - clock();
+      if (left <= 0 || pres.tone === 'warn') { clearTimeout(lampTimer); lampTimer = null; return pres; }
+      lampLater(renderSyncBar, left + 20);
+      return { ...pres, tone: 'sending', text: STR.sync.checking };
+    }
+
     function renderSyncBar() {
-      const s = state.syncStatus || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
-      const pres = syncStatusPresentation(s);
+      const pres = steadyPresentation();
       syncLampDot.className = `sync-lamp-dot is-${pres.tone}`;
       syncLampBtn.dataset.syncTone = pres.tone;
       syncLampBtn.setAttribute('aria-label', STR.sync.lampAria(pres.text));

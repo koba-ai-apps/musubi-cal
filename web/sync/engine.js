@@ -15,7 +15,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.13';
+export const APP_VERSION = '1.0.14';
 export const BUILD_DATE = '2026-12-23';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -49,7 +49,8 @@ const KEY_JOIN = 'tsunagu join v3';
 const KEY_WELCOME = 'tsunagu welcome v3';
 const STRANDED_AFTER = 12 * 3600 * 1000; // 届かない（410・404）端末を「取り残された見込み」に数えるまでの間（招待の後の VAPID の作り直しで一時的に届かないだけの端末を数えない）
 const FAMILY_LOCK = 'tsunagu-family'; // 頁とサービスワーカーで、受け取り（receive）と作り直し・入り直しの段を順番にする鍵の名前
-const TOMB_KEEP = 30 * DAY_MS;        // 予定の消した印を蔵から消すまでの最短（消した時刻から。家族の端末全部の受け取りが確かめられても、これより前は消さない）
+const STALE_ENVELOPE = 65 * DAY_MS;   // これより前に作られた予定・写しの包みは受けない（正しい物は、控えの期限 28 日＋配達の期限 28 日の中で届く。残りは時計のずれの分）。消した印を残す期間より短くする
+const TOMB_KEEP = 75 * DAY_MS;        // 予定の消した印を蔵から消すまでの最短（消した時刻から。家族の端末全部の受け取りが確かめられても、これより前は消さない）
 const SILENT_DROP = 90 * DAY_MS;      // 家族のほかの端末から届き続けているのに、この間何も届かない端末は家族から外す（removeDevice と同じ）
 
 /** env.lock が無い時の鍵（同じ engine の中だけで順番にする。頁と sw の間は env.lock＝navigator.locks で） */
@@ -303,7 +304,7 @@ export function createEngine(env) {
       const { conflict, lw, gc, author, ...r } = rec;
       return r;
     }
-    const { lw, ...r } = rec;
+    const { lw, addedBy, ...r } = rec;
     return r;
   }
   /** 予定の削除の印だけの形（題・メモなどの中身を出さない）。全部の写しの消した印と、自分だけの予定 */
@@ -1024,6 +1025,14 @@ export function createEngine(env) {
     if (r && r.kind === 'close' && r.closeFirst) {
       return { title: 'グループが作り直されました', body: `${r.byName || 'メンバー'}さんの端末でグループが作り直されました。開いて「入り直す」を押してください（予定は消えません）`, tag: 'tsunagu-family', silent: false };
     }
+    if (r && r.newDevices) {
+      const { count, byName } = r.newDevices;
+      return {
+        title: '新しい端末がグループに加わりました',
+        body: `${byName ? `${byName}さんの端末からの招待です。` : count > 1 ? `${count}台です。` : ''}心当たりが無い時は「設定 › メンバーと端末」で確かめてください`,
+        tag: 'tsunagu-device', silent: false,
+      };
+    }
     const n = r && r.notice;
     if (!n) return syncNote;
     const settings = await getSettings();
@@ -1050,12 +1059,15 @@ export function createEngine(env) {
       return processEnvelope(inner);
     }
     if (envp.kind === 'join' || envp.kind === 'reveal' || envp.kind === 'welcome' || envp.kind === 'reject' || envp.kind === 'close') return ign('channel'); // 組の鍵の包みでは受けない（close は分けずに送る物）
+    // 古すぎる包みは受けない（消した印を片付けた後に、消した予定が戻らない）
+    if ((envp.kind === 'ev' || envp.kind === 'snap') && now() - H.parse(envp.hlc).p > STALE_ENVELOPE) return ign('stale');
     const hl = H.receive(null, envp.hlc, now());
     await hlcBump(envp.hlc);
     const out = { ok: true, from: envp.from, kind: envp.kind, changed: false, clamped: hl.clamped };
     await touchPeer(envp);
     const b = envp.body;
     // 保留していた先の時刻の記録が、時刻が追いついていれば先に受ける（サービスワーカーは時計で動けないので、何か届いた時に）
+    const known = new Set((await st.getAll('devices')).map((d) => d.id));
     if (await releaseHeld()) out.changed = true;
 
     if (envp.kind === 'ev') {
@@ -1084,6 +1096,9 @@ export function createEngine(env) {
         if (pe.relayed) { for (const k of Object.keys(pe.relayed)) if (!lost || !hasOwn(lost, k)) delete pe.relayed[k]; if (!Object.keys(pe.relayed).length) delete pe.relayed; }
       });
     }
+    // 知らない端末が増えた: 必ず知らせる（設定で通知を切っていても）。名前は、送り手が自分で書いて署名した時だけ出す
+    const added = devicesActive(await st.getAll('devices')).filter((d) => !known.has(d.id));
+    if (added.length) out.newDevices = { count: added.length, byName: added.length === 1 && added[0].addedBy ? await closerName(added[0].addedBy) : '' };
     if (envp.seq > 0) await markReceived(envp.from, [envp.seq, ...(Array.isArray(envp.sup) ? envp.sup : [])]);
     await noteConfirmed(envp.from);
     return out;
@@ -1176,6 +1191,8 @@ export function createEngine(env) {
       return { changed: false, clamped };
     }
     const far = H.isFarFuture(rec.hlc, t);
+    // 本人の署名も無く、書いた端末と送ってきた端末が違う: 招いた端末の名乗りは確かめられないので載せない
+    if (from && from !== rec.id && rec.dev !== from && !rec.ssig) rec.invitedBy = null;
     if (rec.removed) {
       const r = await st.update('devices', rec.id, (cur) => {
         if (!cur) return rec;
@@ -1192,7 +1209,12 @@ export function createEngine(env) {
     const mayChange = (cur) => !cur || (!cur.removed && (from === rec.id || (relayOk && cur.signPub === rec.signPub)));
     if (!mayChange(cur0)) return { changed: false, clamped };
     if (far) { await holdRecord('devices', rec, from); return { changed: false, held: true, clamped }; }
-    const res = await st.update('devices', rec.id, (cur) => (!mayChange(cur) || (cur && H.compare(cur.hlc, rec.hlc) >= 0) ? undefined : rec));
+    const res = await st.update('devices', rec.id, (cur) => {
+      if (!mayChange(cur) || (cur && H.compare(cur.hlc, rec.hlc) >= 0)) return undefined;
+      // 手元だけの欄 addedBy＝この端末をグループに加えた端末（最初の記録を自分で書いて、自分の署名で送ってきた端末）。本人の名乗り（invitedBy）では替わらない
+      const by = cur ? cur.addedBy : from && from !== rec.id && rec.dev === from ? from : null;
+      return by ? { ...rec, addedBy: by } : rec;
+    });
     if (res.changed && res.old && res.old.sub && rec.sub && res.old.sub.endpoint !== rec.sub.endpoint) {
       await peerUpd(rec.id, (pe) => { delete pe.unreachable; });
     }
@@ -2953,7 +2975,7 @@ export function createEngine(env) {
       const u = peers[d.id] && peers[d.id].unreachable;
       const out = {
         id: d.id, name: d.name, memberId: d.memberId, kind: d.kind, lastSeen: iso(seen), isThis,
-        invitedBy: typeof d.invitedBy === 'string' ? d.invitedBy : null, // 招いた端末の名乗り（最初の端末・分からない時は null）
+        invitedBy: d.addedBy || (typeof d.invitedBy === 'string' ? d.invitedBy : null), // 招いた端末の名乗り（最初の端末・分からない時は null）
         invitedAt: typeof d.invitedAt === 'string' ? d.invitedAt : null,
       };
       if (u && d.sub && u.endpoint === d.sub.endpoint) out.unreachable = true;

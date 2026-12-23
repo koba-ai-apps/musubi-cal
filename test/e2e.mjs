@@ -1246,6 +1246,44 @@ try {
     assert.deepEqual(await p.evaluate(() => window.__inv), [[{ reuse: true }]]);
   });
 
+  await t('接続のランプ: 送る・受けるが続く間は黄色のまま動かず、落ち着いてから結果の色になる。注意（赤）はすぐ出る', async () => {
+    const c = await browser.newContext({ viewport: { width: 1180, height: 820 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.addInitScript(() => { // 同期の知らせ（sync）を手で起こせるように、受け口を控える
+      let store;
+      const cbs = [];
+      window.__emitSync = (x) => cbs.forEach((cb) => cb(x));
+      Object.defineProperty(window, 'Store', { configurable: true, get: () => store, set: (v) => {
+        const on = v.on;
+        v.on = (type, cb) => { if (type === 'sync') { cbs.push(cb); return () => {}; } return on(type, cb); };
+        store = v;
+      } });
+    });
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await p.evaluate(() => {
+      window.__tones = [];
+      const btn = document.querySelector('.sync-lamp-btn');
+      new MutationObserver(() => { const v = btn.dataset.syncTone; if (window.__tones.at(-1) !== v) window.__tones.push(v); }).observe(btn, { attributes: true });
+      window.__st = { state: 'ok', pendingCount: 0, joining: null, lastReceivedAt: new Date().toISOString() };
+      window.Store.syncStatus = async () => window.__st;
+    });
+    const set = (patch) => p.evaluate(async (x) => { Object.assign(window.__st, x); window.__emitSync(window.__st); }, patch);
+    for (let i = 0; i < 6; i++) { await set({ state: 'sending' }); await p.waitForTimeout(150); await set({ state: i % 2 ? 'offline' : 'ok' }); await p.waitForTimeout(250); }
+    await set({ state: 'ok' });
+    assert.equal((await p.evaluate(() => window.__tones)).filter((x) => x !== 'sending').length <= 1, true, '途中で色が替わらない');
+    assert.equal(await p.evaluate(() => document.querySelector('.sync-lamp-btn').dataset.syncTone), 'sending');
+    await p.waitForFunction(() => document.querySelector('.sync-lamp-btn').dataset.syncTone === 'ok', null, { timeout: 5000 });
+    await set({ state: 'sending' });
+    await set({ state: 'ok', familyClosed: { byName: 'ママ', at: new Date().toISOString() } });
+    await p.waitForFunction(() => document.querySelector('.sync-lamp-btn').dataset.syncTone === 'warn', null, { timeout: 1000 });
+  });
+
   await t('断りの文（加わる側）: 訳ごとに分かれる。QR が作り直された・外した端末の時は「招いた人が断った」と言わない', async () => {
     const want = [
       [null, /招いた人が参加を断りました/],

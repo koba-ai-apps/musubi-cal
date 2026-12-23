@@ -79,6 +79,7 @@ export const STR = {
     statusTitle: '同期の状態',
     lampAria: (text) => `同期の状態: ${text}`,
     ok: (rel) => (rel ? `メンバーの端末とつながっています（最終受信 ${rel}）` : 'メンバーの端末とつながっています'),
+    checking: 'メンバーの端末との接続を確認中…',
     sending: (n) => (n > 0 ? `メンバーの端末へ送信中…（残り ${n}件）` : 'メンバーの端末へ送信中…'),
     offline: (n) => (n > 0 ? `オフライン（未送信 ${n}件・つながったら届きます）` : 'オフライン（つながったら同期します）'),
     joiningWaiting: '確認の数字を待っています',
@@ -564,7 +565,7 @@ export const STR = {
 
     secBackup: 'バックアップ',
     exportRow: 'ファイルに書き出す',
-    exportRowSub: '予定を1つのファイルに保存します',
+    exportRowSub: '予定を1つのファイルに保存します。「自分だけ」の予定も入り、開けば誰でも読めるので、置き場所に気を付けてください',
     exportDone: '予定を書き出しました',
     importRow: 'ファイルから読み込む',
     importRowSub: '書き出したファイルから予定を取り込みます',

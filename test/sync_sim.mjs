@@ -619,8 +619,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.13', buildDate: '2026-12-23' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.13', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.14', buildDate: '2026-12-23' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.14', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2183,23 +2183,23 @@ await t('53 全部の写し（snap）に、相手がもう受け取った消し�
   await sameState([a, b, c]);
 });
 
-await t('54 消した印の掃除: 家族の端末全部の受け取り済みが届き、消してから 30 日たった印だけ消す。届いていない端末がいる間は消さない。90 日届かない端末は外し、外した端末は数えない', async () => {
+await t('54 消した印の掃除: 家族の端末全部の受け取り済みが届き、消してから 75 日たった印だけ消す。届いていない端末がいる間は消さない。90 日届かない端末は外し、外した端末は数えない', async () => {
   const { net: n, A: a, B: b, C: c } = await threeFamily();
   const round = async () => { T.ms += 11 * 60000; for (const d of [a, b, c, a, b, c]) { await d.page.sync({ force: true }); await settle(n); } };
   const e1 = await a.page.saveEvent(ev('みんな受け取る', 40)); await settle(n);
   await a.page.deleteEvent(e1.id); await settle(n);
   await round();
-  T.ms += 29 * DAY; await round();
+  T.ms += 74 * DAY; await round();
   for (const d of [a, b, c]) assert.ok(await d.storage.get('events', e1.id), `${d.name}: 29 日では消さない`);
   T.ms += 2 * DAY; await round(); await round();
-  for (const d of [a, b, c]) assert.equal(await d.storage.get('events', e1.id), undefined, `${d.name}: 全員が受け取り 30 日たった印は消えた`);
-  // C が切れている間に消した印は、30 日たっても消さない
+  for (const d of [a, b, c]) assert.equal(await d.storage.get('events', e1.id), undefined, `${d.name}: 全員が受け取り 75 日たった印は消えた`);
+  // C が切れている間に消した印は、75 日たっても消さない
   c.dropIncoming = true; c.pageOpen = false; c.netDown = true;
   const e3 = await b.page.saveEvent(ev('C の不在中に消す', 41)); await settle(n);
   await b.page.deleteEvent(e3.id); await settle(n);
   const roundAB = async () => { T.ms += 11 * 60000; for (const d of [a, b, a, b]) { await d.page.sync({ force: true }); await settle(n); } };
   await roundAB();
-  T.ms += 31 * DAY; await roundAB();
+  T.ms += 76 * DAY; await roundAB();
   for (const d of [a, b]) assert.ok(await d.storage.get('events', e3.id), `${d.name}: C の受け取りが無い間は消さない`);
   assert.equal((await a.page.devices()).length, 3, 'まだ C は外さない（31 日）');
   // C から 90 日を超えて何も届かない（A・B どうしは届き合っている）→ C を外し、残りの受け取りで掃除
@@ -4468,6 +4468,57 @@ await t('109 受け入れた相手が加わるのをやめても、招く側は�
   await X.page.cancelJoin();
   for (let i = 0; i < 3; i++) { T.ms += 7 * 3600000; await a.page.sync({ force: true }); await settle(n); }
   assert.equal((await st(a)).maybeStranded, false);
+});
+
+await t('110 新しい端末が加わると、ほかの端末に普通の通知が出る（予定の通知を切っていても）。招いた端末は、署名で確かめた送り手で出す＝名乗りでは替わらない。宛先の作り直しでは鳴らない', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  await b.page.setSettings({ notify: { familyChange: false } });
+  const heard = (d) => d.results.filter((r) => r.newDevices).map((r) => r.notification);
+  assert.equal(heard(b).length, 1, 'C が加わった時の1回');
+  const { X } = await joinFamily(n, a, 'D', '#335577');
+  await rounds(n, [a, b, c, X], 2);
+  assert.equal(heard(b).length, 2);
+  assert.equal(heard(c).length, 1);
+  assert.equal(heard(b)[1].silent, false);
+  assert.match(heard(b)[1].body, /^Aさんの端末からの招待です。/);
+  assert.equal(heard(a).length + heard(X).length, 0, '招いた端末・加わった端末には出ない');
+  // B が手先の端末を、A が招いた事にして足す
+  const bId = await b.id(), aId = await a.id(), ps = await I.generateSignKey(), bs = await b.page._ensureSelf();
+  await forgeTo(n, b, c, 'dev', { id: 'puppet1', memberId: 'm-x', name: '手先', kind: 'pc', sub: bs.sub, vapid: bs.vapid, signPub: ps.pub, removed: false, hlc: H.format(T.ms, 0, bId), dev: bId, invitedBy: aId, invitedAt: new Date(T.ms).toISOString() });
+  assert.equal(heard(c).length, 2);
+  assert.match(heard(c)[1].body, /^Bさんの端末からの招待です。/);
+  assert.equal((await c.page.devices()).find((d) => d.id === 'puppet1').invitedBy, bId);
+  // 書いた端末を偽った時は、名前を出さない
+  await forgeTo(n, b, c, 'dev', { id: 'puppet2', memberId: 'm-x', name: '手先2', kind: 'pc', sub: bs.sub, vapid: bs.vapid, signPub: ps.pub, removed: false, hlc: H.format(T.ms, 0, aId), dev: aId, invitedBy: aId });
+  assert.doesNotMatch(heard(c)[2].body, /招待です/);
+  assert.equal((await c.page.devices()).find((d) => d.id === 'puppet2').invitedBy, null, '一覧にも偽の名前を出さない');
+  // addedBy は手元だけの欄（ほかの端末へ送らない）
+  assert.ok((await c.storage.get('devices', 'puppet1')).addedBy);
+  const { X: Y } = await joinFamily(n, c, 'E', '#2d7a35');
+  assert.equal((await Y.storage.get('devices', 'puppet1')).addedBy, undefined);
+});
+
+await t('111 消した予定は、昔の包みをもう一度送られても戻らない（消した印を片付ける前も後も）。56 日まで遅れた正しい変更は届く', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const kept = [];
+  n.gate = async (e) => { if (e.from === 'A' && e.kind === 'ev') kept.push(e.wrapper); return undefined; };
+  const e1 = await a.page.saveEvent(ev('後で消す予定', 3)); await settle(n);
+  n.gate = null;
+  T.ms += 60000;
+  await a.page.deleteEvent(e1.id); await settle(n);
+  const gone = async () => ((await b.storage.get('events', e1.id)) || { deleted: true }).deleted;
+  for (const days of [31, 28, 20]) {
+    T.ms += days * DAY;
+    await rounds(n, [a, b], 3);
+    await b.sw.receive(kept[0]);
+    assert.equal(await gone(), true, `さらに ${days} 日後`);
+  }
+  assert.equal(await b.storage.get('events', e1.id), undefined, '消した印は片付いている');
+  n.hold = [];
+  await a.page.saveEvent(ev('遅れて届く予定', 80)); await a.page.idle();
+  T.ms += 56 * DAY;
+  await n.release(); await settle(n);
+  assert.equal((await b.storage.getAll('events')).filter((e) => e.title === '遅れて届く予定').length, 1);
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

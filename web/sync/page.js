@@ -120,7 +120,7 @@ export async function createPageStore({ bridge, emit }) {
     firedAlarms.add(a.key);
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     const reg = await registerSw();
-    const opts = { body: a.when, tag: 'remind-' + a.key, badge: new URL('icons/badge-96.png', location.href).href, data: { url: './' } };
+    const opts = { body: a.when, tag: 'remind-' + a.key, badge: new URL('icons/badge-96.png', location.href).href, icon: new URL('icons/icon-192.png', location.href).href, data: { url: './' } };
     try {
       if (reg && reg.showNotification) await reg.showNotification(a.title, opts);
       else new Notification(a.title, opts);

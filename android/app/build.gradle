@@ -43,7 +43,8 @@ if (!updateRepo.isEmpty() && !(updateRepo ==~ /[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A
     throw new GradleException("update.repo（owner/repo）か update.app（英小文字と数字と -）の形が違います: repo=" + updateRepo + " app=" + updateApp)
 }
 
-// debug の版だけ。release の鍵は作らない・使わない（署名は Android の標準の debug 鍵＝~/.android/debug.keystore）。
+// 組むのは release（USB デバッグで中の控えを読めない版＝debuggable でない）。署名はいったん Android の標準の debug 鍵で付け、
+// 公開用の鍵がある時は build.sh が署名し直す。縮める処理（minify）はしない＝動きは今までの版と同じ。
 android {
     namespace "io.github.kobaaiapps.musubi"
     compileSdk 35
@@ -52,13 +53,20 @@ android {
         applicationId "io.github.kobaaiapps.musubi"
         minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
         targetSdk 34       // android-cal・明かり・アンプと同じ
-        versionCode 14
-        versionName "1.0.13"
+        versionCode 15
+        versionName "1.0.14"
         manifestPlaceholders = [tsunaguHost: startHost]
         resValue "string", "start_url", startUri.toString()
         resValue "string", "asset_statements", assetStatements.replace('"', '\\"')
         buildConfigField "String", "UPDATE_RELEASE_REPO", '"' + updateRepo + '"'
         buildConfigField "String", "UPDATE_RELEASE_APP", '"' + updateApp + '"'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
     }
 
     buildFeatures {

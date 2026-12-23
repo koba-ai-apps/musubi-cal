@@ -168,12 +168,23 @@ final class Alarms {
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion(ctx, CHANNEL))
                 .setWhen(at)
                 .setShowWhen(true)
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .build();
         nm.notify(TAG, id, n);
+    }
+
+    /** ロック画面で内容を隠す設定の時に出る、題の無い版。 */
+    static Notification publicVersion(Context ctx, String channel) {
+        return new Notification.Builder(ctx, channel)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(ctx.getString(R.string.app_name))
+                .setContentText("新しいお知らせがあります")
+                .build();
     }
 
     private static PendingIntent ringIntent(Context ctx) {

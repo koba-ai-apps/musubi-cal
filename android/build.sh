@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# つなぐ予定表の debug の apk を組む。release は組まない・release の鍵は作らない・使わない。
+# つなぐ予定表の apk を組む（release＝debuggable でない版。署名は下の「署名」）。apk の名前は前からの tsunagu-debug.apk のまま。
 #   bash android/build.sh                       ... この台で組む（JDK・Android SDK・Gradle がある台）
 #   BUILD_HOST=<ssh の名前> bash android/build.sh --remote
 #                                                           ... 道具のある台（ssh で入れる所）へ写して組み、apk を持ち帰る
@@ -52,9 +52,14 @@ echo "sdk.dir=$ANDROID_HOME" > "$here/local.properties"
 
 args=()
 [ -n "${TSUNAGU_URL:-}" ] && args+=("-Ptsunagu.url=$TSUNAGU_URL")
-(cd "$here" && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} assembleDebug)
+(cd "$here" && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} assembleRelease)
 mkdir -p "$here/build"
-cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/build/tsunagu-debug.apk"
+trap 'rc=$?; [ $rc = 0 ] || rm -f "$here/build/tsunagu-debug.apk"' EXIT   # 途中で落ちたら、署名の済んでいない apk を残さない
+cp "$here/app/build/outputs/apk/release/app-release.apk" "$here/build/tsunagu-debug.apk"
+
+# USB デバッグで中の控えを読める版（debuggable）を出さない
+aapt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2"
+if "$aapt" dump badging "$here/build/tsunagu-debug.apk" | grep -q "application-debuggable"; then echo "debuggable の apk になっています" >&2; exit 1; fi
 
 if [ -n "${SIGN_KEYSTORE:-}" ]; then
     # 公開用の鍵で署名し直す（SIGN_KEYSTORE・SIGN_ALIAS・SIGN_PASS_FILE＝合言葉を1行で書いたファイル。どれも組む台の道・リポジトリの外に置く）
@@ -64,7 +69,7 @@ if [ -n "${SIGN_KEYSTORE:-}" ]; then
     "$bt/apksigner" sign --ks "$SIGN_KEYSTORE" --ks-key-alias "${SIGN_ALIAS:?SIGN_ALIAS を入れてください}" \
         --ks-pass "file:$SIGN_PASS_FILE" "$here/build/tsunagu-debug.apk"   # 鍵の合言葉は保管庫と同じ（--key-pass に同じファイルを渡すと2行目を読みに行って落ちる）
     "$bt/apksigner" verify "$here/build/tsunagu-debug.apk"
-    "$JAVA_HOME/bin/keytool" -list -v -keystore "$SIGN_KEYSTORE" -storepass "$(cat "$SIGN_PASS_FILE")" -alias "$SIGN_ALIAS" \
+    "$JAVA_HOME/bin/keytool" -list -v -keystore "$SIGN_KEYSTORE" -storepass:file "$SIGN_PASS_FILE" -alias "$SIGN_ALIAS" \
         | sed -n 's/^.*SHA256: *//p' > "$here/build/fingerprint.txt"
 else
 # debug 鍵の指紋（標準の合言葉 android は Android の決まりの公開の値）。Gradle が鍵を作るのは初回の組みの時なので組んだ後に読む
