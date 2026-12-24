@@ -938,6 +938,52 @@ try {
     assert.deepEqual(await titles(), ['取り込み相手', '写し相手', '相手の予定', '相手の予定を自分が直す'].sort(), '付け替えた後は新しい持ち主の物');
   });
 
+  await t('週の時刻の線: 予定の上に見える・予定にマウスを乗せても下にならない・線の上でも予定を押せる・1分ごとに動く（全部のテーマ）', async () => {
+    const p = await freshPage();
+    await p.evaluate(async () => {
+      for (const [k, color] of [['A', '#b4472f'], ['B', '#ff8a80']]) await window.Store.saveEvent({ title: '重なる予定' + k, allDay: false, start: '2027-06-15T09:00', end: '2027-06-15T18:00', members: [], reminders: [], color });
+    });
+    await gotoDay(p, '2027-06-15', '週');
+    const pane = p.locator('.cal-pane').nth(1);
+    const line = pane.locator('.wk-now');
+    await line.scrollIntoViewIfNeeded();
+    /** 線の高さの、左端から右端までの5か所で、線の色が一番上に見えている数（線は押せない部品なので、写真の色で見る） */
+    const seen = async () => {
+      const b = await line.boundingBox();
+      const shot = await p.screenshot({ clip: { x: b.x, y: b.y, width: b.width, height: b.height } });
+      return p.evaluate(async ([b64, want]) => {
+        const img = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+        const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+        const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+        const probe = document.createElement('span'); probe.style.color = want; document.body.appendChild(probe);
+        const [r0, g0, b0] = getComputedStyle(probe).color.match(/\d+/g).map(Number); probe.remove();
+        return [0.1, 0.3, 0.5, 0.7, 0.9].filter((f) => { const d = g.getImageData(Math.floor(img.width * f), Math.floor(img.height / 2), 1, 1).data; return Math.abs(d[0] - r0) + Math.abs(d[1] - g0) + Math.abs(d[2] - b0) < 24; }).length;
+      }, [shot.toString('base64'), await line.evaluate((x) => getComputedStyle(x).backgroundColor)]);
+    };
+    const ev = pane.locator('.wk-ev', { hasText: '重なる予定A' });
+    for (const theme of await p.evaluate(async () => [...new Set(Object.keys((await import('./ui/strings.js')).STR.themes))])) {
+      await p.evaluate((x) => { document.documentElement.dataset.theme = x; }, theme);
+      await p.mouse.move(5, 5);
+      await p.waitForTimeout(250);
+      assert.equal(await seen(), 5, theme);
+      const b = await ev.boundingBox(), l = await line.boundingBox();
+      await p.mouse.move(b.x + b.width / 2, l.y - 40);
+      await p.waitForTimeout(250);
+      assert.ok(await ev.evaluate((x) => x.matches(':hover')));
+      assert.equal(await seen(), 5, theme + ': マウスを乗せた時');
+    }
+    await p.evaluate(() => { document.documentElement.dataset.theme = 'washi'; });
+    await p.screenshot({ path: join(SHOTS, 'week-now.png') });
+    const top = async () => (await line.boundingBox()).y, y0 = await top();
+    await p.context().clock.setFixedTime(new Date('2027-06-15T15:37:00+09:00'));
+    await p.evaluate(async () => (await import('./ui/views.js')).moveNowLines());
+    const h = await pane.locator('.week-grid').evaluate((x) => x.offsetHeight / 24);
+    assert.ok(Math.abs((await top()) - y0 - h) < 1.5, '1時間で1時間ぶん動く');
+    const l = await line.boundingBox();
+    await p.mouse.click(l.x + l.width * 0.25, l.y + 1);
+    await p.waitForSelector('.detail-title', { timeout: 5000 });
+  });
+
   await t('複製: 詳細から、中身を写した新しい予定の入力が開く。元は変わらず、日を変えて保存すると1件増える。繰り返しと「この日だけ直した」印は写さない・やめれば増えない', async () => {
     const p = await freshPage();
     await p.evaluate(async () => {
@@ -1292,6 +1338,64 @@ try {
     await press(p, 'もう一度押すと作り直す');
     await qrOf(p);
     assert.deepEqual(await p.evaluate(() => window.__inv), [[{ reuse: true }]]);
+  });
+
+  await t('月の選んだ日の枠: 予定の帯・縦線・日付と重ならない（スマホとパソコンの幅・またぐ予定は除く）', async () => {
+    const p = await freshPage();
+    await p.evaluate(async () => {
+      await window.Store.saveEvent({ title: '終日の予定', allDay: true, start: '2027-06-16', end: '2027-06-16', members: [], reminders: [] });
+      for (const h of ['09', '19']) await window.Store.saveEvent({ title: '時刻のある予定', allDay: false, start: `2027-06-16T${h}:00`, end: `2027-06-16T${h}:30`, members: [], reminders: [] });
+    });
+    for (const [width, height] of [[393, 851], [360, 740], [1180, 1000]]) {
+      await p.setViewportSize({ width, height });
+      await p.goto(srv.url + '?d=2027-06-16');
+      await p.waitForSelector('.cal-pane:nth-child(2) .mcell.sel', { timeout: 10000 });
+      await p.waitForTimeout(400);
+      const r = await p.evaluate(() => {
+        const pane = document.querySelectorAll('.cal-pane')[1];
+        const c = pane.querySelector('.mcell.sel').getBoundingClientRect();
+        const inCell = (x) => { const b = x.getBoundingClientRect(); return b.width > 0 && b.left + b.width / 2 > c.left && b.left + b.width / 2 < c.right && b.top + b.height / 2 > c.top && b.top + b.height / 2 < c.bottom ? b : null; };
+        const chips = [...pane.querySelectorAll('.mchip')].map(inCell).filter(Boolean), num = [...pane.querySelectorAll('.day-num')].map(inCell).filter(Boolean);
+        return { chips: chips.length, side: Math.min(...[...chips, ...num].flatMap((b) => [b.left - c.left, c.right - b.right])), end: Math.min(...[...chips, ...num].flatMap((b) => [b.top - c.top, c.bottom - b.bottom])) };
+      });
+      assert.ok(r.chips >= 1, JSON.stringify(r));
+      assert.ok(r.side >= 2.5 && r.end >= 1.9, `${width}: 枠は 2px ${JSON.stringify(r)}`);
+      await p.screenshot({ path: join(SHOTS, `month-sel-${width}.png`) });
+    }
+  });
+
+  await t('折り返し: 同期の小窓は F7 の幅で1行に収まる。狭い時と設定の説明は、言葉の途中で折れない・最後の行に数文字だけ残らない', async () => {
+    const p = await freshPage();
+    const lines = (loc) => loc.evaluate((x) => {
+      const out = [], r = document.createRange(), w = document.createTreeWalker(x, NodeFilter.SHOW_TEXT);
+      for (let n; (n = w.nextNode());) for (let i = 0; i < n.data.length; i++) { r.setStart(n, i); r.setEnd(n, i + 1); const q = r.getClientRects()[0]; if (!q || !q.width) continue; const l = out.at(-1); if (l && Math.abs(l.y - q.top) < 8) l.t += n.data[i]; else out.push({ y: q.top, t: n.data[i] }); }
+      return out.map((l) => l.t.replace(/\u00a0/g, ' ').trim());
+    });
+    await p.addInitScript(() => { // 本物の状態の代わりに「つながっている・たった今受けた」を返す
+      let store;
+      Object.defineProperty(window, 'Store', { configurable: true, get: () => store, set: (v) => {
+        const on = v.on;
+        v.syncStatus = async () => ({ state: 'ok', pendingCount: 0, joining: null, lastReceivedAt: new Date().toISOString() });
+        v.on = (type, cb) => (type === 'sync' ? () => {} : on(type, cb));
+        store = v;
+      } });
+    });
+    await p.setViewportSize({ width: 393, height: 851 });
+    await p.reload();
+    await p.waitForSelector('.sync-lamp-btn', { timeout: 10000 });
+    await p.locator('.sync-lamp-btn').click();
+    await p.waitForFunction(() => /たった今/.test(document.querySelector('.sync-pop-msg')?.innerText || ''), null, { timeout: 6000 });
+    assert.deepEqual(await lines(p.locator('.sync-pop-msg')), ['メンバーとつながっています（最終受信 たった今）']);
+    const b = await p.locator('.sync-popover').boundingBox();
+    assert.ok(b.x >= 8 && b.x + b.width <= 385, JSON.stringify(b));
+    await p.setViewportSize({ width: 320, height: 700 });
+    await p.waitForTimeout(200);
+    assert.deepEqual(await lines(p.locator('.sync-pop-msg')), ['メンバーとつながっています', '（最終受信 たった今）']);
+    await p.keyboard.press('Escape');
+    await p.setViewportSize({ width: 393, height: 851 });
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.waitForSelector('.kit-row-sub', { timeout: 5000 });
+    for (const x of await p.locator('.kit-row-sub:visible').all()) { const l = await lines(x); if (l.length > 1) assert.ok(l.at(-1).length > 3, l.join(' / ')); }
   });
 
   await t('接続のランプ: 送る・受けるが続く間は黄色のまま動かず、落ち着いてから結果の色になる。注意（赤）はすぐ出る', async () => {

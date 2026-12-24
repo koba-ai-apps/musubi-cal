@@ -192,6 +192,9 @@ body {
   font-size: calc(15px * var(--z));
   font-weight: var(--w-body);
   line-height: 1.45;
+  /* 折り返しは言葉の切れ目で（「たった／今」「なりま／す」のように途中で折らない）・最後の行に数文字だけ残さない。知らないブラウザは今までどおり */
+  word-break: auto-phrase;
+  text-wrap: pretty;
   color: var(--fg);
   background-color: var(--bg);
   background-image: var(--bg-image);
@@ -999,7 +1002,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--bad-text);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad-text) 28%, transparent);
 }
-.sync-popover {
+.popover.sync-popover {
+  width: max-content; /* 中の文に合わせて広がる（画面の幅か 460px まで） */
+  max-width: min(460px, calc(100vw - 16px));
+  min-width: min(260px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1679,6 +1685,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .mcell.sel {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+.mweek { --chip-mx: 4px; } /* 選んだ日の枠（2px・マウスを乗せた時も）と、予定の帯・縦線が重ならない余白 */
 
 .mcell-top {
   grid-row: 1;
@@ -2512,6 +2519,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   white-space: nowrap;
   flex-shrink: 0;
 }
+.wk-ev-title, .family-ev-title { /* 細いマスの題は、入るだけ詰める */
+  word-break: normal;
+  text-wrap: wrap;
+}
 .wk-ev-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2559,8 +2570,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   left: -1px;
   right: 0;
   height: 2px;
+  margin-top: -1px;
   background: var(--accent);
-  z-index: 2;
+  box-shadow: 0 0 0 1px var(--card); /* 似た色の予定の上でも見える縁 */
+  z-index: 10; /* 予定（4・マウスを乗せた時は 8）より上 */
   pointer-events: none;
 }
 .wk-now::before {
@@ -2572,6 +2585,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   height: 10px;
   border-radius: 50%;
   background: var(--accent);
+  box-shadow: 0 0 0 1px var(--card);
 }
 
 /* ============================================================
@@ -4223,7 +4237,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     padding: 0 16px;
     font-size: 14px;
   }
-  .mweek { --chip-mx: 1px; }
+  .mweek { --chip-mx: 3px; }
   .mcell-top { flex-direction: row; align-items: center; gap: 2px; padding: 1px 2px; }
   .mcell-top.has-inline-more .mcell-hol { display: none; }
   .mcell-head { gap: 2px; flex-shrink: 0; }
@@ -4373,9 +4387,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     padding-top: calc(8px + env(safe-area-inset-top));
   }
 
-  .month-grid .mweek { --chip-mx: 1px; }
-  .month-grid .mcell-top { padding: 1px 1px 0; gap: 1px; }
-  .stage.is-portrait-month .mcell-top { padding: 1px 1px 0; }
+  .month-grid .mweek { --chip-mx: 3px; }
+  .month-grid .mcell-top { padding: 2px 3px 0; gap: 1px; }
+  .stage.is-portrait-month .mcell-top { padding: 2px 3px 0; }
   .month-grid .day-num { min-width: calc(20px * var(--z-date)); height: calc(20px * var(--z-date)); font-size: calc(12.5px * var(--z-date)); }
   .stage.is-portrait-month .day-num { min-width: clamp(16px, calc(18px * var(--z-date)), 23px); height: clamp(16px, calc(18px * var(--z-date)), 23px); font-size: clamp(10px, calc(11.5px * var(--z-date)), 15px); padding: 0 2px; }
   .month-grid .rokuyo { font-size: calc(9.5px * var(--z-date)); }

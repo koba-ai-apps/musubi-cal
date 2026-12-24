@@ -17,7 +17,7 @@ import {
   VIEW_ORDER,
 } from './kit.js';
 import { renderSetup } from './setup.js';
-import { hideHoverPop, renderFamily, renderList, renderMonth, renderMonthAgenda, renderWeek, renderYear } from './views.js';
+import { hideHoverPop, moveNowLines, renderFamily, renderList, renderMonth, renderMonthAgenda, renderWeek, renderYear } from './views.js';
 import { createPanelController } from './panels.js';
 
 const FILTER_STORAGE_KEY = 'tsunagu.memberFilter';
@@ -1679,6 +1679,7 @@ async function boot() {
     // 日付の変わり目・タブ復帰時の自動更新
     let lastDayIso = iso(todayDate());
     setInterval(() => {
+      moveNowLines();
       const nowIso = iso(todayDate());
       if (nowIso !== lastDayIso) {
         lastDayIso = nowIso;

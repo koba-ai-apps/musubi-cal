@@ -1264,6 +1264,18 @@ export function renderFamily(container, ctx) {
   container.appendChild(outer);
 }
 
+/** 週の時刻の線の位置（1時間の高さ --wk-h は週の表が持つ） */
+function nowLineTop() {
+  const mock = /^(\d{2}):(\d{2})$/.exec(window.__MOCK_NOW || '');
+  const now = new Date();
+  const mins = mock ? Number(mock[1]) * 60 + Number(mock[2]) : now.getHours() * 60 + now.getMinutes();
+  return `calc(var(--wk-h) * ${mins / 60})`;
+}
+/** 時刻の線を今の位置へ動かす（1分ごと・画面に戻った時） */
+export function moveNowLines() {
+  document.querySelectorAll('.wk-now').forEach((x) => { x.style.top = nowLineTop(); });
+}
+
 // ============================================================
 // 案 C: 週表示（時間目盛り Week Timeline）
 // ============================================================
@@ -1361,15 +1373,6 @@ export function renderWeek(container, ctx) {
   }
   grid.appendChild(hoursCol);
 
-  let nowMins;
-  if (window.__MOCK_NOW && /^\d{2}:\d{2}$/.test(window.__MOCK_NOW)) {
-    const [nh, nm] = window.__MOCK_NOW.split(':').map(Number);
-    nowMins = nh * 60 + nm;
-  } else {
-    const now = new Date();
-    nowMins = now.getHours() * 60 + now.getMinutes();
-  }
-
   days.forEach(({ ds, isToday }) => {
     const col = el('div', 'wk-col' + (isToday ? ' today' : ''));
     col.addEventListener('click', (e) => {
@@ -1450,7 +1453,7 @@ export function renderWeek(container, ctx) {
 
     if (isToday) {
       const line = el('div', 'wk-now');
-      line.style.top = ((nowMins / 60) * HOUR_H) + 'px';
+      line.style.top = nowLineTop();
       col.appendChild(line);
     }
 
