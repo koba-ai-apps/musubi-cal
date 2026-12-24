@@ -3148,7 +3148,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--on-accent);
 }
 /* 予定の入力の候補と「平日」のボタン（chip-btn を 44px に） */
-.suggest-box, .suggest-group {
+.suggest-box {
   display: flex;
   flex-direction: column;
   gap: 6px;

@@ -378,6 +378,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const editBtn = el('button', 'tb-btn', STR.edit);
         editBtn.type = 'button';
         editBtn.onclick = () => openEditor({ event: ev });
+        // 複製: 中身を写した新しい予定の入力を開く（日付はここで選び直す・保存するまで何も作らない・繰り返しは写さない）
+        const copyBtn = el('button', 'tb-btn detail-copy-btn', STR.duplicate);
+        copyBtn.type = 'button';
+        copyBtn.onclick = () => openEditor({ event: { ...ev, id: undefined, occurrence: null, overridden: false, repeat: null, conflict: null } });
+        acts.appendChild(copyBtn);
         acts.appendChild(editBtn);
 
         const col = eventColor(ev, byId);
@@ -659,7 +664,6 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   /** 候補を絞る時の字（大文字小文字・全角半角の違いは見ない） */
   const foldText = (s) => String(s || '').normalize('NFKC').toLowerCase().trim();
   const SUGGEST_MAX = 8;
-  const SUGGEST_FREQUENT_MAX = 4;
 
   function openEditor({ event, date, memberId, startTime } = {}) {
     const isEdit = !!(event && event.id);
@@ -714,7 +718,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       repeatMonthlyMode: initMonthlyMode,
       repeatUntil: origRepeat && origRepeat.until ? origRepeat.until : '',
       reminders: initReminders,
-      remindersTouched: isEdit,
+      remindersTouched: !!event,
       private: event ? !!event.private : false,
       memo: event ? (event.memo || '') : '',
     };
@@ -725,9 +729,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       ? Promise.resolve(store.suggestEvents()).then((list) => (list || []).map((c) => ({ ...c, key: foldText(c.title) }))).catch(() => [])
       : null;
     let suggestions = null;
+    let suggestOpen = false; // 候補は、題に字を打った時だけ出す（開いた時・候補を選んだ後は出さない）
     let privateFromSuggest = false; // 今の「自分だけ」は候補が入れた物
 
     function applySuggestion(c) {
+      suggestOpen = false;
       form.title = c.title;
       form.allDay = c.allDay;
       if (!c.allDay && c.startTime) {
@@ -953,14 +959,13 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           if (!suggestions) return;
           sugBox.textContent = '';
           const q = foldText(form.title);
-          const hits = q ? suggestions.filter((c) => c.key.includes(q)) : suggestions;
-          const frequent = hits.filter((c) => c.count >= 2).sort((a, b) => b.count - a.count).slice(0, SUGGEST_FREQUENT_MAX);
-          const recent = hits.filter((c) => !frequent.includes(c)).slice(0, SUGGEST_MAX - frequent.length);
-          [[STR.suggestFrequent, frequent], [STR.suggestRecent, recent]].forEach(([heading, list]) => {
-            if (!list.length) return;
-            const group = el('div', 'suggest-group');
-            group.appendChild(el('span', 'kit-row-sub', heading));
+          // 打った字で始まる物・よく使う物・新しい物の順
+          const list = !suggestOpen || !q ? [] : suggestions.filter((c) => c.key.includes(q))
+            .sort((a, b) => b.key.startsWith(q) - a.key.startsWith(q) || b.count - a.count).slice(0, SUGGEST_MAX);
+          if (list.length) {
             const chipsEl = el('div', 'chip-group');
+            chipsEl.setAttribute('role', 'group');
+            chipsEl.setAttribute('aria-label', STR.suggestLabel);
             list.forEach((c) => {
               const b = el('button', 'chip-btn suggest-chip');
               b.type = 'button';
@@ -969,12 +974,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               b.onclick = () => applySuggestion(c);
               chipsEl.appendChild(b);
             });
-            group.appendChild(chipsEl);
-            sugBox.appendChild(group);
-          });
+            sugBox.appendChild(chipsEl);
+          }
           sugBox.hidden = !sugBox.childNodes.length;
         }
-        inTitle.oninput = () => { form.title = inTitle.value; drawSuggest(); };
+        inTitle.oninput = () => { form.title = inTitle.value; suggestOpen = true; drawSuggest(); };
         if (suggestLoad) {
           stackEl.appendChild(sugBox);
           if (suggestions) drawSuggest();

@@ -765,18 +765,19 @@ try {
     }
   });
 
-  const chips = async (p, heading) => p.locator(`.suggest-group:has(> .kit-row-sub:text-is("${heading}")) .suggest-chip`).allInnerTexts()
+  const chips = async (p) => p.locator('.suggest-chip').allInnerTexts()
     .then((a) => a.map((s) => s.replace(/\s+/g, ' ').trim()));
 
-  await t('1.0.11 候補: 予定が無ければ見出しごと出ない', async () => {
+  await t('1.0.11 候補: 予定が無ければ、字を打っても出ない', async () => {
     const p = await freshPage();
     await openNew(p);
     await p.waitForTimeout(400);
     assert.equal(await p.locator('.suggest-box:visible').count(), 0);
-    assert.equal(await p.locator('.form-stack', { hasText: 'よく使う予定' }).count(), 0);
+    await titleInput(p).fill('歯');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0);
   });
 
-  await t('1.0.11 候補: よく使う・最近の2つ・打った字で絞る・押すと日付と繰り返し以外を写す・直す時は出ない', async () => {
+  await t('1.0.11 候補: 字を打つまで出ない・打った字で始まる物とよく使う物が先・押すと日付と繰り返し以外を写して閉じる・直す時は出ない', async () => {
     const p = await freshPage();
     const ids = await p.evaluate(async () => {
       const S = window.Store;
@@ -802,18 +803,21 @@ try {
       return { mama: mama.id, me: me.id };
     });
     await openNew(p);
-    await p.waitForSelector('.suggest-chip', { timeout: 5000 });
-    assert.deepEqual(await chips(p, 'よく使う予定'), ['歯医者 10:00〜11:00', '会議 13:00〜14:00']);
-    const recent = await chips(p, '最近の予定');
-    assert.equal(recent.length, 6, '合わせて8件まで');
-    assert.deepEqual(recent, ['先の予定 12:00〜13:00', '会議 15:00〜16:00', '旅行 終日', 'ABC Test 09:00〜10:00', '内緒の用事 18:00〜19:00', 'ゴミ出し 07:00〜07:30']);
+    await p.waitForTimeout(400);
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0, '字を打つまで出さない');
+    await titleInput(p).fill('予定');
+    assert.deepEqual(await chips(p), ['先の予定 12:00〜13:00']);
+    await titleInput(p).fill('　');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0, '空白だけでは出さない');
+    await titleInput(p).fill('会');
+    assert.deepEqual(await chips(p), ['会議 13:00〜14:00', '会議 15:00〜16:00'], 'よく使う物が先');
+    await p.screenshot({ path: join(SHOTS, 'suggest.png') });
     assert.ok((await p.locator('.suggest-chip').first().boundingBox()).height >= 44);
 
     await titleInput(p).fill('ａｂｃ ');
-    assert.deepEqual(await chips(p, '最近の予定'), ['ABC Test 09:00〜10:00']);
-    assert.equal(await p.locator('.suggest-group', { hasText: 'よく使う予定' }).count(), 0);
+    assert.deepEqual(await chips(p), ['ABC Test 09:00〜10:00']);
     await titleInput(p).fill('習');
-    assert.deepEqual(await chips(p, '最近の予定'), ['習字 16:00〜17:00'], '繰り返しは1件と数える');
+    assert.deepEqual(await chips(p), ['習字 16:00〜17:00'], '繰り返しは1件と数える');
     await titleInput(p).fill('直した');
     assert.equal(await p.locator('.suggest-box:visible').count(), 0, 'この日だけ直した回は候補にしない');
     await titleInput(p).fill('消した');
@@ -825,6 +829,7 @@ try {
     await titleInput(p).fill('歯');
     await p.locator('.suggest-chip', { hasText: '歯医者' }).click();
     assert.equal(await titleInput(p).inputValue(), '歯医者');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0, '選んだら閉じる');
     assert.deepEqual(await whenVals(p), ['2027-06-20', '10:00', '2027-06-20', '11:00']);
     assert.equal(await p.locator('select[aria-label="繰り返し"]').inputValue(), 'weekly');
     assert.deepEqual(await field(p, '参加する人').locator('.chip-btn.on').allInnerTexts().then((a) => a.map((s) => s.replace(/\s+/g, ''))), ['マママ']);
@@ -885,6 +890,7 @@ try {
       window.Store.suggestEvents = (...a) => { window.__calls++; return orig(...a); };
     });
     await openNew(p);
+    await titleInput(p).fill('取');
     await p.waitForSelector('.suggest-chip', { timeout: 15000 });
     assert.equal(await p.locator('.suggest-chip').count(), 8);
     const ms = await p.evaluate(() => {
@@ -924,11 +930,48 @@ try {
     const titles = () => p.evaluate(async () => (await window.Store.suggestEvents()).map((c) => c.title).sort());
     assert.deepEqual(await titles(), ['取り込み自分', '自分の予定'].sort());
     await openNew(p);
+    await titleInput(p).fill('自分');
     await p.waitForSelector('.suggest-chip', { timeout: 5000 });
     assert.equal(await p.locator('.suggest-chip').count(), 2);
     await p.keyboard.press('Escape');
     await p.evaluate((id) => window.Store.setMe(id), ids.mama);
     assert.deepEqual(await titles(), ['取り込み相手', '写し相手', '相手の予定', '相手の予定を自分が直す'].sort(), '付け替えた後は新しい持ち主の物');
+  });
+
+  await t('複製: 詳細から、中身を写した新しい予定の入力が開く。元は変わらず、日を変えて保存すると1件増える。繰り返しと「この日だけ直した」印は写さない・やめれば増えない', async () => {
+    const p = await freshPage();
+    await p.evaluate(async () => {
+      const me = (await window.Store.members()).find((m) => m.isMe);
+      const ev = await window.Store.saveEvent({ title: '朝礼', allDay: false, start: '2027-07-01T08:00', end: '2027-07-01T08:15', members: [me.id], reminders: [10, 60], memo: '持ち物', color: '#2d7a35', private: true, repeat: { freq: 'weekly', interval: 1, until: '2027-07-31' } });
+      await window.Store.saveEvent({ id: ev.id, memo: 'この日だけ' }, { occurrence: '2027-07-08' });
+    });
+    const list = () => p.evaluate(async () => (await window.Store.events('2027-07-01', '2027-08-31')).map((e) => [e.id, e.start, e.title]));
+    const before = await list();
+    const openCopy = async () => {
+      await gotoDay(p, '2027-07-08', 'リスト');
+      await p.locator('.cal-pane').nth(1).locator('[data-list-date="2027-07-08"] .ev-card', { hasText: '朝礼' }).first().click();
+      await p.locator('.detail-copy-btn').click();
+      await p.waitForSelector('.form-stack', { timeout: 8000 });
+    };
+    await openCopy();
+    await p.screenshot({ path: join(SHOTS, 'copy-form.png') });
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('.form-stack', { state: 'hidden', timeout: 5000 });
+    assert.deepEqual(await list(), before, 'やめれば増えない');
+    await openCopy();
+    assert.equal(await titleInput(p).inputValue(), '朝礼');
+    assert.equal(await p.locator('.suggest-box:visible').count(), 0);
+    assert.equal(await p.locator('.scope-seg').count(), 0, '「この日だけ」の選びは出ない');
+    assert.equal(await p.locator('select[aria-label="繰り返し"]').inputValue(), '');
+    assert.equal(await p.locator('.form-stack textarea').inputValue(), 'この日だけ');
+    await startDateInput(p).fill('2027-08-05');
+    await save(p);
+    await p.waitForSelector('.detail-title', { timeout: 8000 });
+    const after = await p.evaluate(async () => window.Store.events('2027-07-01', '2027-08-31'));
+    const added = after.filter((e) => !before.some(([id]) => id === e.id));
+    assert.equal(after.length, before.length + 1);
+    assert.deepEqual(added.map((e) => [e.title, e.start, e.end, e.reminders, e.memo, e.color, e.private, !!e.repeat, !!e.overridden]), [['朝礼', '2027-08-05T08:00', '2027-08-05T08:15', [10, 60], 'この日だけ', '#2d7a35', true, false, false]]);
+    assert.deepEqual((await list()).filter(([id]) => before.some(([b]) => b === id)), before, '元は変わらない');
   });
 
   /** 今の月表示（真ん中の頁）で、その題の帯がある日の並び */
