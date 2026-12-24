@@ -8,6 +8,31 @@ const SW_URL = new URL('../sw.js', import.meta.url);
 const PERMISSION_WAIT_MS = 20000;
 const SYNC_INTERVAL_MS = 60 * 60 * 1000;
 const JOIN_RETRY_MS = 65 * 1000;
+const BACKUP_STORAGE_KEY = 'tsunagu.backup';
+const BACKUP_AUTO_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const BACKUP_STALE_MS = 3 * 24 * 60 * 60 * 1000;
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function loadBackupMeta() {
+  try {
+    const raw = localStorage.getItem(BACKUP_STORAGE_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (o && typeof o.hash === 'string' && typeof o.count === 'number') return { hash: o.hash, count: o.count };
+  } catch (_) { /* 無視 */ }
+  return null;
+}
+
+function saveBackupMeta(meta) {
+  try {
+    if (meta) localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify({ hash: meta.hash, count: meta.count }));
+    else localStorage.removeItem(BACKUP_STORAGE_KEY);
+  } catch (_) { /* 無視 */ }
+}
 
 function detectKind() {
   return /Android/i.test(navigator.userAgent || '') ? 'android' : 'pc';
@@ -128,7 +153,95 @@ export async function createPageStore({ bridge, emit }) {
   }
   // 時間がたって次の 24 時間に入った分を拾う（頁が後ろにあっても組み直す）
   setInterval(() => { planAlarms().catch(() => {}); }, 15 * 60 * 1000);
-  if (bridge.onPort) bridge.onPort(() => scheduleWidget());
+
+  // ---------- 自動バックアップ（Android のアプリだけ・2026-12-24） ----------
+  let rawBackup = null;        // アプリから受けた最後の backup-state（古いアプリ・アプリの外は null のまま）
+  let autoCheckOnState = false; // 橋が開いた直後の backup-state で自動バックアップの判定をする印
+  let backupInFlight = false;
+  let pendingBackupMeta = null; // 送り始めた中身の { hash, count, prevAt }（at が進んだ時に localStorage を更新する）
+
+  async function exportBackupSnapshot() {
+    const res = await engine.exportFile();
+    const text = await res.blob.text();
+    const parsed = JSON.parse(text);
+    const count = Array.isArray(parsed.events) ? parsed.events.length : 0;
+    const { exportedAt: _, ...withoutTime } = parsed;
+    const hash = await sha256Hex(JSON.stringify(withoutTime));
+    return { text, hash, count };
+  }
+
+  async function sendBackupSnapshot(snap) {
+    if (backupInFlight) throw new Error('バックアップを実行中です');
+    backupInFlight = true;
+    pendingBackupMeta = { hash: snap.hash, count: snap.count, prevAt: rawBackup ? rawBackup.at : 0 };
+    try {
+      await transport.sendBackup(snap.text);
+    } catch (e) {
+      pendingBackupMeta = null;
+      throw e;
+    } finally {
+      backupInFlight = false;
+    }
+  }
+
+  async function maybeAutoBackup() {
+    if (!rawBackup || !rawBackup.on || rawBackup.busy || backupInFlight || !bridge.getPort()) return;
+    if (rawBackup.at > 0 && Date.now() - rawBackup.at <= BACKUP_AUTO_INTERVAL_MS) return;
+    try {
+      const snap = await exportBackupSnapshot();
+      if (snap.count === 0) return;
+      const meta = loadBackupMeta();
+      if (meta && meta.hash === snap.hash) return;
+      if (meta && meta.count > 0 && snap.count * 2 < meta.count) {
+        emit('change', { type: 'backup' });
+        return;
+      }
+      await sendBackupSnapshot(snap);
+    } catch (_) {
+      // 自動バックアップの失敗は画面を止めない
+    }
+  }
+
+  transport.onBackupState((st) => {
+    const prev = rawBackup;
+    const prevAt = prev ? prev.at : 0;
+    const prevFailedAt = prev ? prev.failedAt : 0;
+    if (st.on && st.at > prevAt) {
+      if (pendingBackupMeta && st.at > pendingBackupMeta.prevAt) {
+        saveBackupMeta({ hash: pendingBackupMeta.hash, count: pendingBackupMeta.count });
+        pendingBackupMeta = null;
+      }
+    } else if (!st.on || (prev && prev.on && st.on && st.at === 0 && prev.at > 0)) {
+      // 保存先をやめた・別の新しいファイルへ切り替えた: 前の控えを消す
+      saveBackupMeta(null);
+      pendingBackupMeta = null;
+    } else if (!st.busy && st.failedAt > 0 && st.failedAt > prevFailedAt) {
+      pendingBackupMeta = null;
+    }
+    const changed = !prev || prev.on !== st.on || prev.name !== st.name
+      || prev.at !== st.at || prev.failedAt !== st.failedAt || prev.busy !== st.busy;
+    rawBackup = st;
+    if (changed) emit('change', { type: 'backup' });
+    // 保存先を選んだ（替えた）直後: 最初の1回をすぐ保存する（失敗した後は、次に開いた時まで繰り返さない）
+    const freshTarget = st.on && !st.at && !st.failedAt && !st.busy && !(prev && prev.on && !prev.at && prev.name === st.name);
+    if (autoCheckOnState || freshTarget) {
+      autoCheckOnState = false;
+      maybeAutoBackup();
+    }
+  });
+
+  function askBackupOnPort() {
+    if (!bridge.getPort()) return;
+    autoCheckOnState = true;
+    transport.requestBackupState();
+  }
+  if (bridge.onPort) {
+    bridge.onPort(() => {
+      scheduleWidget();
+      askBackupOnPort();
+    });
+  }
+  if (bridge.getPort()) askBackupOnPort();
 
   // アプリのウィジェットの ↻（アプリから {type:'sync-now'}）: 頁を前に出さず・読み込み直さずに同期する。
   // 予定表の写しを先にすぐ渡し（同じ中身でも・アプリは受け取った時刻を進める＝ウィジェットの頭の時刻が新しくなる）、続けて確かめ合い。
@@ -164,10 +277,10 @@ export async function createPageStore({ bridge, emit }) {
   // ウィジェットへ「今から先の5件」を渡す時（どれも橋が無ければ何もしない）:
   //   予定が変わった時・家族の変更を受けた時（engine の 'change'）・橋が開いた時（onPort）・頁を開いた時（下の scheduleWidget）・
   //   頁へ戻ってきた時・つながり直した時・1時間おき（時間がたって過ぎた予定を外し、次の予定を繰り上げるため）
-  const open = () => { engine.bg(engine.onOpen()); scheduleWidget(); };
+  const open = () => { engine.bg(engine.onOpen()); scheduleWidget(); transport.requestBackupState(); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) open(); });
   window.addEventListener('online', open);
-  setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); } }, SYNC_INTERVAL_MS);
+  setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); maybeAutoBackup(); } }, SYNC_INTERVAL_MS);
   // 加わる途中で確認の数字がまだ来ない間は、申し込みを送り直す（1分に1回まで＝engine の JOIN_RETRY_GAP）
   setInterval(() => {
     if (!document.hidden) engine.bg(engine.syncStatus().then((s) => (s.joining === 'waiting' || s.joining === 'code' ? engine.sync() : null)));
@@ -213,6 +326,50 @@ export async function createPageStore({ bridge, emit }) {
   store.requestNotifications = async () => {
     await engine.ensureSubscription({ ask: true });
     return 'Notification' in window ? Notification.permission : 'unsupported';
+  };
+  /** 約束への足し（2026-12-24・1.0.17）: Android アプリからの自動バックアップの状態。アプリの外・古いアプリは null */
+  store.backupStatus = async () => {
+    const cur = rawBackup; // 数えている間に状態が替わっても、混ぜて答えない（替わった分は change で読み直す）
+    if (!cur) return null;
+    if (!cur.on) {
+      return { on: false, name: '', at: 0, failedAt: 0, busy: false, stale: false, shrunk: false };
+    }
+    const snap = await exportBackupSnapshot();
+    const meta = loadBackupMeta();
+    const dirty = meta ? snap.hash !== meta.hash : snap.count > 0;
+    const stale = cur.at > 0 && Date.now() - cur.at > BACKUP_STALE_MS && dirty;
+    const shrunk = !!(meta && meta.count > 0 && snap.count * 2 < meta.count);
+    return {
+      on: true,
+      name: cur.name,
+      at: cur.at,
+      failedAt: cur.failedAt,
+      busy: !!(cur.busy || backupInFlight),
+      stale,
+      shrunk,
+    };
+  };
+  /** ファイル選択を開く使い捨ての URL を用意する */
+  store.backupPickUrl = async () => {
+    const key = await transport.requestBackupKey();
+    if (!key || !/^[0-9a-fA-F]{16,128}$/.test(key)) return '';
+    return 'intent://pick?k=' + encodeURIComponent(key) + '#Intent;scheme=musubi-backup;end';
+  };
+  /** 今すぐ書き出してアプリへ渡す。予定が 0 件なら Error */
+  store.backupNow = async () => {
+    const snap = await exportBackupSnapshot();
+    if (snap.count === 0) throw new Error('予定がないため、バックアップしませんでした');
+    if (!rawBackup || !rawBackup.on) throw new Error('保存先が設定されていません');
+    await sendBackupSnapshot(snap);
+    transport.requestBackupState();
+    return true;
+  };
+  /** 自動バックアップをやめる（保存先のファイル自体は消さない） */
+  store.backupOff = async () => {
+    pendingBackupMeta = null;
+    saveBackupMeta(null);
+    transport.postBackupOff();
+    return true;
   };
   return store;
 }

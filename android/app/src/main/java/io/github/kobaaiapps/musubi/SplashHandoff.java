@@ -2,10 +2,13 @@ package io.github.kobaaiapps.musubi;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,6 +20,7 @@ import androidx.browser.customtabs.TrustedWebUtils;
 import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
 import androidx.browser.trusted.splashscreens.SplashScreenParamKey;
 import androidx.browser.trusted.splashscreens.SplashScreenVersion;
+import androidx.core.content.FileProvider;
 
 import com.google.androidbrowserhelper.trusted.splashscreens.SplashScreenStrategy;
 
@@ -126,11 +130,26 @@ final class SplashHandoff implements SplashScreenStrategy {
                 }
                 if (!tmp.renameTo(file)) return false;
             }
-            return TrustedWebUtils.transferSplashImage(app, file, app.getPackageName() + ".splash", provider, session);
+            String authority = app.getPackageName() + ".splash";
+            allowSelf(FileProvider.getUriForFile(app, authority, file));
+            return TrustedWebUtils.transferSplashImage(app, file, authority, provider, session);
         } catch (IOException | android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
             Bridge.note("起動画面の受け渡し: 失敗 " + e.getClass().getSimpleName());
             return false;
         }
+    }
+
+    /**
+     * 新しい Chrome は、絵を受け取る前に「渡してきたアプリ自身に、この絵を読む許しがあるか」を見る（checkUriPermission）。
+     * 置き場の持ち主（このアプリ）には、Android が許しの記録を作らないので、いつも断られていた（実機の Chrome 159）。
+     * 前方一致（PREFIX）を付けて自分へ許すと、持ち主でも記録が残る。見せる相手は増えない（自分だけ）。
+     */
+    private void allowSelf(Uri uri) {
+        int pid = android.os.Process.myPid(), uid = android.os.Process.myUid(), read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        boolean before = app.checkUriPermission(uri, pid, uid, read) == PackageManager.PERMISSION_GRANTED;
+        if (!before) app.grantUriPermission(app.getPackageName(), uri, read | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        boolean after = app.checkUriPermission(uri, pid, uid, read) == PackageManager.PERMISSION_GRANTED;
+        Bridge.note("起動画面の受け渡し: 自分の読む許し 前=" + before + " 後=" + after);
     }
 
     private Bundle params() {

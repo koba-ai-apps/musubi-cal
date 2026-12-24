@@ -564,15 +564,26 @@ final class Bridge {
                 return;
             }
             // 主スレッドで来る。通信は別のスレッドで
+            Context ctx = appContext;
             pool.execute(() -> {
-                String result = Relay.handle(message);
-                main.post(() -> reply(result));
+                String result = Relay.handle(ctx, message);
+                if (result != null) main.post(() -> reply(result));
             });
         }
     };
 
+    /** 橋が開いていれば頁へ送る（BackupPick・BackupJob から状態の変化を知らせる）。どの thread から呼んでもよい。 */
+    void post(String message) {
+        if (message == null) return;
+        main.post(() -> reply(message));
+    }
+
     private void reply(String result) {
-        if (session == null || !channelReady) return;   // 橋が閉じた後（頁が読み直された等）は返せない
-        session.postMessage(result, null);
+        if (result == null || session == null || !channelReady) return;   // 橋が閉じた後（頁が読み直された等）は返せない
+        try {
+            session.postMessage(result, null);
+        } catch (RuntimeException ignored) {
+            // 橋が切れた
+        }
     }
 }

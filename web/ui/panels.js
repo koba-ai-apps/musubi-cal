@@ -1815,6 +1815,180 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         // ---- セクション4: バックアップ ----
         wrap.appendChild(el('div', 'kit-sec', STR.set.secBackup));
         const bkCard = el('div', 'kit-card');
+
+        // Android アプリからの自動バックアップ（アプリから backup-state が届いた時だけ一番上に出す）
+        const autoBackupRow = el('div', 'kit-row auto-backup-row');
+        let lastBackupJson = '';
+        let lastBackupStatus = null;
+        let pickUrl = '';
+        let pickFetching = false;
+        let pickRefreshTimer = 0;
+        let backupNowRunning = false;
+        let backupReads = 0;
+
+        function formatBackupTime(ms) {
+          if (!ms || !Number.isFinite(ms)) return STR.set.autoBackupNever;
+          const d = new Date(ms);
+          if (Number.isNaN(d.getTime())) return STR.set.autoBackupNever;
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mm = String(d.getMinutes()).padStart(2, '0');
+          return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+        }
+
+        async function refreshPickUrl() {
+          if (!alive || pickFetching || typeof store.backupPickUrl !== 'function') return;
+          pickFetching = true;
+          try {
+            const url = await store.backupPickUrl();
+            if (alive) pickUrl = typeof url === 'string' ? url : '';
+          } catch (_) {
+            if (alive) pickUrl = '';
+          } finally {
+            pickFetching = false;
+          }
+        }
+
+        function openPickUrl() {
+          if (!pickUrl) {
+            note(STR.set.autoBackupPickWait);
+            refreshPickUrl();
+            return;
+          }
+          const url = pickUrl;
+          pickUrl = '';
+          window.location.href = url;
+          clearTimeout(pickRefreshTimer);
+          pickRefreshTimer = setTimeout(() => { if (alive) refreshPickUrl(); }, 1500);
+        }
+
+        function paintAutoBackup(st) {
+          lastBackupStatus = st;
+          if (!st) {
+            if (autoBackupRow.parentNode) autoBackupRow.remove();
+            lastBackupJson = '';
+            return;
+          }
+          const key = JSON.stringify({ ...st, _running: backupNowRunning });
+          if (key === lastBackupJson && autoBackupRow.parentNode === bkCard) return;
+          lastBackupJson = key;
+          autoBackupRow.textContent = '';
+
+          const main = el('div', 'kit-row-main auto-backup-main');
+          main.appendChild(el('span', 'kit-row-label', STR.set.autoBackupTitle));
+
+          if (!st.on) {
+            main.appendChild(el('span', 'kit-row-sub', STR.set.autoBackupOffDesc));
+            main.appendChild(el('span', 'kit-row-sub', STR.set.autoBackupPrivacyNote));
+            autoBackupRow.appendChild(main);
+
+            const acts = el('div', 'auto-backup-actions');
+            const pickBtn = el('button', 'kit-btn primary', STR.set.autoBackupPickBtn);
+            pickBtn.type = 'button';
+            pickBtn.onclick = openPickUrl;
+            acts.appendChild(pickBtn);
+            autoBackupRow.appendChild(acts);
+          } else {
+            if (st.name) main.appendChild(el('span', 'kit-row-sub auto-backup-name', STR.set.autoBackupFileLabel(st.name)));
+            main.appendChild(el('span', 'kit-row-sub auto-backup-last', STR.set.autoBackupLast(formatBackupTime(st.at))));
+            if (st.busy || backupNowRunning) {
+              main.appendChild(el('span', 'kit-row-sub', STR.set.autoBackupBusyNote));
+            }
+            if (st.failedAt > 0) {
+              main.appendChild(el('span', 'auto-backup-warn', STR.set.autoBackupFailedWarn));
+            }
+            if (st.stale) {
+              main.appendChild(el('span', 'auto-backup-warn', STR.set.autoBackupStaleWarn));
+            }
+            if (st.shrunk) {
+              main.appendChild(el('span', 'auto-backup-warn', STR.set.autoBackupShrunkWarn));
+            }
+            main.appendChild(el('span', 'kit-row-sub', STR.set.autoBackupRestoreNote));
+            main.appendChild(el('span', 'kit-row-sub', STR.set.autoBackupPrivacyNote));
+            autoBackupRow.appendChild(main);
+
+            const acts = el('div', 'auto-backup-actions');
+            const nowBtn = el('button', 'kit-btn primary', (st.busy || backupNowRunning) ? STR.set.autoBackupBusyBtn : STR.set.autoBackupNowBtn);
+            nowBtn.type = 'button';
+            nowBtn.disabled = !!(st.busy || backupNowRunning);
+            nowBtn.onclick = async () => {
+              if (backupNowRunning || typeof store.backupNow !== 'function') return;
+              backupNowRunning = true;
+              paintAutoBackup(lastBackupStatus);
+              try {
+                await store.backupNow();
+                note(STR.set.autoBackupNowStarted);
+              } catch (err) {
+                note((err && err.message) || STR.set.autoBackupNowErr);
+              } finally {
+                backupNowRunning = false;
+                if (alive) loadBackupUi();
+              }
+            };
+
+            const changeBtn = el('button', 'kit-btn', STR.set.autoBackupChangeBtn);
+            changeBtn.type = 'button';
+            changeBtn.onclick = openPickUrl;
+
+            const offBtn = el('button', 'kit-btn danger-sm', STR.set.autoBackupOffBtn);
+            offBtn.type = 'button';
+            twoPress(offBtn, STR.set.autoBackupOffArmed, async () => {
+              if (typeof store.backupOff !== 'function') return;
+              try {
+                await store.backupOff();
+                note(STR.set.autoBackupOffDone);
+                if (alive) loadBackupUi();
+              } catch (err) {
+                note((err && err.message) || STR.set.autoBackupNowErr);
+              }
+            });
+
+            acts.appendChild(nowBtn);
+            acts.appendChild(changeBtn);
+            acts.appendChild(offBtn);
+            autoBackupRow.appendChild(acts);
+          }
+
+          if (autoBackupRow.parentNode !== bkCard) {
+            bkCard.insertBefore(autoBackupRow, bkCard.firstChild);
+          }
+        }
+
+        async function loadBackupUi() {
+          if (!alive || typeof store.backupStatus !== 'function') return;
+          try {
+            const mine = ++backupReads;
+            const st = await store.backupStatus();
+            if (!alive || mine !== backupReads) return; // 後から読み始めた方だけを出す
+            paintAutoBackup(st);
+            if (st && !pickUrl && !pickFetching) refreshPickUrl();
+          } catch (_) {
+            // 読めない時は出さない
+          }
+        }
+
+        if (typeof store.on === 'function') {
+          addCleanup(store.on('change', (ev) => {
+            if (!alive) return;
+            if (!ev || ev.type === 'backup' || ev.type === 'event' || ev.type === 'delete' || ev.type === 'import') {
+              loadBackupUi();
+            }
+          }));
+        }
+        const onBackupVis = () => {
+          if (document.hidden || !alive) return;
+          clearTimeout(pickRefreshTimer);
+          if (lastBackupStatus) {
+            refreshPickUrl();
+            loadBackupUi();
+          }
+        };
+        document.addEventListener('visibilitychange', onBackupVis);
+        addCleanup(() => {
+          clearTimeout(pickRefreshTimer);
+          document.removeEventListener('visibilitychange', onBackupVis);
+        });
+        loadBackupUi();
+
         addNavRow(bkCard, STR.set.exportRow, STR.set.exportRowSub, async () => {
           const res = await store.exportFile();
           if (res && (res.blob || typeof res === 'string' || res instanceof Blob)) {

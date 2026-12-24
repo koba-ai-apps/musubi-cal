@@ -1,5 +1,6 @@
 package io.github.kobaaiapps.musubi;
 
+import android.content.Context;
 import android.util.Base64;
 
 import org.json.JSONException;
@@ -31,12 +32,17 @@ final class Relay {
     private Relay() {}
 
     static String handle(String text) {
+        return handle(null, text);
+    }
+
+    static String handle(Context ctx, String text) {
         String reqId = "";
         try {
             JSONObject in = new JSONObject(text);
             reqId = in.optString("reqId", "");
             String type = in.optString("type", "");
             if ("ping".equals(type)) return new JSONObject().put("type", "pong").put("reqId", reqId).toString();
+            if (Backup.isBackupType(type)) return ctx == null ? null : Backup.handle(ctx, type, in);
             if (!"send".equals(type)) return fail(reqId, "知らない種類です: " + type);
             return send(reqId, in);
         } catch (JSONException e) {

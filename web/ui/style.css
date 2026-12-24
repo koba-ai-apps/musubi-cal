@@ -3901,6 +3901,38 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--bad-text);
   font-weight: 700;
 }
+.auto-backup-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.auto-backup-main {
+  gap: 4px;
+}
+.auto-backup-name {
+  font-weight: 700;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.auto-backup-warn {
+  display: block;
+  font-size: calc(13.5px * var(--z));
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--bad-text);
+  overflow-wrap: anywhere;
+}
+.auto-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.auto-backup-actions .kit-btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: calc(14px * var(--z));
+}
 .device-rename-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

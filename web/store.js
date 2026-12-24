@@ -69,6 +69,7 @@
     'helperStatus', // 2026-12-19: 送る道（アプリの橋・PC の送る係）の有無と、送る係のダウンロード先
     'renameDevice', // 2026-12-19: この端末の名前を付け直す（画面の直し13）
     'suggestEvents', // 予定の入力の候補（この端末の持ち主が入れた予定）
+    'backupStatus', 'backupPickUrl', 'backupNow', 'backupOff', // 2026-12-24: Android アプリからの自動バックアップ
   ];
 
   var Store = {};

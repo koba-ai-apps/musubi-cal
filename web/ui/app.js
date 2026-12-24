@@ -1653,6 +1653,16 @@ async function boot() {
         bridgeBanner.hidden = true;       // 橋が戻った（新しい橋が開いた・返事が来た）
       }
     });
+    // 自動バックアップが続けてできていない時は、設定を開かなくても気づけるように1日1回だけ知らせる
+    async function warnBackup() {
+      if (typeof store.backupStatus !== 'function') return;
+      const st = await store.backupStatus().catch(() => null);
+      if (!st || !st.on || st.busy || !(st.stale || st.shrunk || (st.failedAt && !st.at))) return;
+      const KEY = 'tsunagu.backupWarned', today = iso(todayDate());
+      try { if (localStorage.getItem(KEY) === today) return; localStorage.setItem(KEY, today); } catch (_) {}
+      note(STR.set.autoBackupTrouble);
+    }
+    setTimeout(warnBackup, 15000);
     store.on('sync', async (nextSync) => {
       state.syncStatus = nextSync || (await store.syncStatus());
       renderSyncBar();

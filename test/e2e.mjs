@@ -1638,6 +1638,215 @@ try {
     }
   });
 
+  // ---- 1.0.17 自動バックアップ（Android アプリの橋） ----
+  const attachBackupBridge = (p, { oldApp = false, state = null } = {}) => p.evaluate(({ oldApp: old, state: init }) => {
+    const ch = new MessageChannel();
+    const b = {
+      ch,
+      state: init ? { on: false, name: '', at: 0, failedAt: 0, busy: false, ...init } : null,
+      chunks: [],
+      completed: [],
+      cur: null,
+      msgs: [],
+      keySeq: 0,
+    };
+    window.__bk = b;
+    ch.port1.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      b.msgs.push(m);
+      if (m.type === 'widget' || m.type === 'alarms') {
+        ch.port1.postMessage(JSON.stringify({ type: m.type + '-ok' }));
+        return;
+      }
+      if (old) return; // 古いアプリは backup 系を知らない（何も返さない）
+      if (m.type === 'backup-state' && b.state) {
+        ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state }));
+      } else if (m.type === 'backup-key') {
+        const key = String(++b.keySeq).padStart(32, 'a');
+        ch.port1.postMessage(JSON.stringify({ type: 'backup-key', key }));
+      } else if (m.type === 'backup-off') {
+        b.state = { on: false, name: '', at: 0, failedAt: 0, busy: false };
+        ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state }));
+      } else if (m.type === 'backup') {
+        b.chunks.push({ id: m.id, i: m.i, n: m.n, len: m.data.length });
+        if (m.i === 0) b.cur = { id: m.id, n: m.n, parts: [] };
+        if (b.cur && b.cur.id === m.id && b.cur.parts.length === m.i) {
+          b.cur.parts.push(m.data);
+          ch.port1.postMessage(JSON.stringify({ type: 'backup-next', id: m.id, i: m.i }));
+          if (b.cur.parts.length === b.cur.n) {
+            b.completed.push(b.cur.parts.join(''));
+            b.cur = null;
+            b.state = { ...b.state, at: Date.now(), failedAt: 0, busy: false };
+            ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state }));
+          }
+        }
+      }
+    };
+    window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://' + location.hostname + '/io.github.kobaaiapps.musubi', ports: [ch.port2] }));
+  }, { oldApp, state });
+
+  await t('自動バックアップ: 古いアプリ（backup-state を返さない橋）では設定に出ない', async () => {
+    const p = await freshPage();
+    await attachBackupBridge(p, { oldApp: true });
+    await p.waitForFunction(() => window.__bk.msgs.some((m) => m.type === 'widget'), null, { timeout: 5000 });
+    await p.waitForTimeout(300);
+    assert.equal(await p.evaluate(() => window.Store.backupStatus()), null);
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.locator('button.kit-row', { hasText: 'ファイルに書き出す' }).first().waitFor({ timeout: 5000 });
+    assert.equal(await p.locator('.auto-backup-row').count(), 0);
+    await p.keyboard.press('Escape');
+  });
+
+  await t('自動バックアップ: 10万字を超える書き出しは分けて順に届き元の JSON に戻る・20時間たたない間と中身が同じ時は送らない', async () => {
+    const fixedAt = '2027-06-15T14:37:00+09:00';
+    const fixedMs = Date.parse(fixedAt);
+    const p = await freshPage(fixedAt);
+    // 10万字を超えるように 7 件（各約 19,000 字）の予定を入れる
+    await p.evaluate(async () => {
+      for (let k = 0; k < 7; k++) {
+        await window.Store.saveEvent({
+          title: '長い予定' + k, allDay: true, start: '2027-06-15', end: '2027-06-15',
+          members: [], reminders: [], memo: String(k).repeat(19000),
+        });
+      }
+    });
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: 0 } });
+    await p.waitForFunction(() => window.__bk.completed.length === 1 && !!localStorage.getItem('tsunagu.backup'), null, { timeout: 8000 });
+    const first = await p.evaluate(async () => {
+      const exp = await window.Store.exportFile();
+      const expObj = JSON.parse(await exp.blob.text());
+      const gotObj = JSON.parse(window.__bk.completed[0]);
+      return {
+        chunks: window.__bk.chunks,
+        gotApp: gotObj.app,
+        gotEvents: gotObj.events,
+        expEvents: expObj.events,
+        meta: JSON.parse(localStorage.getItem('tsunagu.backup') || 'null'),
+        pickUrl: await window.Store.backupPickUrl(),
+      };
+    });
+    assert.ok(first.chunks.length >= 2, `分割数 ${first.chunks.length}`);
+    assert.deepEqual(first.chunks.map((c) => c.i), first.chunks.map((_, idx) => idx), '0 から順番どおり');
+    assert.ok(first.chunks.every((c) => c.len <= 100000), '1 回 10 万字まで');
+    assert.equal(first.gotApp, 'tsunagu-cal');
+    assert.deepEqual(first.gotEvents, first.expEvents, '結合すると元の JSON に戻る');
+    assert.equal(first.meta.count, 7);
+    assert.match(first.pickUrl, /^intent:\/\/pick\?k=[0-9a-f]+#Intent;scheme=musubi-backup;end$/i);
+
+    // 設定画面にファイル名・最終時刻・戻し方と注意が出る
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.waitForSelector('.auto-backup-row', { timeout: 5000 });
+    const rowText = await p.locator('.auto-backup-row').innerText();
+    assert.match(rowText, /musubi-backup\.json/);
+    assert.match(rowText, /最後のバックアップ: 6月15日 14:37/);
+    assert.match(rowText, /戻す時は『ファイルから読み込む』で、このファイルを選びます/);
+    assert.match(rowText, /「自分だけ」の予定も入り/);
+    await p.keyboard.press('Escape');
+
+    // 20時間たたない間は、予定を増やしても自動で送らない
+    await p.evaluate(async () => {
+      await window.Store.saveEvent({ title: '追加分', allDay: true, start: '2027-06-16', end: '2027-06-16', members: [], reminders: [] });
+    });
+    const recentAt = fixedMs - 19 * 3600 * 1000;
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: recentAt } });
+    await p.waitForFunction((want) => window.Store.backupStatus().then((s) => !!s && s.at === want), recentAt, { timeout: 5000 });
+    await p.waitForTimeout(700);
+    assert.equal(await p.evaluate(() => window.__bk.completed.length), 0, '20時間以内は自動で送らない');
+
+    // 今すぐバックアップで最新の 8 件を反映させた後、20時間超えても中身が同じなら自動で送らない
+    await p.evaluate(() => window.Store.backupNow());
+    await p.waitForFunction((want) => window.__bk.completed.length === 1
+      && JSON.parse(localStorage.getItem('tsunagu.backup') || '{}').count === want, 8, { timeout: 8000 });
+    const oldAt = fixedMs - 25 * 3600 * 1000;
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: oldAt } });
+    await p.waitForFunction((want) => window.Store.backupStatus().then((s) => !!s && s.at === want), oldAt, { timeout: 5000 });
+    await p.waitForTimeout(700);
+    assert.equal(await p.evaluate(() => window.__bk.completed.length), 0, '中身が同じなら自動で送らない');
+  });
+
+  await t('自動バックアップ: 保存先を選んだ直後に最初の1回を保存する・失敗した後は繰り返さない', async () => {
+    const p = await freshPage();
+    await p.evaluate(() => window.Store.saveEvent({ title: '最初の予定', allDay: true, start: '2027-06-15', end: '2027-06-15', members: [], reminders: [] }));
+    await attachBackupBridge(p, { state: { on: false } });
+    await p.waitForFunction(() => window.Store.backupStatus().then((s) => !!s && !s.on), null, { timeout: 5000 });
+    const tell = (patch) => p.evaluate((x) => { const b = window.__bk; b.state = { ...b.state, ...x }; b.ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state })); }, patch);
+    await tell({ on: true, name: 'musubi-backup.json' });
+    await p.waitForFunction(() => window.__bk.completed.length === 1, null, { timeout: 5000 });
+    await tell({ name: 'other.json', at: 0 });
+    await p.waitForFunction(() => window.__bk.completed.length === 2, null, { timeout: 5000 });
+    await tell({ at: 0, failedAt: 5 });
+    await tell({ at: 0, failedAt: 6 });
+    await p.waitForTimeout(500);
+    assert.equal(await p.evaluate(() => window.__bk.completed.length), 2);
+  });
+
+  await t('自動バックアップ: 0件と半分より減った時は自動で送らない・［今すぐバックアップ］は送る・stale 表示とやめる2回押し', async () => {
+    const fixedAt = '2027-06-15T14:37:00+09:00';
+    const fixedMs = Date.parse(fixedAt);
+    const p = await freshPage(fixedAt);
+
+    // 0 件の時は自動で送らず、backupNow は Error
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: 0 } });
+    await p.waitForFunction(() => window.Store.backupStatus().then((s) => !!s && s.on), null, { timeout: 5000 });
+    await p.waitForTimeout(700);
+    assert.equal(await p.evaluate(() => window.__bk.completed.length), 0, '0件は自動で送らない');
+    const zeroErr = await p.evaluate(async () => {
+      try { await window.Store.backupNow(); return ''; } catch (e) { return e.message; }
+    });
+    assert.equal(zeroErr, '予定がないため、バックアップしませんでした');
+
+    // 4 件をバックアップしたあと 1 件に減らす（前の半分 2 件より少ない）→ 自動では送らず shrunk: true、［今すぐ］は送る
+    const ids = await p.evaluate(async () => {
+      const out = [];
+      for (let k = 0; k < 4; k++) {
+        const ev = await window.Store.saveEvent({ title: '件数試験' + k, allDay: true, start: '2027-06-15', end: '2027-06-15', members: [], reminders: [] });
+        out.push(ev.id);
+      }
+      await window.Store.backupNow();
+      return out;
+    });
+    await p.waitForFunction(() => window.__bk.completed.length === 1
+      && JSON.parse(localStorage.getItem('tsunagu.backup') || '{}').count === 4, null, { timeout: 8000 });
+    await p.evaluate(async (delIds) => {
+      for (const id of delIds) await window.Store.deleteEvent(id);
+    }, ids.slice(0, 3));
+    const oldAt = fixedMs - 25 * 3600 * 1000;
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: oldAt } });
+    await p.waitForFunction((want) => window.Store.backupStatus().then((s) => !!s && s.at === want), oldAt, { timeout: 5000 });
+    await p.waitForTimeout(700);
+    assert.equal(await p.evaluate(() => window.__bk.completed.length), 0, '半分より減った時は自動で送らない');
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).shrunk, true);
+
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.waitForSelector('.auto-backup-warn', { timeout: 5000 });
+    assert.match(await p.locator('.auto-backup-warn').first().innerText(), /半分未満/);
+    await p.locator('.auto-backup-row button', { hasText: '今すぐバックアップ' }).click();
+    await p.waitForFunction(() => window.__bk.completed.length === 1
+      && JSON.parse(localStorage.getItem('tsunagu.backup') || '{}').count === 1, null, { timeout: 8000 });
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).shrunk, false);
+    await p.keyboard.press('Escape');
+
+    // 3日超＋未保存の変更で stale: true、やめる2回押しで off に戻る
+    const staleAt = fixedMs - 4 * 86400 * 1000;
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: staleAt } });
+    await p.waitForFunction((want) => window.Store.backupStatus().then((s) => !!s && s.at === want), staleAt, { timeout: 5000 });
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).stale, false, '変更が無ければ stale でない');
+    await p.evaluate(() => window.Store.saveEvent({ title: '未保存の変更', allDay: true, start: '2027-06-18', end: '2027-06-18', members: [], reminders: [] }));
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).stale, true, '3日超＋未保存の変更で stale');
+
+    await p.locator('button[aria-label="設定"]').first().click();
+    await p.waitForSelector('.auto-backup-warn', { timeout: 5000 });
+    assert.match(await p.locator('.auto-backup-warn').first().innerText(), /3日以上/);
+    const offBtn = p.locator('.auto-backup-row button', { hasText: 'やめる' });
+    await offBtn.click();
+    await p.waitForSelector('.auto-backup-row button:has-text("もう一度押すとやめる")', { timeout: 5000 });
+    await p.evaluate(() => { const t0 = Date.now(); Date.now = () => t0 + 1000; }); // 止めた時計を、二度押しの見分け（0.4秒）の後へ進める
+    await p.locator('.auto-backup-row button', { hasText: 'もう一度押すとやめる' }).click();
+    await p.waitForSelector('.auto-backup-row button:has-text("保存先を選ぶ")', { timeout: 5000 });
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).on, false);
+    await p.keyboard.press('Escape');
+  });
+
   for (const c of contexts) await c.close();
 
 

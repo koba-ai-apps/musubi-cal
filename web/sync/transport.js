@@ -34,10 +34,14 @@ const HELPER_RECHECK_MS = 60000;
 const DEAD_RECHECK_MS = 60000;
 const ACK_TIMEOUT_MS = 10000;
 const WIDGET_SAME_MS = 30 * 60 * 1000; // 同じ中身のウィジェットの写しを、同じ橋へ送り直すまでの間（アプリが取りこぼした時の保険）
+const BACKUP_CHUNK_SIZE = 100000;
+const BACKUP_TIMEOUT_MS = 20000;
+const BACKUP_KEY_TIMEOUT_MS = 10000;
 
 export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL, appTimeoutMs = APP_TIMEOUT_MS, deadRecheckMs = DEAD_RECHECK_MS, ackTimeoutMs = ACK_TIMEOUT_MS } = {}) {
   const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
   let seq = 0;
+  let backupSeq = 0;
   const pending = new Map();
   let hooked = null;
   let deadPort = null; // 返事が来ないまま待ち切った port（アプリの前の版の橋）
@@ -45,6 +49,10 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
   const readyCbs = [];
   const syncNowCbs = [];
   const stateCbs = [];
+  const backupStateCbs = [];
+  const backupKeyWaiters = [];
+  let backupSending = false;
+  let backupWait = null; // 今の分割送信で backup-next を待っている 1 件: { port, id, i, resolve, reject, timer }
   const tell = (st) => stateCbs.slice().forEach((cb) => { try { cb(st); } catch (_) { /* 呼び手の例外で止めない */ } });
   let lastWidget = null;    // アプリが受け取った（widget-ok の返事が来た）最後のウィジェットの中身（{port, key, at}）・同じ中身を続けて送らない
   let sentWidget = null;    // 渡したが、受け取りの返事がまだ来ていない中身（返事が来たら lastWidget になる）
@@ -54,9 +62,26 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
     resendAlarms();
     readyCbs.slice().forEach((cb) => { try { cb(); } catch (_) { /* 呼び手の例外で止めない */ } });
   };
+  function dropBackupWait(match, reason) {
+    if (!backupWait || !match(backupWait.port)) return;
+    const w = backupWait;
+    backupWait = null;
+    clearTimeout(w.timer);
+    w.reject(new Error(reason));
+  }
+  function dropBackupKeys(match) {
+    for (let idx = backupKeyWaiters.length - 1; idx >= 0; idx--) {
+      if (!match(backupKeyWaiters[idx].port)) continue;
+      const w = backupKeyWaiters.splice(idx, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(null);
+    }
+  }
   function markDead(port) {
     if (lastWidget && lastWidget.port === port) lastWidget = null; // 死んだ橋に渡した記録は、生き返っても使わない（送り直す）
     if (sentWidget && sentWidget.port === port) sentWidget = null;
+    dropBackupWait((p) => p === port, 'アプリから返事がありません');
+    dropBackupKeys((p) => p === port);
     if (bridge.getPort() === port && deadPort !== port) { deadPort = port; deadAt = Date.now(); tell('dead'); }
   }
   // 受け取りの返事を待つ（来なければ port を死んだと覚える）。同じ種類は最後の1つだけ待つ
@@ -96,6 +121,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
         p.reject(new Error('アプリとの橋がつなぎ直されました'));
       }
       for (const [type, a] of [...acks]) if (a.port !== port) { clearTimeout(a.timer); acks.delete(type); }
+      dropBackupWait((p) => p !== port, 'アプリとの橋がつなぎ直されました');
+      dropBackupKeys((p) => p !== port);
       const wasDead = deadPort !== null;
       if (deadPort !== port) deadPort = null;
       hook(port);          // アプリからの頼み（sync-now）を、何かを送る前でも受けられるように
@@ -119,6 +146,33 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       if (msg && msg.type === 'widget-ok') {
         gotAck('widget-ok');
         if (sentWidget && sentWidget.port === port) { lastWidget = sentWidget; sentWidget = null; } // アプリが受け取った中身だけ「送った」と覚える
+      }
+      const isCurrentPort = !bridge || bridge.getPort() === port;
+      if (isCurrentPort && msg && msg.type === 'backup-state') {
+        const st = {
+          on: !!msg.on,
+          name: typeof msg.name === 'string' ? msg.name : '',
+          at: Number(msg.at) || 0,
+          failedAt: Number(msg.failedAt) || 0,
+          busy: !!msg.busy,
+        };
+        backupStateCbs.slice().forEach((cb) => { try { cb(st); } catch (_) { /* 呼び手の例外で止めない */ } });
+      }
+      if (isCurrentPort && msg && msg.type === 'backup-key' && typeof msg.key === 'string') {
+        for (let idx = backupKeyWaiters.length - 1; idx >= 0; idx--) {
+          const w = backupKeyWaiters[idx];
+          if (w.port !== port) continue;
+          backupKeyWaiters.splice(idx, 1);
+          clearTimeout(w.timer);
+          w.resolve(msg.key);
+        }
+      }
+      if (msg && msg.type === 'backup-next' && backupWait
+        && backupWait.port === port && msg.id === backupWait.id && msg.i === backupWait.i) {
+        const w = backupWait;
+        backupWait = null;
+        clearTimeout(w.timer);
+        w.resolve();
       }
       if (msg && msg.type === 'result' && pending.has(msg.reqId)) {
         const p = pending.get(msg.reqId);
@@ -227,6 +281,84 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       }
       return postTo(port, alarmsMsg, 'alarms-ok');
     },
+    /** アプリへ自動バックアップの状態を聞く（古いアプリは何も返さないので死活の見切りはしない） */
+    requestBackupState() {
+      const port = bridge && bridge.getPort();
+      if (!port || port === deadPort) return false;
+      hook(port);
+      try { port.postMessage(JSON.stringify({ type: 'backup-state' })); return true; } catch (_) { return false; }
+    },
+    /** 保存先選択を開くための使い捨て番号を聞く（来なければ null） */
+    requestBackupKey() {
+      const port = bridge && bridge.getPort();
+      if (!port || port === deadPort) return Promise.resolve(null);
+      hook(port);
+      return new Promise((resolve) => {
+        const waiter = { port, resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+          const idx = backupKeyWaiters.indexOf(waiter);
+          if (idx >= 0) backupKeyWaiters.splice(idx, 1);
+          resolve(null);
+        }, BACKUP_KEY_TIMEOUT_MS);
+        backupKeyWaiters.push(waiter);
+        try {
+          port.postMessage(JSON.stringify({ type: 'backup-key' }));
+        } catch (_) {
+          const idx = backupKeyWaiters.indexOf(waiter);
+          if (idx >= 0) backupKeyWaiters.splice(idx, 1);
+          clearTimeout(waiter.timer);
+          resolve(null);
+        }
+      });
+    },
+    /** 自動バックアップをやめる（アプリへ backup-off を送る） */
+    postBackupOff() {
+      const port = bridge && bridge.getPort();
+      if (!port || port === deadPort) return false;
+      hook(port);
+      try { port.postMessage(JSON.stringify({ type: 'backup-off' })); return true; } catch (_) { return false; }
+    },
+    /** 書き出しの JSON を 10 万字ずつ分けて順に送る（backup-next を待って次を送る・1 つの分に 20 秒で時間切れ） */
+    async sendBackup(text, { chunkSize = BACKUP_CHUNK_SIZE, timeoutMs = BACKUP_TIMEOUT_MS } = {}) {
+      const port = bridge && bridge.getPort();
+      if (!port || port === deadPort) throw new Error('アプリとつながっていないため、バックアップできません');
+      if (backupSending) throw new Error('バックアップを実行中です');
+      hook(port);
+      backupSending = true;
+      const body = String(text);
+      const n = Math.max(1, Math.ceil(body.length / chunkSize));
+      const id = 'b' + (++backupSeq) + '-' + Date.now().toString(36);
+      try {
+        for (let i = 0; i < n; i++) {
+          if (!bridge || bridge.getPort() !== port || port === deadPort) {
+            throw new Error('アプリとの橋が切れました');
+          }
+          const data = body.slice(i * chunkSize, (i + 1) * chunkSize);
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              if (backupWait && backupWait.id === id && backupWait.i === i) backupWait = null;
+              reject(new Error('バックアップの送信が時間切れになりました'));
+            }, timeoutMs);
+            backupWait = { port, id, i, resolve, reject, timer };
+            try {
+              port.postMessage(JSON.stringify({ type: 'backup', id, i, n, data }));
+            } catch (e) {
+              backupWait = null;
+              clearTimeout(timer);
+              reject(e);
+            }
+          });
+        }
+      } finally {
+        if (backupWait && backupWait.id === id) {
+          clearTimeout(backupWait.timer);
+          backupWait = null;
+        }
+        backupSending = false;
+      }
+    },
+    /** アプリから {type:'backup-state', ...} が届いた時に呼ぶ */
+    onBackupState(cb) { backupStateCbs.push(cb); },
     /** アプリの橋が（開き直して）使えるようになった時に呼ぶ（engine が送り待ちをすぐ送る） */
     onReady(cb) { readyCbs.push(cb); },
     /** アプリから {type:'sync-now'} が来た時に呼ぶ（頁が確かめ合いと写しの送り直しをする） */

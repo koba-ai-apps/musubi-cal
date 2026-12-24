@@ -5,7 +5,9 @@
     <exclude domain="file" path="feed.json.tmp" />
     <exclude domain="file" path="items.json" />
     <exclude domain="file" path="items.json.tmp" />
+    <exclude domain="file" path="backup" />
     <exclude domain="sharedpref" path="widget_opts.xml" />
     <exclude domain="sharedpref" path="widget.xml" />
     <exclude domain="sharedpref" path="alarms.xml" />
+    <exclude domain="sharedpref" path="backup.xml" />
 </full-backup-content>

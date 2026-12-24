@@ -95,6 +95,25 @@
             android:launchMode="singleTask"
             android:theme="@style/RefreshTheme" />
 
+        <!-- 自動バックアップの保存先選択（透明・NoDisplay 不可・頁からの使い捨て番号が合う時だけファイル選択を開く）と書き込みの JobService -->
+        <activity
+            android:name=".BackupPick"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/RefreshTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="musubi-backup" android:host="pick" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".BackupJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- ウィジェットの設定（透明度・文字サイズ・表示するメンバー・月のカレンダーの入り切り）。ホーム画面でウィジェットを長押し →「設定」から
              （Android 12 以上は置く時は出さない・11 は置いた直後に開く） -->
         <activity
