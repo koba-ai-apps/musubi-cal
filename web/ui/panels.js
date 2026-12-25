@@ -281,10 +281,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     if (onStackChange) onStackChange();
   }
 
+  function hasUnsaved() {
+    const top = stack[stack.length - 1];
+    return isOpen() && !!top && !!top.unsaved && top.unsaved();
+  }
+
   /** 画面を入れ替える fn の前に、書きかけなら確認する（PC の幅では、書きかけのまま別の予定・設定・上の帯のボタンを押せる）。「破棄する」を押したら fn をする */
   function leaveThen(fn) {
     const top = stack[stack.length - 1];
-    if (!isOpen() || !top || !top.unsaved || !top.unsaved()) {
+    if (!hasUnsaved()) {
       fn();
       return;
     }
@@ -334,8 +339,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   function popOneFromHistory() {
     const top = stack[stack.length - 1];
     if (top && top.unsaved && top.unsaved()) {
-      // 画面は閉じないので、戻る操作で外れた1段を履歴に積み直す。確認が出ている時の戻るは確認を消すだけ
-      if (layerBridge && typeof layerBridge.onPush === 'function') layerBridge.onPush();
+      // 画面は閉じない。外れた1段は、次に触った時に積み直す（app.js の armUnsaved）。確認が出ている時の戻るは確認を消すだけ
       if (discardCard) hideDiscard();
       else showDiscard(() => back());
       return;
@@ -4074,6 +4078,14 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       if (stack.length && stack[0].kind === 'search') close();
     },
     popOneFromHistory,
+    /** 書きかけの間だけ先に積んである「戻る」1回分（app.js の guard）で戻った時: 確認を出す。元の中身へ戻してあれば閉じる */
+    popGuard: () => {
+      if (discardCard) hideDiscard(); // 確認が出ている時の戻るは確認を消すだけ
+      else if (hasUnsaved()) showDiscard(() => back());
+      else back();
+    },
+    hasUnsaved,
+    depth: () => stack.length,
     close,
   };
 }

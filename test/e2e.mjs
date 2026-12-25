@@ -1620,22 +1620,40 @@ try {
 
     await openNew();
     await titleInput(p).fill('歯医者');
+    assert.equal(await layer(), 2, '書き始めたら、確認を出すための戻る1回分を先に積む');
+    // Chrome は触らずに積んだ段を「戻る」で飛ばす（アプリごと閉じる）＝戻った時には積まない
+    await p.evaluate(() => { window.__pushes = 0; const o = history.pushState.bind(history); history.pushState = (...x) => { window.__pushes++; return o(...x); }; });
     await back();
     await card.waitFor({ timeout: 5000 });
     assert.match(await card.innerText(), /保存していない内容があります/);
     assert.equal(await titleInput(p).inputValue(), '歯医者');
-    assert.equal(await layer(), 1, '戻る1回分を積み直す');
+    assert.equal(await layer(), 1);
     await p.screenshot({ path: join(SHOTS, 'discard-confirm.png') });
     await back(); // 確認が出ている時の戻るは、確認を消すだけ
     assert.equal(await card.count(), 0);
     assert.equal(await form.isVisible(), true);
-    assert.equal(await layer(), 1);
+    assert.equal(await titleInput(p).inputValue(), '歯医者');
+    assert.equal(await p.evaluate(() => window.__pushes), 0, '触っていない間は段を積まない');
+    await p.locator('.side-panel .panel-title').click();
+    assert.equal(await layer(), 1, '触ったら積み直す');
     for (const press of [() => p.locator('.panel-close').click(), () => p.keyboard.press('Escape'), back]) {
+      await press();
+      await card.waitFor({ timeout: 5000 });
+      await p.keyboard.press('Escape'); // 確認が出ている時の Esc も、確認を消すだけ
+      await card.waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await titleInput(p).inputValue(), '歯医者');
+      await p.locator('.side-panel .panel-title').click();
+      await press();
+      await card.waitFor({ timeout: 5000 });
+      await p.locator('.panel-close').click(); // ✕ も同じ
+      await card.waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await form.isVisible(), true);
+      await p.locator('.side-panel .panel-title').click();
       await press();
       await card.waitFor({ timeout: 5000 });
       await card.locator('button', { hasText: '編集に戻る' }).click();
       assert.equal(await card.count(), 0);
-      assert.equal(await layer(), 1);
+      assert.ok(await layer() >= 1, '次の戻るでも確認が出る');
     }
     await back();
     await card.locator('button', { hasText: '破棄する' }).click();

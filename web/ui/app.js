@@ -565,14 +565,17 @@ async function boot() {
         return true;
       }
 
-      window.addEventListener('popstate', () => {
+      window.addEventListener('popstate', (e) => {
         if (skipPop > 0) {
           skipPop--;
           return;
         }
-        historyDepth = Math.max(0, historyDepth - 1);
-        const top = layers.pop();
-        if (top && typeof top.onPop === 'function') top.onPop();
+        // 実際に戻った段まで外す（Chrome は、触らずに積んだ段を「戻る」1回でまとめて飛ばす事がある）
+        const at = Number(e.state && e.state.tsunaguLayer) || 0;
+        historyDepth = Math.max(0, Math.min(at, historyDepth - 1));
+        let popped = layers.splice(historyDepth);
+        if (popped.some((x) => x.kind !== 'guard')) popped = popped.filter((x) => x.kind !== 'guard'); // 小窓などと一緒に外れた guard は、確認を出さない
+        popped.reverse().forEach((x) => { if (typeof x.onPop === 'function') x.onPop(); });
       });
 
       document.addEventListener('keydown', (e) => {
@@ -582,7 +585,9 @@ async function boot() {
         requestBack();
       });
 
-      return { push, removeEntry, removeWhere, requestBack };
+      const count = (kind) => layers.filter((x) => x.kind === kind).length;
+      const topKind = () => (layers.length ? layers[layers.length - 1].kind : null);
+      return { push, removeEntry, removeWhere, requestBack, count, topKind };
     })();
 
     // ============================================================
@@ -783,7 +788,7 @@ async function boot() {
       },
       layerBridge: {
         onRootOpen: () => {
-          layerStack.removeWhere((x) => x.kind === 'panel');
+          layerStack.removeWhere((x) => x.kind === 'panel' || x.kind === 'guard');
           layerStack.push({ kind: 'panel', onPop: () => panel.popOneFromHistory() });
         },
         onPush: () => {
@@ -792,6 +797,7 @@ async function boot() {
         onPopDirect: (count) => {
           let rem = count;
           layerStack.removeWhere((x) => {
+            if (x.kind === 'guard') return true;
             if (rem > 0 && x.kind === 'panel') {
               rem--;
               return true;
@@ -806,6 +812,21 @@ async function boot() {
         loadAndRender({ keepCache: true });
       },
     });
+
+    // 書きかけの間は、確認を出すための「戻る」1回分（guard）を先に積んでおく。Chrome は、触らずに積んだ段を「戻る」で飛ばす＝戻った後に積み直すと、
+    // 次の「戻る」でアプリごと閉じて書いた内容が消えた（2026-12-26 試験機）。だから積むのは触った時だけ・1回触るごとに1段
+    let armedThisTouch = false;
+    function armUnsaved() {
+      if (armedThisTouch || !panel.hasUnsaved()) return;
+      const top = layerStack.topKind();
+      if (top !== null && top !== 'panel') return; // 小窓などが上にある間・もう積んである
+      if (layerStack.count('panel') < panel.depth()) layerStack.push({ kind: 'panel', onPop: () => panel.popOneFromHistory() });
+      else layerStack.push({ kind: 'guard', onPop: () => panel.popGuard() });
+      armedThisTouch = true;
+    }
+    document.addEventListener('pointerdown', () => { armedThisTouch = false; }, true);
+    document.addEventListener('keydown', () => { armedThisTouch = false; armUnsaved(); }, true);
+    for (const type of ['pointerup', 'click', 'input', 'change']) document.addEventListener(type, armUnsaved);
 
     // 今の表示でその日を含む所（月ならその月・年ならその年・他はその週）を開く日にして、その日を選ぶ（描き直しは呼ぶ側）
     function placeOnDate(ds) {
