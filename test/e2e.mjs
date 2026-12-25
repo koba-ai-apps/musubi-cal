@@ -1605,6 +1605,80 @@ try {
     assert.equal(await addDate(p), '2027-06-16');
   });
 
+  await t('書きかけの控え: 開き直すと続きから書ける・保存か破棄で消える・別の予定を開いて閉じただけでは消えない', async () => {
+    const p = await freshPage();
+    const has = () => p.evaluate(() => !!localStorage.getItem('tsunagu.draft'));
+    const banner = p.locator('.draft-banner');
+    const reopen = async () => { await p.reload(); await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 }); };
+    await openNew(p);
+    await p.waitForTimeout(400);
+    assert.equal(await has(), false, '何も書いていなければ控えない');
+    await titleInput(p).fill('歯医者');
+    await p.locator('.form-stack textarea').fill('診察券');
+    await startDateInput(p).fill('2027-06-20');
+    await p.waitForTimeout(500);
+    await reopen();
+    await banner.waitFor({ timeout: 5000 });
+    assert.match(await banner.innerText(), /書きかけの予定があります: 歯医者/);
+    await p.screenshot({ path: join(SHOTS, 'draft-banner.png') });
+    await openNew(p); // 別の予定を開いて、何も書かずに閉じる
+    await p.keyboard.press('Escape');
+    assert.equal(await has(), true);
+    await banner.locator('button', { hasText: '続きを書く' }).click();
+    await p.waitForSelector('.form-stack', { timeout: 5000 });
+    assert.equal(await titleInput(p).inputValue(), '歯医者');
+    assert.equal(await p.locator('.form-stack textarea').inputValue(), '診察券');
+    assert.equal(await startDateInput(p).inputValue(), '2027-06-20');
+    assert.equal(await banner.isVisible(), false);
+    await save(p);
+    await p.waitForSelector('.detail-title', { timeout: 8000 });
+    await p.waitForTimeout(500);
+    assert.equal(await has(), false, '保存したら消える');
+    assert.deepEqual(await p.evaluate(async () => (await window.Store.events('2027-06-20', '2027-06-20')).map((e) => [e.title, e.memo])), [['歯医者', '診察券']]);
+
+    // 直しかけ: 同じ予定の直しとして続く（2件にならない）
+    await p.locator('.side-panel button', { hasText: '編集' }).first().click();
+    await titleInput(p).fill('歯医者（午後）');
+    await p.waitForTimeout(500);
+    // その間に、ほかの人が別の日へ動かした
+    await p.evaluate(async () => { const e = (await window.Store.events('2027-06-20', '2027-06-20'))[0]; await window.Store.saveEvent({ ...e, start: e.start.replace('06-20', '07-15'), end: e.end.replace(/2027-06-2\d/, '2027-07-15') }); });
+    await reopen();
+    // 予定を読めない時は、控えも帯も残る
+    await p.evaluate(() => { window.__ev = window.Store.events; window.Store.events = async () => { throw new Error('x'); }; });
+    await banner.locator('button', { hasText: '続きを書く' }).click();
+    await p.waitForSelector('text=予定を読み込めませんでした', { timeout: 5000 });
+    assert.equal(await banner.isVisible(), true);
+    assert.equal(await has(), true);
+    await p.evaluate(() => { window.Store.events = window.__ev; });
+    await banner.locator('button', { hasText: '続きを書く' }).click();
+    await p.waitForSelector('.form-stack', { timeout: 5000 });
+    assert.equal(await p.locator('.side-panel .panel-title').innerText(), '予定を編集');
+    await save(p);
+    await p.waitForSelector('.detail-title', { timeout: 8000 });
+    assert.deepEqual(await p.evaluate(async () => (await window.Store.events('2027-06-01', '2027-07-31')).map((e) => [e.date, e.title])), [['2027-06-20', '歯医者（午後）']], '1件のまま・書いた方の日付');
+
+    // 破棄: 確認の「破棄する」・上の帯の「破棄する」
+    await openNew(p);
+    await titleInput(p).fill('やめる');
+    await p.waitForTimeout(500);
+    assert.equal(await has(), true);
+    await p.keyboard.press('Escape');
+    await p.locator('.discard-confirm button', { hasText: '破棄する' }).click();
+    await p.waitForTimeout(500);
+    assert.equal(await has(), false);
+    await openNew(p);
+    await titleInput(p).fill('やめる2');
+    await p.waitForTimeout(500);
+    await reopen();
+    await banner.locator('button', { hasText: '破棄する' }).click();
+    assert.equal(await has(), false);
+    assert.equal(await banner.isVisible(), false);
+    // 7 日より古い控えは出さない
+    await p.evaluate(() => localStorage.setItem('tsunagu.draft', JSON.stringify({ v: 1, at: Date.now() - 8 * 86400000, event: null, form: { title: '古い' } })));
+    await reopen();
+    assert.equal(await banner.isVisible(), false);
+  });
+
   await t('戻る: 書いた内容がある予定の入力は、端末の戻る・✕・Esc で確認を出す。履歴の段はずれない', async () => {
     const p = await freshPage();
     const layer = () => p.evaluate(() => (history.state && history.state.tsunaguLayer) || 0);

@@ -417,6 +417,24 @@ async function boot() {
     strandedBanner.appendChild(strActs);
     root.appendChild(strandedBanner);
 
+    // 書きかけの予定の控えが残っている時（開いた時に1回だけ見る・選ぶか、予定の画面を開くと消える）
+    const draftBanner = el('div', 'stranded-banner draft-banner');
+    draftBanner.hidden = true;
+    const draftHead = el('div', 'stranded-banner-msg');
+    draftHead.appendChild(iconEl('edit', 18));
+    const draftText = el('span', '', '');
+    draftHead.appendChild(draftText);
+    const draftActs = el('div', 'stranded-banner-actions');
+    const draftResumeBtn = el('button', 'kit-btn primary', STR.draftResume);
+    draftResumeBtn.type = 'button';
+    const draftDropBtn = el('button', 'kit-btn', STR.discard);
+    draftDropBtn.type = 'button';
+    draftActs.appendChild(draftResumeBtn);
+    draftActs.appendChild(draftDropBtn);
+    draftBanner.appendChild(draftHead);
+    draftBanner.appendChild(draftActs);
+    root.appendChild(draftBanner);
+
     // アプリ（TWA）の橋が死んだ時の案内（押すと閉じる・ボタンなし・同じ起動の間は1回だけ）。アプリの外には橋が無いので出ない
     let bridgeBannerShown = false;
     const bridgeBanner = el('div', 'stranded-banner bridge-banner');
@@ -771,6 +789,7 @@ async function boot() {
       refresh: () => refreshAll(),
       onClose: () => renderHelperDock(),
       onStackChange: () => renderHelperDock(),
+      onDraftTaken: () => { draftBanner.hidden = true; }, // 新しく書き始めた物が控えを置き換えた
       onStartViewChange: (vk) => saveView(vk),
       onPreviewTextScale: (scale) => applyTextScaleVars(scale),
       helperApi: {
@@ -842,6 +861,15 @@ async function boot() {
     closedRejoinBtn.onclick = () => {
       closePopover();
       panel.openRejoin();
+    };
+    draftResumeBtn.onclick = () => {
+      closePopover();
+      draftBanner.hidden = true;
+      panel.resumeDraft().then((ok) => { if (!ok) draftBanner.hidden = false; });
+    };
+    draftDropBtn.onclick = () => {
+      draftBanner.hidden = true;
+      panel.clearDraft();
     };
     strRejoinBtn.onclick = () => {
       closePopover();
@@ -1661,6 +1689,13 @@ async function boot() {
       applyDisplayPrefs(state.settings);
       renderMemberFilter();
       await loadAndRender({ keepCache: false });
+    }
+
+    const draft = panel.readDraft();
+    if (draft) {
+      const t = Array.from(draft.form.title.trim());
+      draftText.textContent = STR.draftMsg(t.length > 40 ? t.slice(0, 40).join('') + '…' : t.join(''));
+      draftBanner.hidden = false;
     }
 
     // Store 購読（家族の変更・同期状態の変化）

@@ -170,7 +170,7 @@ export function buildHelperGuideCard({ status, checking, justConnected, download
   return card;
 }
 
-export function createPanelController({ panelEl, onClose, onStackChange, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange, onPreviewTextScale, helperApi }) {
+export function createPanelController({ panelEl, onClose, onStackChange, onDraftTaken, getState, store, refresh, jumpToDate, layerBridge, onStartViewChange, onPreviewTextScale, helperApi }) {
   const headEl = panelEl.querySelector('.panel-head');
   const closeBtn = panelEl.querySelector('.panel-close');
   const titleEl = panelEl.querySelector('.panel-title');
@@ -213,6 +213,69 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   function isOpen() {
     return panelEl.classList.contains('open');
   }
+
+  // 書きかけの予定の控え（1件・この端末の中だけ）。触らずに「戻る」を続けて押した時や、OS がアプリを終わらせた時に、次に開いた所から書ける。
+  // 保存した・破棄した・元の中身へ戻した時に消す
+  const DRAFT_KEY = 'tsunagu.draft';
+  const DRAFT_KEEP_MS = 7 * 86400000;
+  let draftTimer = 0;
+  let draftOwner = null; // 控えの元の画面。前に開いた時の控えは、別の予定を開いて閉じただけでは消さない
+  function clearDraft() {
+    clearTimeout(draftTimer);
+    draftOwner = null;
+    try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
+  }
+  function keepDraft() {
+    clearTimeout(draftTimer);
+    const top = stack[stack.length - 1];
+    if (!isOpen() || !top || !top.draft) return;
+    if (!hasUnsaved()) { dropOwnDraft(); return; }
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(top.draft())); } catch (_) {}
+    if (draftOwner !== top && onDraftTaken) onDraftTaken();
+    draftOwner = top;
+  }
+  /** 今の画面が書いた控えだけを消す */
+  function dropOwnDraft() {
+    if (draftOwner && draftOwner === stack[stack.length - 1]) clearDraft();
+  }
+  /** 残っている控え（無い・古い・読めない時は null） */
+  function readDraft() {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY));
+      if (d && d.v === 1 && d.form && typeof d.form.title === 'string' && Date.now() - d.at < DRAFT_KEEP_MS) return d;
+    } catch (_) {}
+    return null;
+  }
+  /** 続きを開く。戻り値: 開けたか（予定を読めなかった時は false＝控えも帯も残す） */
+  async function resumeDraft() {
+    const draft = readDraft();
+    if (!draft) return true;
+    let event = draft.event || undefined;
+    if (event && event.id) {
+      // 直していた予定は、今の中身を取り直す（ほかの人が別の日へ動かしていても見つかるように、前後を広く見る）
+      const day = parseIso(String(event.start).slice(0, 10));
+      const { id, occurrence } = event;
+      let list;
+      try {
+        list = await store.events(iso(addDays(day, -400)), iso(addDays(day, 800)));
+      } catch (_) {
+        note(STR.draftErr);
+        return false;
+      }
+      event = list.find((x) => x.id === id && (x.occurrence || null) === (occurrence || null));
+      if (!event) note(STR.draftGone);
+    }
+    openEditor({ event, draft: draft.form });
+    draftOwner = stack[stack.length - 1] || null;
+    return true;
+  }
+  for (const type of ['input', 'change', 'click']) {
+    panelEl.addEventListener(type, () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(keepDraft, 300);
+    });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); });
 
   function hideDiscard() {
     if (discardCard) discardCard.remove();
@@ -304,6 +367,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   }
 
   function replaceRoot(page) {
+    dropOwnDraft(); // 書きかけを離れる（破棄した・元の中身へ戻した・保存した）
     const prevLen = stack.length;
     stack = [page];
     renderCurrent(null);
@@ -321,6 +385,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   }
 
   function closeUiOnly() {
+    dropOwnDraft();
     hideDiscard();
     runCleanups();
     stopCamera();
@@ -723,7 +788,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   const foldText = (s) => String(s || '').normalize('NFKC').toLowerCase().trim();
   const SUGGEST_MAX = 8;
 
-  function openEditor({ event, date, memberId, startTime } = {}) {
+  function openEditor({ event, date, memberId, startTime, draft } = {}) {
     const isEdit = !!(event && event.id);
     const { members } = getState();
     const defDate = date || (event ? String(event.start).slice(0, 10) : iso(todayDate()));
@@ -794,8 +859,15 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       ],
     ]);
     const openedContent = content();
+    if (draft) {
+      for (const k of Object.keys(form)) if (k !== 'id' && draft[k] !== undefined) form[k] = draft[k];
+      form.members = form.members.filter((id) => members.some((m) => m.id === id));
+      if (!canScope) form.editScope = 'all';
+      endRolled = false;
+      if (form.startDate) prevStartDow = parseIso(form.startDate).getDay();
+    }
     let stored = false; // 保存できた後は確認を出さない（詳細へ移るまでの間の戻るも）
-    let spanFrom = origStartDate; // 終了日までの日数を数える元の開始日（打ちかけ・空の間は前の値のまま）
+    let spanFrom = form.startDate || origStartDate; // 終了日までの日数を数える元の開始日（打ちかけ・空の間は前の値のまま）
     let saving = false; // 保存の処理中（二度押しで同じ予定が2件できないように）
 
     // 入力の候補（新しい予定だけ）。集めるのは開いた時の1回で、打つたびの絞り込みは手元だけ
@@ -864,6 +936,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       kind: 'editor',
       title: isEdit ? STR.editEventTitle : STR.newEventTitle,
       unsaved: () => !stored && content() !== openedContent,
+      draft: () => ({ v: 1, at: Date.now(), event: event || null, form }),
       render(body, acts) {
         const saveBtn = el('button', 'tb-btn', STR.save);
         saveBtn.type = 'button';
@@ -970,6 +1043,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
               }), event && event.occurrence ? { scope: 'all', occurrence: event.occurrence } : undefined);
             }
             stored = true;
+            dropOwnDraft();
             note(STR.toastSaved);
             await refresh();
             const curEvents = (getState().events || []);
@@ -4085,6 +4159,9 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       else back();
     },
     hasUnsaved,
+    readDraft,
+    resumeDraft,
+    clearDraft,
     depth: () => stack.length,
     close,
   };
