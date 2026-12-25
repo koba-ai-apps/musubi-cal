@@ -148,6 +148,7 @@ public class Main extends Activity {
             }
         }
         // 2026-12-18: 公開の組み（更新の道あり）の時だけ: 1日1回の予約・開いた時の確かめ・「更新があります」の通知。切なら何もしない
+        io.github.kobaaiapps.update.Updater.language(this, "ja");   // このアプリは日本語だけ（更新の通知と画面も）
         io.github.kobaaiapps.update.Updater.atOpen(this);
         float d = getResources().getDisplayMetrics().density;
         int pad = (int) (24 * d);

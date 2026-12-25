@@ -15,8 +15,8 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.18';
-export const BUILD_DATE = '2026-12-24';
+export const APP_VERSION = '1.0.19';
+export const BUILD_DATE = '2026-12-25';
 
 const TEN_MIN = 10 * 60 * 1000;
 const PING_INTERVAL = 5 * 60 * 1000; // 頁を開くたびに確かめ合いの ping を送るが、5分以内にもう送っていれば送らない（他の端末に静かな通知が並ばないように）

@@ -217,7 +217,7 @@ public final class SettingsKit {
         final Button[] bs = new Button[labels.length];
         final boolean multiRow = labels.length >= 5;
         final Runnable[] redraw = new Runnable[1];
-        final int[] cur = {Math.max(0, Math.min(labels.length - 1, initial))};
+        final int[] cur = {Math.max(-1, Math.min(labels.length - 1, initial))};   // -1＝今の値が分からない・一覧に無い＝どれも選んだ見た目にしない
 
         for (int i = 0; i < labels.length; i++) {
             final int k = i;
@@ -283,7 +283,7 @@ public final class SettingsKit {
             tray.setPadding(p, p, p, p);
             tray.setBackground(roundRect(c, padColor, lineColor, 12f, 1f));
             for (int i = 0; i < bs.length; i++) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(c, CTL_H_DP - 4), 1f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(c, CTL_H_DP) - 2 * p, 1f);   // 枠の内側（上下の余白を引く）ちょうど＝選んだ物の枠が外の枠に重ならない
                 if (i > 0) lp.leftMargin = dp(c, 2);
                 tray.addView(bs[i], lp);
             }

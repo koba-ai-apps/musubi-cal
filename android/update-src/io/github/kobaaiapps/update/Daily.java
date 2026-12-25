@@ -17,6 +17,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 
 import java.io.IOException;
+import java.util.Locale;
 
 /**
  * 2026-12-18: 公開アプリ（GitHub の道＝{@link Release#on}）の「開いた時と1日1回」の確かめと「更新があります（<版>）」の通知。
@@ -53,6 +54,21 @@ public class Daily extends JobService {
     }
 
     /**
+     * 画面の文の言葉を決める（English は公開アプリの道だけ・アプリの言葉の選びがあれば先・無ければ端末の言語）。
+     * 更新の道の設定（{@link Release}）は変えない。
+     */
+    static void speak(Context c) {
+        SharedPreferences s = prefs(c);
+        boolean pub = Release.on() || !s.getString("repo", "").isEmpty();
+        Update.english(Update.englishFor(pub, s.getString("lang", ""), Locale.getDefault().getLanguage()));
+    }
+
+    static void language(Context c, String choice) {
+        prefs(c).edit().putString("lang", choice == null ? "" : choice).apply();
+        speak(c);
+    }
+
+    /**
      * アプリを開いた時に1回（起動の Activity の onCreate・{@link Release#use} の後）。GitHub の道でなければ、前の予約と覚えた設定を消すだけ（配り口の道は今までどおり）。
      * GitHub の道なら: 設定を覚える・1日1回を予約・通知の許可を1回だけ聞く（Android 13〜）・前の確かめから1時間たっていれば裏で確かめる。
      */
@@ -71,6 +87,7 @@ public class Daily extends JobService {
         }
         if (!Release.repo().equals(s.getString("repo", "")) || !Release.app().equals(s.getString("app", "")))
             s.edit().putString("repo", Release.repo()).putString("app", Release.app()).remove("noticed").apply();
+        speak(c);
         schedule(c);
         if (Build.VERSION.SDK_INT >= 33 && !s.getBoolean("asked", false)
                 && a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -107,6 +124,7 @@ public class Daily extends JobService {
     /** 確かめて、新しい版で まだ知らせていなければ通知（裏の thread で呼ぶ）。届かない・断られた時は黙る。 */
     static void check(Context c) {
         if (!load(c) || Updater.running()) return;
+        speak(c);
         SharedPreferences s = prefs(c);
         s.edit().putLong("last", System.currentTimeMillis()).apply();
         Update.Info i;
@@ -125,13 +143,13 @@ public class Daily extends JobService {
                 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return false;
         try {
             NotificationManager nm = c.getSystemService(NotificationManager.class);
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "アプリの更新", NotificationManager.IMPORTANCE_DEFAULT));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, Update.say("アプリの更新", "App updates"), NotificationManager.IMPORTANCE_DEFAULT));
             PendingIntent tap = PendingIntent.getActivity(c, 0, new Intent(c, Fetch.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(c, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle("更新があります（" + i.name + "）")
-                    .setContentText("タップするとダウンロードしてインストールします")
+                    .setContentTitle(Update.say("更新があります（" + i.name + "）", "Update available (" + i.name + ")"))
+                    .setContentText(Update.say("タップするとダウンロードしてインストールします", "Tap to download and install"))
                     .setContentIntent(tap)
                     .setAutoCancel(true)
                     .build();
@@ -140,6 +158,15 @@ public class Daily extends JobService {
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    /** 自動の確認を切った時（アプリの設定の切り替え）: 1日1回の予約と出ている通知を消す。覚えた設定は残す＝{@link #atOpen} で予約し直す。 */
+    static void off(Context c) {
+        try {
+            c.getSystemService(JobScheduler.class).cancel(JOB);
+        } catch (RuntimeException ignored) {
+        }
+        cancelNotice(c);
     }
 
     /** 通知を下ろす（取り込みを始めた時）。 */

@@ -733,7 +733,7 @@ public class CoreTest {
                     "Main は底に頁が居て、日の付かない開き方で、頁が生きていれば何もせず閉じる（頁を片付けて開き直さない）");
             eq(true, bridge.contains("boolean pageAlive()") && bridge.contains("boolean keepPage()") && bridge.contains("REOPEN_TAP_MS") && bridge.contains("launchAt != 0 && twa != null && session != null && channelReady && navSinceLaunch"),
                     "Bridge.pageAlive は 開いた頁・接続・session・橋が開いている");
-            // ウィジェットの ↻: 頁が生きていれば頁を前に出さず橋で sync-now・Main とは別の task・落ちる道は今日の日を開く
+            // ウィジェットの ↻: 頁が生きていれば橋で sync-now・Main とは別の task・できない時は案内だけ（アプリは開かない）
             String render = read(root, dir + "Render.java"), refresh = read(root, dir + "Refresh.java");
             int ra = mf.indexOf("android:name=\".Refresh\"");
             int re = ra < 0 ? -1 : mf.indexOf("/>", ra);
@@ -741,10 +741,27 @@ public class CoreTest {
                     "Refresh は Main とは別の task（taskAffinity が空・頁の task を前に出さない）");
             eq(true, render.contains("new Intent(c, Refresh.class)") && render.contains("static PendingIntent refresh(Context c)"), "↻ は Refresh へ");
             eq(true, bridge.contains("boolean syncNow()") && bridge.contains("sync-now") && bridge.contains("if (!pageAlive()) return false;"), "Bridge.syncNow は頁が生きている時だけ橋で sync-now を送る");
-            eq(true, refresh.contains("Bridge.I.syncNow()") && refresh.contains("WAIT_MS = 10_000") && refresh.contains("DayLink.url("), "Refresh: 送れなければ・10 秒来なければ、今日の日を開く道へ落ちる");
+            eq(true, refresh.contains("Bridge.I.syncNow()") && refresh.contains("R.string.refresh_closed") && !refresh.contains("startActivity("), "Refresh: 送れなければ・返事が来なければ案内だけを出す（アプリは開かない）");
+            // 返事を画面で待たない（10 秒ホーム画面が止まって見えた）・待ちを外さない（続けて押すと前の画面の後始末が次の待ちを消した・2026-12-25 試験機）
+            eq(false, refresh.contains("onDestroy()") || refresh.contains("onFeedSaved(null)"), "Refresh は待たずに閉じ、後始末で次の待ちを外さない");
+            // 同じ月を描き直しても、ちがう中身の絵になる（HyperOS 4 のホーム画面は、前と同じ中身の絵が来ると捨てた方を使って何も描けない）
+            java.util.Set<Integer> grounds = new java.util.HashSet<>();
+            for (int n = -64; n < 0; n++) {
+                int g = Month.ground(n), pre = 0;
+                for (int sh = 16; sh >= 0; sh -= 8) pre = pre << 8 | Math.round((g >> sh & 255) * 3 / 255f);      // 絵の中の値（濃さを掛けた後）
+                eq(3, g >>> 24, "地は見えない薄さ");
+                grounds.add(pre);
+            }
+            eq(64, grounds.size(), "続く 64 回は、絵の中の値が全部ちがう");
+            eq(true, read(root, dir + "MonthDraw.java").contains("cv.drawColor(Month.ground(DRAWN.getAndIncrement()));"), "月の絵の地は毎回変える");
+            // 月の絵は枠ごと入れ直す
+            eq(true, render.contains("rv.removeAllViews(R.id.month_box);") && render.contains("rv.addView(R.id.month_box, imgs);") && !render.contains("rv.setImageViewBitmap("), "月の絵は枠ごと入れ直す");
+            // 月の頭の字と枠は px（Android 17 の HyperOS 4 はウィジェットの dp だけ縮める＝dp の枠と sp の字を混ぜると切れる）
+            int mo = render.indexOf("private static RemoteViews month(");
+            String month = mo < 0 ? "" : render.substring(mo);
+            eq(true, month.contains("hd.titleW * density, TypedValue.COMPLEX_UNIT_PX") && month.contains("hd.titleSp * density") && !month.contains("COMPLEX_UNIT_SP") && !month.contains("COMPLEX_UNIT_DIP"), "月の頭は字も枠も px");
             eq(true, read(root, dir + "Widgets.java").contains("onFeedSaved"), "写しを受け取ったら ↻ の待ちへ知らせる");
-            // ↻ で上下のバーが黒くならない: 窓は 1x1（バーに掛からない）・念のためバーは透明
-            eq(true, refresh.contains("shrinkWindow();") && refresh.contains("p.width = 1;") && refresh.contains("p.height = 1;"), "Refresh の窓は 1x1（全画面の透明の窓はバーを黒くした）");
+            // ↻ で上下のバーが黒くならない: onCreate の中で閉じる（窓を出さない）・念のためバーは透明
             String styles = read(root, "app/src/main/res/values/styles.xml");
             int ta = styles.indexOf("<style name=\"RefreshTheme\"");
             int te = ta < 0 ? -1 : styles.indexOf("</style>", ta);

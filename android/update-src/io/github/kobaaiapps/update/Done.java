@@ -19,7 +19,8 @@ public class Done extends BroadcastReceiver {
     @SuppressWarnings("deprecation")          // getParcelableExtra(名前, 型) は Android 13 から（古いスマホは 12 から）
     public void onReceive(Context c, Intent i) {
         if (!action(c).equals(i.getAction())) return;
-        Updater.Screen sc = Updater.screen;
+        Daily.speak(c);
+        Updater.Screen sc = Updater.screen();
         int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
@@ -37,16 +38,17 @@ public class Done extends BroadcastReceiver {
                 }
                 Updater.answered(sid);   // 1.28（査読 R6 軽微7）: 捨てた＝待ちを下ろす（もう一度「更新」を押せる）
                 Updater.clean(c);
-                Toast.makeText(c, "アプリを開いて、もう一度「更新」を押してください", Toast.LENGTH_LONG).show();
+                Toast.makeText(c, Update.say("アプリを開いて、もう一度「更新」を押してください", "Open the app and tap Update again"), Toast.LENGTH_LONG).show();
             }
             return;
         }
         Updater.answered(i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1));   // 1.28（査読 R6 軽微7）: 答えが来た＝待ちを下ろす
         Updater.clean(c);
         if (st == PackageInstaller.STATUS_SUCCESS) return;
-        String msg = st == PackageInstaller.STATUS_FAILURE_ABORTED ? "更新をキャンセルしました"
-                : "更新できませんでした（" + st + (i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) == null ? ""
-                        : "・" + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)) + "）";
+        String detail = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        String msg = st == PackageInstaller.STATUS_FAILURE_ABORTED ? Update.say("更新をキャンセルしました", "Update canceled")
+                : Update.say("更新できませんでした（" + st + (detail == null ? "" : "・" + detail) + "）",
+                        "Couldn't update (" + st + (detail == null ? "" : ", " + detail) + ")");
         if (sc != null) sc.installResult(msg);
         else if (st != PackageInstaller.STATUS_FAILURE_ABORTED) Toast.makeText(c, msg, Toast.LENGTH_LONG).show();
     }

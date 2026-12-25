@@ -27,7 +27,8 @@ public class Fetch extends Activity implements Updater.Screen {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        setTitle("アプリの更新");
+        Daily.speak(this);
+        setTitle(Update.say("アプリの更新", "App update"));
         int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 20, getResources().getDisplayMetrics());
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -38,7 +39,7 @@ public class Fetch extends Activity implements Updater.Screen {
         bar.setMax(100);
         bar.setIndeterminate(true);
         allow = new Button(this);
-        allow.setText("設定を開く");
+        allow.setText(Update.say("設定を開く", "Open settings"));
         allow.setVisibility(View.GONE);
         allow.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -46,7 +47,7 @@ public class Fetch extends Activity implements Updater.Screen {
             }
         });
         Button close = new Button(this);
-        close.setText("閉じる");
+        close.setText(Update.say("閉じる", "Close"));
         close.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 finish();
@@ -57,7 +58,7 @@ public class Fetch extends Activity implements Updater.Screen {
         box.addView(allow);
         box.addView(close);
         setContentView(box);
-        msg.setText("更新を確かめています…");
+        msg.setText(Update.say("更新を確かめています…", "Checking for updates…"));
     }
 
     @Override
@@ -75,22 +76,24 @@ public class Fetch extends Activity implements Updater.Screen {
 
     @Override
     protected void onStop() {
-        if (Updater.screen == this) Updater.setScreen(null);
+        Updater.clearScreen(this);
         super.onStop();
     }
 
     private void go() {
         if (started) return;
         if (!Daily.load(this)) {
-            show("更新の設定がありません。アプリを開き直してください", false);
+            show(Update.say("更新の設定がありません。アプリを開き直してください", "Updates aren't set up. Please reopen the app."), false);
             return;
         }
         if (Updater.running()) {
-            show(Updater.confirming() ? "インストール画面で「インストール」をタップしてください" : "更新しています…", true);
+            show(Updater.confirming() ? Update.say("インストール画面で「インストール」をタップしてください", "Tap “Install” on the install screen")
+                    : Update.say("更新しています…", "Updating…"), true);
             return;
         }
         if (!Updater.canInstall(this)) {
-            show("このアプリからのインストールを許可してください（「設定を開く」→ 許可して戻る）", false);
+            show(Update.say("このアプリからのインストールを許可してください（「設定を開く」→ 許可して戻る）",
+                    "Allow installs from this app (tap “Open settings”, allow it, then come back)"), false);
             allow.setVisibility(View.VISIBLE);
             return;
         }
@@ -104,14 +107,14 @@ public class Fetch extends Activity implements Updater.Screen {
                 try {
                     Updater.update(app, new Updater.Progress() {
                         public void found(final Update.Info i) {
-                            post("更新があります（" + i.name + "）。ダウンロードしています…", -1);
+                            post(Update.say("更新があります（" + i.name + "）。ダウンロードしています…", "Update available (" + i.name + "). Downloading…"), -1);
                         }
 
                         public void at(int percent) {
-                            post("ダウンロードしています… " + percent + "%", percent);
+                            post(Update.say("ダウンロードしています… ", "Downloading… ") + percent + "%", percent);
                         }
                     });
-                    done = "インストール画面で「インストール」をタップしてください";
+                    done = Update.say("インストール画面で「インストール」をタップしてください", "Tap “Install” on the install screen");
                 } catch (IOException ex) {
                     done = Updater.why(ex);
                 }

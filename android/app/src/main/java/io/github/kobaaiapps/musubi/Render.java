@@ -97,7 +97,7 @@ final class Render {
 
     /**
      * ↻: 頁に同期してもらう（サーバーが無いので、頁が予定表の写しを橋で渡し直す＝頭の時刻が新しくなる）。Refresh が、頁が生きていれば橋で sync-now を送って
-     * 頁を前に出さず黙って済ませ、そうでなければ（頁が無い・10 秒来ない）アプリを開いて今日の日を開く道（読み込み直す）へ落ちる。
+     * 黙って済ませ、そうでなければ（頁が無い・返事が無い）「アプリを開くと更新されます」の案内だけを出す（アプリは開かない）。
      */
     static PendingIntent refresh(Context c) {
         return PendingIntent.getActivity(c, 0x5e1f, new Intent(c, Refresh.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -212,7 +212,7 @@ final class Render {
                 r.setTextViewText(R.id.who, e.birthday ? "" : whoDots(f, e));
                 sp(r, R.id.who, 10, o);
             }
-            if (Build.VERSION.SDK_INT >= 31) r.setViewLayoutWidth(R.id.time, (narrow ? 40 : 58) * o.scale(), TypedValue.COMPLEX_UNIT_DIP);
+            if (Build.VERSION.SDK_INT >= 31) r.setViewLayoutWidth(R.id.time, (narrow ? 40 : 58) * o.scale() * c.getResources().getDisplayMetrics().density, TypedValue.COMPLEX_UNIT_PX);
             sp(r, R.id.time, narrow ? 11 : 12, o);
             sp(r, R.id.title, 14, o);
         }
@@ -313,27 +313,30 @@ final class Render {
         float density = c.getResources().getDisplayMetrics().density;
         // 頭: ‹ › は 66dp×56dp（低い時は高さ 48・狭い時は幅 48 まで）・字は設定の「頭の字」に付いてくる・「2026年 10月」（年は少し小さく）。
         // 狭い時の詰め方は core/Month.head
-        Month.Head hd = Month.head(w, h, o.headScale(), ym, cur);
+        // 字も枠の幅も px で渡す: Android 17 の HyperOS 4 のホーム画面は、ウィジェットの中の dp だけを約 0.78 倍に縮め、字（sp）は縮めない
+        // ＝dp の枠に sp の字が入らず「2026年 1…」と切れた（2026-12-25 試験機）。px ならどのホーム画面でも同じ比になる。端末の文字の大きさもここで掛ける
+        float headScale = o.headScale() * c.getResources().getConfiguration().fontScale;
+        Month.Head hd = Month.head(w, h, headScale, ym, cur);
         rv.setViewPadding(R.id.head_h, 0, Math.round(hd.rowH * density), 0, 0);          // 頭の高さ（余白で決める＝11 でも同じ）
         // Android 11 は月の名前の幅を固定できない＝1桁の月に数字1つ分の空白を足して「9月」と「10月」の幅を近づける
         String monthText = Build.VERSION.SDK_INT < 31 && hd.month.length() == 2 ? "\u2007" + hd.month : hd.month;
         SpannableStringBuilder ttl = new SpannableStringBuilder(hd.year != null ? hd.year + " " + monthText : monthText);
         if (hd.year != null) ttl.setSpan(new RelativeSizeSpan(Month.YEAR_REL), 0, hd.year.length() + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         rv.setTextViewText(R.id.hd, ttl);
-        rv.setTextViewTextSize(R.id.hd, TypedValue.COMPLEX_UNIT_SP, hd.titleSp);
-        if (Build.VERSION.SDK_INT >= 31) rv.setViewLayoutWidth(R.id.hd, hd.titleW, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setTextViewTextSize(R.id.hd, TypedValue.COMPLEX_UNIT_PX, hd.titleSp * density);
+        if (Build.VERSION.SDK_INT >= 31) rv.setViewLayoutWidth(R.id.hd, hd.titleW * density, TypedValue.COMPLEX_UNIT_PX);
         for (int a : new int[]{R.id.prev, R.id.next}) {
-            rv.setTextViewTextSize(a, TypedValue.COMPLEX_UNIT_SP, hd.arrowSp);
+            rv.setTextViewTextSize(a, TypedValue.COMPLEX_UNIT_PX, hd.arrowSp * density);
             if (Build.VERSION.SDK_INT >= 31) {
                 rv.setViewPadding(a, 0, 0, 0, 0);
-                rv.setViewLayoutWidth(a, hd.arrow, TypedValue.COMPLEX_UNIT_DIP);
+                rv.setViewLayoutWidth(a, hd.arrow * density, TypedValue.COMPLEX_UNIT_PX);
             } else {        // Android 11: 幅は字の幅＋左右の余白（字の幅は大きさの 4 割と見積もる）
                 int pad = Math.round(Math.max(0f, (hd.arrow - hd.arrowSp * 0.4f) / 2f) * density);
                 rv.setViewPadding(a, pad, 0, pad, 0);
             }
         }
-        rv.setTextViewTextSize(R.id.back, TypedValue.COMPLEX_UNIT_SP, hd.backSp);
-        rv.setTextViewTextSize(R.id.status, TypedValue.COMPLEX_UNIT_SP, 11 * o.headScale());     // 頭の右の時刻も頭の字（head の見積もりと同じ）
+        rv.setTextViewTextSize(R.id.back, TypedValue.COMPLEX_UNIT_PX, hd.backSp * density);
+        rv.setTextViewTextSize(R.id.status, TypedValue.COMPLEX_UNIT_PX, 11 * headScale * density);     // 頭の右の時刻も頭の字（head の見積もりと同じ）
         rv.setOnClickPendingIntent(R.id.hd, away ? monthStep(c, id, 0) : open(c));     // 他の月では題を押すと今月へ
         rv.setOnClickPendingIntent(R.id.prev, monthStep(c, id, -1));
         rv.setOnClickPendingIntent(R.id.next, monthStep(c, id, 1));
@@ -352,8 +355,12 @@ final class Render {
         float px = dm.density;
         double cap = 1.5 * dm.widthPixels * dm.heightPixels * 4 * 0.5, need = 2.0 * 4 * gw * px * gh * px;
         if (need > cap) px *= (float) Math.sqrt(cap / need);
-        rv.setImageViewBitmap(R.id.img_light, MonthDraw.draw(c, false, g, today, ym, o, fit, gw, gh, px));
-        rv.setImageViewBitmap(R.id.img_dark, MonthDraw.draw(c, true, g, today, ym, o, fit, gw, gh, px));
+        // 絵は枠（month_imgs）ごと毎回入れ直す（HyperOS 4 のホーム画面で、前の絵の読み込みの失敗を引き継がないように・本命の手当ては Month.ground）
+        RemoteViews imgs = new RemoteViews(c.getPackageName(), R.layout.month_imgs);
+        imgs.setImageViewBitmap(R.id.img_light, MonthDraw.draw(c, false, g, today, ym, o, fit, gw, gh, px));
+        imgs.setImageViewBitmap(R.id.img_dark, MonthDraw.draw(c, true, g, today, ym, o, fit, gw, gh, px));
+        rv.removeAllViews(R.id.month_box);
+        rv.addView(R.id.month_box, imgs);
         rv.setOnClickPendingIntent(R.id.month_area, open(c));        // 曜日の行など、日の升目でない所を押すとアプリを開くだけ
         // 日の升目を押すと、アプリがその日を開く: 押す場所（透明の升目）を絵の升目に重ねる。曜日の行の高さは余白で決める（11 でも同じ）。
         // 設定の画面の見本は押せなくてよい（置かない）

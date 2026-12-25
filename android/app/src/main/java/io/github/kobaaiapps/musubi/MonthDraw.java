@@ -26,6 +26,9 @@ import io.github.kobaaiapps.style.UdFont;
 final class MonthDraw {
     private MonthDraw() {}
 
+    /** 描いた回数（地の値を毎回変えるため・初めの値は起動ごとにばらす）。 */
+    private static final java.util.concurrent.atomic.AtomicInteger DRAWN = new java.util.concurrent.atomic.AtomicInteger((int) (System.currentTimeMillis() & 0xffff));
+
     private static final String[] DOW = {"日", "月", "火", "水", "木", "金", "土"};
 
     /** ym の月を gw×gh（dp）の絵に px（1dp の画素数）で描く。today＝朱の丸を付ける日。o＝月曜始まり・六曜・祝日の名前。 */
@@ -40,6 +43,7 @@ final class MonthDraw {
 
         Bitmap bm = Bitmap.createBitmap(Math.max(1, Math.round(gw * px)), Math.max(1, Math.round(gh * px)), Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(bm);
+        cv.drawColor(Month.ground(DRAWN.getAndIncrement()));      // 毎回ちがう絵にする（見えない薄さ・訳は Month.ground）
         cv.scale(px, px);           // ここから先は dp で描く
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         // 1.7: 字は BIZ UDPGothic（入れた書体は ふつう と 太い の2つ＝前の中くらい（500）は ふつう で描く）

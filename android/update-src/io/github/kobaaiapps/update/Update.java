@@ -15,6 +15,33 @@ import java.util.regex.Pattern;
 public final class Update {
     private Update() {}
 
+    // ---- 画面の文の言葉。English になるのは公開アプリの道（Releases）の時だけ（Android の側が english を呼ぶ・呼ばなければ日本語）
+
+    private static volatile boolean english;
+
+    /** English で出すか: 公開アプリの道で、アプリの言葉の選び（"ja"・"en"）か、選びが無ければ端末の言語が日本語でない時。 */
+    public static boolean englishFor(boolean publicRoad, String choice, String device) {
+        if (!publicRoad || "ja".equals(choice)) return false;
+        return "en".equals(choice) || !"ja".equalsIgnoreCase(device);
+    }
+
+    public static void english(boolean on) { english = on; }
+
+    public static String say(String ja, String en) { return english ? en : ja; }
+
+    /** 画面の登録の置き場（外す時は自分の物だけ＝重なった画面が閉じても下の画面の登録を消さない）。画面の糸で使う。 */
+    public static final class Slot<T> {
+        private volatile T v;
+
+        public void set(T s) { v = s; }
+
+        public T get() { return v; }
+
+        public void clear(T own) {
+            if (v == own) v = null;
+        }
+    }
+
     /**
      * 読む先の順（1.26.1: 外で新しい版を取れなかった）。先に許可した網の配り口のサーバー、
      * 届かない（つながらない・時間切れ）時だけ配り口のサーバーの Tailscale の住所（外の Tailscale の電話から届く）。
@@ -84,12 +111,14 @@ public final class Update {
      * latest を答えた住所から取っている＝届かなかったのではない。
      */
     public static String cutWhy(java.io.IOException ex) {
-        return ex instanceof Answered ? null : "ダウンロードが途中で切れました（" + ex.getClass().getSimpleName() + "）";
+        String n = ex.getClass().getSimpleName();
+        return ex instanceof Answered ? null : say("ダウンロードが途中で切れました（" + n + "）", "The download was interrupted (" + n + ")");
     }
 
     /** 1.28（査読 R6 重要1）: 取り込みに要る空きが足りない時の画面の言葉（足りていれば null）。 */
     public static String spaceWhy(long usable, long size) {
-        return usable >= size ? null : "空きが足りません（" + (size + 1048575) / 1048576 + " MB 要ります）";
+        long mb = (size + 1048575) / 1048576;
+        return usable >= size ? null : say("空きが足りません（" + mb + " MB 要ります）", "Not enough storage (" + mb + " MB needed)");
     }
 
     /** 読む先（パッケージ名は英数とドットだけ＝そのまま道に入れる）。 */
@@ -134,10 +163,10 @@ public final class Update {
      * 配り口の道: 版の番号が答えと同じで今より上。GitHub の道（i.url あり）: 版の名前がタグと同じで、版の番号が今より上。
      */
     public static String verifyWhy(String myPkg, String gotPkg, long gotCode, String gotName, Info i, long current, byte[][] mine, byte[][] theirs) {
-        if (myPkg == null || !myPkg.equals(gotPkg)) return "別のアプリのファイルです";
+        if (myPkg == null || !myPkg.equals(gotPkg)) return say("別のアプリのファイルです", "The file is for a different app");
         if (i.url == null ? gotCode != i.code || gotCode <= current : gotName == null || !gotName.equals(i.name) || gotCode <= current)
-            return "バージョンが合いません";
-        if (!sameSigners(mine, theirs)) return "署名がいつもと違うため、更新しません";
+            return say("バージョンが合いません", "The version doesn't match");
+        if (!sameSigners(mine, theirs)) return say("署名がいつもと違うため、更新しません", "Not updated: the signature differs from this app's");
         return null;
     }
 
