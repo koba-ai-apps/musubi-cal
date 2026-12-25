@@ -2,6 +2,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 
+import io.github.kobaaiapps.musubi.core.BackupRule;
 import io.github.kobaaiapps.musubi.core.Colors;
 import io.github.kobaaiapps.musubi.core.NoticeEdit;
 import io.github.kobaaiapps.musubi.core.DayLink;
@@ -528,6 +529,8 @@ public class CoreTest {
         eq("https://example.com/", DayLink.target("https://example.com/", "https://evil.example/x?d=abc"), "DayLink: 壊れた日は起動の URL のまま");
         eq("https://example.com/", DayLink.target("https://example.com/", null), "DayLink: 住所が無ければ起動の URL のまま");
 
+        backupRule();
+
         if (a.length > 0) {
             udColors(a[0]);
             manifest(a[0]);
@@ -535,6 +538,7 @@ public class CoreTest {
             launchFlow(a[0]);
             asyncDraw(a[0]);
             backupRules(a[0]);
+            backupFlow(a[0]);
         }
 
         System.out.println((bad == 0 ? "OK " : "NG ") + (n - bad) + "/" + n);
@@ -589,6 +593,83 @@ public class CoreTest {
 
     static String read(String root, String rel) throws java.io.IOException {
         return new String(java.nio.file.Files.readAllBytes(new java.io.File(root, rel).toPath()), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** 自動バックアップの判定（core/BackupRule）: 件数が大きく減った・読み返しの照らし・再試行の上限・固まった書き込みの時間切れ。 */
+    static void backupRule() {
+        eq(false, BackupRule.shrunk(0, 1), "BackupRule: 前の件数が分からなければ通す");
+        eq(false, BackupRule.shrunk(4, 2), "BackupRule: 半分ちょうどは通す");
+        eq(true, BackupRule.shrunk(4, 1), "BackupRule: 半分未満は止める");
+        eq(true, BackupRule.shrunk(5, 2), "BackupRule: 奇数の半分未満");
+        eq(false, BackupRule.shrunk(5, 3), "BackupRule: 奇数の半分以上");
+
+        long r0 = BackupRule.retryDelayMs(0), r1 = BackupRule.retryDelayMs(1), r2 = BackupRule.retryDelayMs(2);
+        eq(true, r0 > 0 && r1 > r0 && r2 > r1, "BackupRule: 再試行は間をあけて延ばす");
+        eq(0L, BackupRule.retryDelayMs(3), "BackupRule: 3 回で打ち切る");
+
+        byte[] want = "0123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String[][] reads = {{"0123456789", "true"}, {"01234", "false"}, {"0123456789xx", "false"}, {"012345678X", "false"}, {"", "false"}};
+        for (String[] c : reads) {
+            try {
+                eq(Boolean.valueOf(c[1]), BackupRule.sameContent(want, new java.io.ByteArrayInputStream(c[0].getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                        "BackupRule: 読み返し " + c[0]);
+            } catch (java.io.IOException ex) {
+                eq("読める", String.valueOf(ex), "sameContent");
+            }
+        }
+
+        final boolean[] ran = {false};
+        try {
+            BackupRule.withTimeout(live -> { ran[0] = live.getAsBoolean(); }, 2000, () -> { ran[0] = false; });
+        } catch (Exception ex) {
+            eq("通る", String.valueOf(ex), "withTimeout");
+        }
+        eq(true, ran[0], "BackupRule: 時間内の仕事は走る");
+        String thrown = "";
+        try {
+            BackupRule.withTimeout(live -> { throw new java.io.IOException("x"); }, 2000, () -> { });
+        } catch (Exception ex) {
+            thrown = ex.getClass().getSimpleName();
+        }
+        eq("IOException", thrown, "BackupRule: 仕事の失敗はそのまま返す");
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1), lateDone = new java.util.concurrent.CountDownLatch(1);
+        final boolean[] wroteLate = {true};
+        thrown = "";
+        try {
+            // 中断を聞かない固まり方でも、待つ側は戻る
+            BackupRule.withTimeout(live -> {
+                while (true) {
+                    try { never.await(); break; } catch (InterruptedException ignored) { /* 聞かない */ }
+                }
+                wroteLate[0] = live.getAsBoolean();
+            }, 200, lateDone::countDown);
+        } catch (Exception ex) {
+            thrown = ex.getClass().getSimpleName();
+        }
+        eq("TimeoutException", thrown, "BackupRule: 固まった仕事は時間切れ");
+        eq(1L, lateDone.getCount(), "BackupRule: 固まっている間は、終わった知らせを出さない");
+        never.countDown();
+        boolean told = false;
+        try { told = lateDone.await(2, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ex) { /* 下の eq で落ちる */ }
+        eq(true, told, "BackupRule: 固まった仕事が後で動いたら知らせる");
+        eq(false, wroteLate[0], "BackupRule: 後で動いた仕事には、もう書かないよう伝わる");
+    }
+
+    /** 自動バックアップのアプリ側の決まり（Android の部品を使う所は、書き方で確かめる）。 */
+    static void backupFlow(String root) {
+        String dir = "app/src/main/java/" + PKG.replace('.', '/') + "/";
+        try {
+            String bk = read(root, dir + "Backup.java"), pick = read(root, dir + "BackupPick.java");
+            eq(true, bk.contains(".put(\"count\"") && bk.contains(".put(\"hash\""), "Backup: 件数とハッシュを backup-state で返す");
+            eq(true, bk.contains("optBoolean(\"auto\"") && bk.contains("BackupRule.shrunk("), "Backup: 自動の書き込みは、半分未満ならアプリでも書かない");
+            eq(true, bk.contains("BackupRule.sameContent("), "Backup: 書いた後に読み返して照らす");
+            eq(true, bk.contains("BackupRule.withTimeout("), "Backup: 書き込みに時間切れ");
+            eq(true, bk.contains("BackupRule.retryDelayMs("), "Backup: 失敗したら間をあけて再試行");
+            eq(true, pick.indexOf("isHierarchical()") >= 0 && pick.indexOf("isHierarchical()") < pick.indexOf("getQueryParameter("),
+                    "BackupPick: 階層の無い住所は読まずに閉じる（落ちない）");
+        } catch (java.io.IOException ex) {
+            eq("読める", String.valueOf(ex), "backupFlow");
+        }
     }
 
     /** 機種変更の写し: 予定表の写し（feed.json・items.json）とウィジェットの設定・前の版の控えを、Google の写しにも機種変更の写しにも入れない

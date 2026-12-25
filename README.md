@@ -81,6 +81,7 @@ node pc-helper/test_installer.mjs   # PC ヘルパーの入れる係（Windows �
 node test/widget_text.mjs        # 通知の本文をウィジェットが読めるか（javac がある時だけ）
 node test/widget_core.mjs        # ウィジェットの部品（予定の並べ方・月の升目・設定）と manifest の決まり（javac がある時だけ）
 node test/widget_feed.mjs        # 頁が作るウィジェットの予定表の写しを、アプリの部品で読んで照らす（Java の照らしは javac がある時だけ）
+node test/ui_logic.mjs           # 予定の入力・検索・最初の設定の動き（ブラウザーなしで動く）
 node test/e2e.mjs                # 画面の結合（Playwright の Chromium が要る）
 ```
 

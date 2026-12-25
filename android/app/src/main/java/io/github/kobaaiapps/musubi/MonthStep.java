@@ -12,7 +12,7 @@ import io.github.kobaaiapps.musubi.core.Plan;
 
 /**
  * 月のカレンダーの ‹ ›・「今月」（月送り）。見ている月はウィジェットごとに覚え、日付が変わったら今月に戻る（core/Month.view）。
- * 頁が渡した予定表の写しの範囲（今月の前 1 か月〜先 3 か月）の外の月へは送らない（その月は何も読めていないため）。
+ * 頁が渡した予定表の写しの範囲（今月の前 12 か月〜先 12 か月・予定が多すぎる時はもっと狭い）の外の月へは送らない（その月は何も読めていないため）。
  */
 public class MonthStep extends BroadcastReceiver {
     static final String ACTION = "io.github.kobaaiapps.musubi.action.MONTH";

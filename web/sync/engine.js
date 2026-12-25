@@ -1,6 +1,7 @@
 // engine.js - 予定表の中身の本体（同期の約束 v1）。頁・sw.js・試験（Node）から同じに動く。
 // 環境に依らない: 保存（storage）・時計（now）・送る道（transport）・購読（subscribe）は外から渡す。
-//   env = { storage, now?, transport?, subscribe?, unsubscribe?, kind?, emit?, randomHex?, stopWhenStranded? }
+//   env = { storage, now?, transport?, subscribe?, unsubscribe?, kind?, emit?, notify?, randomHex?, stopWhenStranded? }
+//   notify(通知の中身) … 頁から出す端末の通知（受け取りの道の外で端末が増えた時）。無ければ登録済みのサービスワーカーで出す
 //   transport = { send({endpoint, headers, bodyBase64}) → {ok, status}（送れなければ例外）, state?() → 'unknown'|'twa'|'helper'|'none', onReady?(cb)＝送る道がつなぎ直った時（送り待ちをすぐ送る） }
 //   subscribe(vapidPublicKeyB64u, {ask}) → {endpoint, p256dh, auth} か null（頁だけ。sw.js では渡さない）
 //   unsubscribe() … 今の購読を、通知の許可の状態によらず解約する（頁だけ。家族を作り直す・入り直す時に古い宛先を使えなくする）
@@ -15,13 +16,18 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.19';
+export const APP_VERSION = '1.0.20';
 export const BUILD_DATE = '2026-12-25';
 
 const TEN_MIN = 10 * 60 * 1000;
 const PING_INTERVAL = 5 * 60 * 1000; // 頁を開くたびに確かめ合いの ping を送るが、5分以内にもう送っていれば送らない（他の端末に静かな通知が並ばないように）
 const RESEND_BATCH = 20;
+const SENT_MARKS = 5000;               // 相手ごとに「送った時刻」を覚える控えの数
 const RESEND_QUIET = 10 * 60 * 1000;
+// 定期の同期で、返事（便り）の無い端末へ同じ物を送り直す間・確かめ合う間。1 時間から倍々に広げ、1 日で頭打ち
+const RESEND_SLOW = 3600 * 1000;
+const RESEND_SLOW_MAX = 24 * 3600 * 1000;
+const BULK_LOCK = 'tsunagu-bulk';     // まとめて書く（読み込み・写しの橋）と、その控えを積む所を順番にする鍵の名前
 const OUTBOX_MAX_AGE = 28 * 24 * 3600 * 1000;
 const TTL_DEFAULT = 28 * 24 * 3600;
 const DAY_MS = 24 * 3600 * 1000;
@@ -36,7 +42,7 @@ const REVEAL_GAP = 30 * 1000;         // 同じ申し込みがまた来た時に
 const MAX_REVEAL_SENDS = 10;          // 1つの申し込みへ r を送る回数
 const REUSE_LEFT = 2 * 60 * 1000;     // 画面を開き直した時に同じ QR を出すのは、期限がこれより多く残っている招待だけ
 const MAX_REPLACES = 3;               // 読み直しで id を作り直した端末が、申し込みに添える前の身元の数
-const MAX_REJECT_SENDS = 3;           // 1つの申し込みへ断りを送る回数。期限（招待＋受け入れの猶予）の後は送り直しを積まない
+const MAX_REJECT_SENDS = 3;           // 1つの申し込みへ断りを送る回数。期限（招待＋受け入れの猶予）の後は送り直しを積まない（数字を打たれず期限が切れた申し込みへの断りは別）
 const MAX_TITLE = 1000;               // 画面で入れる予定の題の字数
 const MAX_MEMO = 20000;               // 画面で入れる予定のメモの字数
 const MAX_NAME = 100;                 // 画面で入れるメンバーの名前の字数
@@ -44,6 +50,12 @@ const MAX_NAME = 100;                 // 画面で入れるメンバーの名前
 const KEEP_TITLE = 10000;
 const KEEP_MEMO = 100000;
 const KEEP_NAME = 1000;
+// 受け取る記録の、題・メモ・名前の他の欄の上限。正しい記録（前の版・取り込んだ長い id・長い除外の並び）より大きくする
+const KEEP_ID = 2000;                 // 予定・家族の id（超える記録は断る＝切ると別の記録と重なる）
+const KEEP_DATE = 64;                 // 始まり・終わり・除外の日
+const KEEP_MEMBERS = 500;             // 予定に付く家族の数
+const KEEP_EXCLUDE = 40000;           // 除外の日の数（毎日の繰り返しで約 100 年）
+const DEVICE_ID = /^[0-9a-z]{4,32}$/; // 端末の id の形
 const HELD_MAX = 500;                 // 先の時刻で保留する記録の上限（あふれたら一番先の物から捨てる）
 const KEY_JOIN = 'tsunagu join v3';
 const KEY_WELCOME = 'tsunagu welcome v3';
@@ -51,7 +63,7 @@ const STRANDED_AFTER = 12 * 3600 * 1000; // 届かない（410・404）端末を
 const FAMILY_LOCK = 'tsunagu-family'; // 頁とサービスワーカーで、受け取り（receive）と作り直し・入り直しの段を順番にする鍵の名前
 const STALE_ENVELOPE = 65 * DAY_MS;   // これより前に作られた予定・写しの包みは受けない（正しい物は、控えの期限 28 日＋配達の期限 28 日の中で届く。残りは時計のずれの分）。消した印を残す期間より短くする
 const TOMB_KEEP = 75 * DAY_MS;        // 予定の消した印を蔵から消すまでの最短（消した時刻から。家族の端末全部の受け取りが確かめられても、これより前は消さない）
-const SILENT_DROP = 90 * DAY_MS;      // 家族のほかの端末から届き続けているのに、この間何も届かない端末は家族から外す（removeDevice と同じ）
+const SILENT_AFTER = 90 * DAY_MS;     // 家族のほかの端末から届き続けているのに、この間何も届かない端末に「応答が無い」の印（silentDays）を付ける。外すかは人が決める
 
 /** env.lock が無い時の鍵（同じ engine の中だけで順番にする。頁と sw の間は env.lock＝navigator.locks で） */
 export function makeLocalLock() {
@@ -68,7 +80,7 @@ const STOP_SENDING_WHEN_STRANDED = false;
 // 家族を作り直す・入り直す時に消す家族の情報（joinWithQr で最初の設定をやり直す時も同じ一覧）。組（group）を先に消す＝途中で落ちても古い家族へ送らない。
 // 残す物: 予定・家族（events・members）・自分の名前（profile・meId）・設定・時計（hlc）・最初の設定済み（setupDone）・閉じた家族の一覧（closedGroups）・閉じる控え（closeOut）
 const FAMILY_META = ['group', 'vec', 'seq', 'peers', 'invites', 'welcomePending', 'rejectPending', 'joinOthers', 'vapidExposed',
-  'join', 'welcomeHeld', 'joinRefused', 'lastReceivedAt', 'removedSelf', 'held', 'familyClosed', 'closeRelay', 'lwPending'];
+  'join', 'welcomeHeld', 'joinRefused', 'lastReceivedAt', 'removedSelf', 'held', 'familyClosed', 'closeRelay', 'lwPending', 'selfUnsent', 'bulkPending'];
 const FAMILY_STORES = ['devices', 'outbox', 'parts'];
 const EXPIRED = '招待の期限が切れています。もう一度、招く側で作り直してください';
 const OLD_INVITE = '招く側のむす日が古い版です。招く側でむす日を開き直して、QR コードを作り直してもらってください';
@@ -105,6 +117,15 @@ function clip(v, max) {
   return s.slice(0, c >= 0xd800 && c <= 0xdbff ? max - 1 : max);
 }
 
+const isId = (v) => typeof v === 'string' && v.length > 0 && v.length <= KEEP_ID;
+/** 定期の同期で、n 回送って返事の無い相手へ次に送るまでの間 */
+const slowGap = (n) => Math.min(RESEND_SLOW * 2 ** (n - 1), RESEND_SLOW_MAX);
+/** 応答の無い日数（SILENT_AFTER 以上の時だけ・それより短ければ 0）。ほかの端末から最後に届いた時刻（last）との差＝この端末自身が長く閉じていた分は数えない */
+function silentDays(pe, last) {
+  const seen = pe && (pe.lastSeen || pe.knownAt);
+  return seen && last && last - seen >= SILENT_AFTER ? Math.floor((last - seen) / DAY_MS) : 0;
+}
+
 /** 予定の日時（'YYYY-MM-DD' か 'YYYY-MM-DDTHH:mm'・端末の時刻）→ ISO 8601 の瞬間。アプリのウィジェットが読む形。 */
 export function instantOf(s) {
   const d = new Date(String(s).length <= 10 ? s + 'T00:00' : s);
@@ -118,6 +139,13 @@ export function createEngine(env) {
   const emit = env.emit || null;
   const rndHex = env.randomHex || G.randomHex;
   const stopWhenStranded = env.stopWhenStranded ?? STOP_SENDING_WHEN_STRANDED;
+  // 頁から出す端末の通知（受け取りの道では sw.js が戻り値を出す）。env.notify が無ければ、登録済みのサービスワーカーで出す（無い所では何もしない）
+  const notify = env.notify || (async (note) => {
+    const reg = await globalThis.navigator?.serviceWorker?.getRegistration?.();
+    if (!reg?.showNotification) return;
+    const url = (p) => new URL(p, reg.scope).href;
+    await reg.showNotification(note.title, { body: note.body, tag: note.tag, silent: !!note.silent, icon: url('icons/icon-192.png'), badge: url('icons/badge-96.png'), data: { url: './' } });
+  });
 
   const bgSet = new Set();
   let inflight = 0;
@@ -235,19 +263,20 @@ export function createEngine(env) {
   function pick(o, ks) { const r = {}; for (const k of ks) if (o[k] !== undefined) r[k] = o[k]; return r; }
 
   function sanitizeEvent(r) {
-    if (!r || typeof r.id !== 'string' || !r.id || !H.isValid(r.hlc)) return null;
+    if (!r || !isId(r.id) || !H.isValid(r.hlc)) return null;
     // 「この日だけ直す・消す」の記録（版5）: of＝繰り返しの予定の id・occ＝直した回の元の始まりの日・cancel＝その回を消した。
     // id は overrideId(of, occ) に決まる＝同じ回を2台で直すと同じ記録になり、新しい方（HLC）が残る
     const ov = typeof r.of === 'string' && r.of && typeof r.occ === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.occ)
       && r.id === overrideId(r.of, r.occ);
     const out = {
       id: r.id, title: clip(r.title, KEEP_TITLE), allDay: !!r.allDay,
-      start: String(r.start ?? ''), end: String(r.end ?? r.start ?? ''),
-      members: Array.isArray(r.members) ? r.members.filter((x) => typeof x === 'string') : [],
+      start: clip(r.start, KEEP_DATE), end: clip(r.end ?? r.start, KEEP_DATE),
+      members: Array.isArray(r.members) ? r.members.filter(isId).slice(0, KEEP_MEMBERS) : [],
       color: hexColor(r.color, null), memo: clip(r.memo, KEEP_MEMO), repeat: ov ? null : C.normalizeRepeat(r.repeat),
       reminders: C.normalizeReminders(r.reminders),
-      private: false, exclude: !ov && Array.isArray(r.exclude) ? r.exclude.filter((x) => typeof x === 'string') : [],
-      deleted: !!r.deleted, updatedBy: typeof r.updatedBy === 'string' ? r.updatedBy : '', hlc: r.hlc,
+      private: false,
+      exclude: !ov && Array.isArray(r.exclude) ? r.exclude.filter((x) => typeof x === 'string' && x.length <= KEEP_DATE).slice(0, KEEP_EXCLUDE) : [],
+      deleted: !!r.deleted, updatedBy: isId(r.updatedBy) ? r.updatedBy : '', hlc: r.hlc,
       dev: typeof r.dev === 'string' ? r.dev : '',
     };
     if (ov) { out.of = r.of; out.occ = r.occ; out.cancel = !!r.cancel; }
@@ -258,7 +287,7 @@ export function createEngine(env) {
     return out;
   }
   function sanitizeMember(r) {
-    if (!r || typeof r.id !== 'string' || !r.id || !H.isValid(r.hlc)) return null;
+    if (!r || !isId(r.id) || !H.isValid(r.hlc)) return null;
     return {
       id: r.id, name: clip(r.name, KEEP_NAME), color: hexColor(r.color, '#2f6db5'),
       birthday: typeof r.birthday === 'string' ? r.birthday : null, deleted: !!r.deleted, hlc: r.hlc,
@@ -266,15 +295,18 @@ export function createEngine(env) {
     };
   }
   function sanitizeDevice(r) {
-    if (!r || typeof r.id !== 'string' || !r.id || !H.isValid(r.hlc)) return null;
+    if (!r || typeof r.id !== 'string' || !DEVICE_ID.test(r.id) || !H.isValid(r.hlc)) return null;
     const sub = r.sub && typeof r.sub.endpoint === 'string' && r.sub.p256dh && r.sub.auth
       ? { endpoint: r.sub.endpoint, p256dh: String(r.sub.p256dh), auth: String(r.sub.auth) } : null;
     const vapid = r.vapid && r.vapid.pub && r.vapid.priv ? { pub: String(r.vapid.pub), priv: String(r.vapid.priv) } : null;
     return {
-      id: r.id, memberId: typeof r.memberId === 'string' ? r.memberId : '', name: String(r.name ?? ''),
+      id: r.id, memberId: typeof r.memberId === 'string' ? r.memberId : '', name: clip(r.name, KEEP_NAME),
       kind: r.kind === 'pc' ? 'pc' : 'android', sub, vapid, signPub: typeof r.signPub === 'string' ? r.signPub : '',
       removed: !!r.removed, hlc: r.hlc,
       dev: typeof r.dev === 'string' ? r.dev : '',
+      // 人が外した（removeDevice）記録にだけ付く、外してからの時間（ミリ秒・送る形）。入り直しで前の身元を置き換えた物・前の版が外した物には無い。
+      // 前の版の端末はこの欄を知らず捨てる
+      ...(r.removed && Number.isFinite(r.kickedAgo) && r.kickedAgo >= 0 ? { kickedAgo: r.kickedAgo } : {}),
       // 招いた端末の名乗り（acceptJoin で招いた端末が書く・画面に並べる欄）
       invitedBy: typeof r.invitedBy === 'string' ? r.invitedBy : null,
       invitedAt: typeof r.invitedAt === 'string' ? r.invitedAt : null,
@@ -304,7 +336,9 @@ export function createEngine(env) {
       const { conflict, lw, gc, author, ...r } = rec;
       return r;
     }
-    const { lw, addedBy, ...r } = rec;
+    const { lw, addedBy, kickedAt, ...r } = rec;
+    // 時刻そのものは送らず、外してからの時間にする（端末どうしの時計を比べない。届くのが遅れた分は「後で外した」側に寄る）
+    if (Number.isFinite(kickedAt)) r.kickedAgo = Math.max(0, now() - kickedAt);
     return r;
   }
   /** 予定の削除の印だけの形（題・メモなどの中身を出さない）。全部の写しの消した印と、自分だけの予定 */
@@ -325,6 +359,9 @@ export function createEngine(env) {
 
   // ---------- 記録を書く（自分の変更） ----------
   async function commit(kind, store, rec, opts = {}) {
+    // 自分の端末の記録は、控え（outbox）に積む前に閉じても次の起動で分かるように印を置く（republishSelf）
+    const mine = store === 'devices' && rec.id === (await ensureSelf()).deviceId;
+    if (mine) await metaSet('selfUnsent', true);
     const full = await writeOwn(store, rec, opts);
     const key = store + ':' + full.id;
     const seq = await nextSeq();
@@ -334,6 +371,7 @@ export function createEngine(env) {
     }
     const entry = { seq, key, kind, store, id: full.id, sup, at: now() };
     await st.put('outbox', seq, entry);
+    if (mine) await st.del('meta', 'selfUnsent');
     bg(broadcast(entry, opts));
     return full;
   }
@@ -387,6 +425,25 @@ export function createEngine(env) {
     const entry = { seq, key: 'bulk:' + seq, kind: 'snap', store: 'bulk', id: 'bulk', bulk: [...set], sup, at: now() };
     await st.put('outbox', seq, entry);
     bg(broadcast(entry));
+  }
+
+  /**
+   * まとめて書く（importFile・mirrorImport）: 書く前に送る予定の鍵を meta の bulkPending に控え、控え（outbox）に積んでから消す。
+   * 途中で閉じても、次の起動（sync）か次の回で送る。writes = [[store, rec]]。戻り値: 控えに積んだか
+   */
+  function writeBulk(writes) {
+    return lockImpl(BULK_LOCK, async () => {
+      if (writes.length) await metaUpd('bulkPending', (l) => [...new Set([...(l || []), ...writes.map(([store, rec]) => store + ':' + rec.id)])]);
+      for (const [store, rec] of writes) await writeOwn(store, rec);
+      return commitPending();
+    });
+  }
+  async function commitPending() {
+    const keys = await metaGet('bulkPending');
+    if (!keys) return false;
+    await commitBulk(keys);
+    await st.del('meta', 'bulkPending');
+    return true;
   }
 
   async function sendTargets(exclude = []) {
@@ -575,7 +632,8 @@ export function createEngine(env) {
         pe.sentAt = pe.sentAt || {};
         for (const s of seqs) pe.sentAt[s] = now();
         const keys = Object.keys(pe.sentAt);
-        if (keys.length > 300) for (const k of keys.sort((a, b) => a - b).slice(0, keys.length - 300)) delete pe.sentAt[k];
+        // 覚えから落とした番号は「一度も送っていない」と同じ扱いになるので、控えに残り得る数より大きく持つ
+        if (keys.length > SENT_MARKS) for (const k of keys.sort((a, b) => a - b).slice(0, keys.length - SENT_MARKS)) delete pe.sentAt[k];
         pe.unsent = (pe.unsent || []).filter((s) => !seqs.includes(s));
       } else if (result === 'fail' || result === 'offline') {
         pe.unsent = [...new Set([...(pe.unsent || []), ...seqs])];
@@ -594,15 +652,25 @@ export function createEngine(env) {
     return lost;
   }
 
-  /** device へ、相手の vec より新しい自分の変更を送り直す（1回に 20 件まで）。相手に要る控えがもう無い（掃除済み）なら、全部の写し（snap）を1回送る */
-  async function resendTo(device, { explicit = false } = {}) {
+  /**
+   * device へ、相手の vec より新しい自分の変更を送り直す（1回に 20 件まで）。相手に要る控えがもう無い（掃除済み）なら、全部の写し（snap）を1回送る。
+   * explicit（相手の便りを受けた直後）でも force でもない定期の同期では、受け取るだけで返事をしない端末へ同じ物を送り続けない:
+   * 前に送り直してから便り（lastSeen）も宛先の変化も無ければ、間を slowGap（1 時間から倍々・上限 1 日）まで広げる（控え pe.back）。
+   * 待っている間も、送れなかった物（unsent）と一度も送っていない物はすぐ送る。応答の無い端末（silentDays）へはこの2つだけ。
+   */
+  async function resendTo(device, { explicit = false, force = false } = {}) {
     const self = await ensureSelf();
     const peers0 = await getPeers();
     const pe0 = peers0[device.id] || {};
     let base0 = (pe0.vec && pe0.vec[self.deviceId]) || 0;
     const entries = (await st.getAll('outbox')).sort((a, b) => a.seq - b.seq);
-    if (pe0.vec) {
-      const lost = lostUpTo(entries, base0, (await metaGet('seq')) || 0);
+    const own = (await metaGet('seq')) || 0;
+    const back = pe0.back;
+    const quiet = !!back && back.seen === pe0.lastSeen && back.ep === device.sub.endpoint;
+    const held = !explicit && (silentDays(pe0, await metaGet('lastReceivedAt')) > 0 || (!force && quiet && now() - back.at < slowGap(back.n)));
+    let repeat = false, snapFailed = false; // 送った事のある物をまた送れた・全部の写しが送れなかった
+    if (pe0.vec && !held) {
+      const lost = lostUpTo(entries, base0, own);
       if (lost) {
         const sent = pe0.snapSent;
         if (sent && sent.own >= lost && now() - sent.at < SNAP_AGAIN) {
@@ -610,19 +678,26 @@ export function createEngine(env) {
         } else {
           const r = await sendSnapshot(device);
           if (r.result === 'gone' || r.result === 'offline') return;
-          if (r.result === 'ok') base0 = Math.max(base0, r.own);
+          if (r.result === 'ok') { base0 = Math.max(base0, r.own); repeat = true; } else snapFailed = true;
         }
       }
     }
     const unsent = new Set((pe0.unsent || []).filter((s) => s > base0));
     const t = now();
+    const sentAt = pe0.sentAt || {};
     const cands = entries.filter((e) => unsent.has(e.seq)
-      || (e.seq > base0 && (explicit || !((pe0.sentAt && pe0.sentAt[e.seq]) > t - RESEND_QUIET))));
+      || (e.seq > base0 && (held ? !sentAt[e.seq] : explicit || !(sentAt[e.seq] > t - RESEND_QUIET))));
+    // 一度も送っていない物を先に、次に送ってから一番たった物（先頭の 20 件だけを繰り返して、後ろが届かないままにしない）
+    cands.sort((x, y) => (sentAt[x.seq] || 0) - (sentAt[y.seq] || 0));
     for (const e of cands.slice(0, RESEND_BATCH)) {
       const fresh = (await getPeers())[device.id] || {};
       if (fresh.vec && (fresh.vec[self.deviceId] || 0) >= e.seq) continue; // 途中で相手の vec が進んだ
       const r = await sendEntry(device, e);
       if (r === 'gone' || r === 'offline') break;
+      if (r === 'ok' && sentAt[e.seq]) repeat = true;
+    }
+    if (!explicit && !held && repeat && !snapFailed) {
+      await peerUpd(device.id, (pe) => { pe.back = { n: quiet ? back.n + 1 : 1, at: now(), seen: pe0.lastSeen, ep: device.sub.endpoint }; });
     }
   }
 
@@ -634,19 +709,33 @@ export function createEngine(env) {
    */
   async function snapshotBody(own, { forWelcome = false, peerId = null } = {}) {
     const self = await ensureSelf();
-    const members = (await st.getAll('members')).map((m) => wireOf('members', m));
+    // 番号（vec）は中身より先に読む: 組んでいる間に届いた物は番号にも入らず、後で送り直される（番号だけ載って中身が欠けない）
+    const vec = await vecMap();
+    vec[self.deviceId] = own;
+    // 保留している記録も入れる（受け取り済みの番号はその分も進んでいる・受け手も時刻が追いつくまで保留する）。
+    // 保留は蔵より先に読む（読む間に蔵へ移っても、どちらかに入る）
+    const held = await heldWires();
+    const members = [...held.members, ...(await st.getAll('members')).map((m) => wireOf('members', m))];
     const pv = peerId ? (((await getPeers())[peerId] || {}).vec || {}) : null;
-    const events = [];
+    const events = [...held.events]; // 保留を先に置く（同じ id が2つある時、古い版の入り直しは後の方＝今の記録を採る）
     for (const e of await st.getAll('events')) {
       if (e.private) { if (!forWelcome) events.push(tombOf(e)); continue; }
       if (!e.deleted) { events.push(wireOf('events', e)); continue; }
       if (pv && e.gc && e.gc.h === e.hlc && (pv[e.gc.d] || 0) >= e.gc.s) continue;
       events.push(tombOf(e));
     }
-    const devices = (await st.getAll('devices')).map((d) => wireOf('devices', d));
-    const vec = await vecMap();
-    vec[self.deviceId] = own;
+    // 端末は保留を後に置く（知らない端末の最初の記録は、今の物を先に当てる）
+    const devices = [...(await st.getAll('devices')).map((d) => wireOf('devices', d)), ...held.devices];
     return { members, events, devices, vec };
+  }
+  /** 保留している記録を、写しに入れる形にする。releaseHeld が捨てる物（heldDead）は入れない */
+  async function heldWires() {
+    const out = { members: [], events: [], devices: [] };
+    for (const e of Object.values((await metaGet('held')) || {})) {
+      if (await heldDead(e)) continue;
+      out[e.store].push(e.store === 'events' && e.rec.deleted ? tombOf(e.rec) : wireOf(e.store, e.rec));
+    }
+    return out;
   }
 
   async function sendSnapshot(device) {
@@ -685,27 +774,46 @@ export function createEngine(env) {
     return r;
   }
 
-  /** 頁を開いた時・1時間おき・つながり直した時: 取りこぼしの埋めと確かめ合い */
-  async function sync({ force = false } = {}) {
+  /** 頁を開いた時（open）・1時間おき・つながり直した時: 取りこぼしの埋めと確かめ合い */
+  async function sync({ force = false, open = false } = {}) {
     if (!transport) return;
     await sendCloses(); // 家族を作り直した端末: 閉じる控えから、古い家族へ close を送り直す（相手ごとに 1 日 1 回まで）
     await sendJoin({ retry: true }); // 加わる途中（welcome がまだ）なら、頁を開くたびに送り直す
     if (!(await getGroup())) return;
     if (await metaGet('familyClosed')) { await relayCloses(); notifySyncSoon(); return; } // 家族が作り直された: close を回すだけ（ほかは送らない）
-    await sendCarry(); // 入り直した端末: 自分で書いた記録の持ち越し（welcome の後・まだ送れていなければ）
+    await lockImpl(BULK_LOCK, commitPending); // 読み込み・写しの橋が、控えに積む前に閉じた分
+    await sendCarry({ force }); // 入り直した端末: 自分で書いた記録の持ち越し（welcome の後・まだ送れていなければ）
     await sendReveals();
     await retryWelcomes();
     await sendRejects();
     await finalizeInvites();
-    if (await releaseHeld()) fire('change', { type: 'sync' }); // 先の時刻で保留していた記録の時刻が追いついた
+    // 先の時刻で保留していた記録の時刻が追いついた。端末が一覧に増える時は、受け取りの道と同じ知らせを出す
+    // （受け取りと同じ鍵の中で、前後の端末を比べる＝同じ端末を二重に知らせない）
+    const rel = await withLock(async () => {
+      const known = await deviceIds();
+      const changed = await releaseHeld();
+      return { changed, added: changed ? await addedSince(known) : null };
+    });
+    if (rel.changed) fire('change', { type: 'sync' });
+    if (rel.added) { try { await notify(await notificationFor({ newDevices: rel.added })); } catch (e) { lastError = e; } }
     const peers = await getPeers();
+    const last = await metaGet('lastReceivedAt');
     // 写しの橋の端末（mirrorImport を使う端末）だけ、確かめ合いの間を長くする（家族のスマホを1時間ごとに起こさない）。ほかの端末は今まで通り
     const mirror = await metaGet('mirror');
     const pingEvery = mirror && Number.isFinite(mirror.pingEvery) ? Math.max(PING_INTERVAL, mirror.pingEvery) : PING_INTERVAL;
     for (const d of await sendTargets()) {
       const pe = peers[d.id] || {};
-      if (force || !pe.lastPing || now() - pe.lastPing > pingEvery) await sendPing(d);
-      await resendTo(d, { explicit: false });
+      // 確かめ合い: 返事（便り）の無い端末へは、定期の同期では送り直しと同じく間を広げる（pe.pinged）。応答の無い端末は 1 日 1 回まで。
+      // 頁を開いた時（open）は今までどおり＝戻って来た端末の確かめ合いは待たせない
+      const n = pe.pinged && pe.pinged.seen === pe.lastSeen ? pe.pinged.n : 0;
+      const since = now() - (pe.lastPing || 0);
+      const due = !pe.lastPing || (since > pingEvery
+        && (silentDays(pe, last) ? since >= DAY_MS : open || !n || since >= slowGap(n)));
+      if (force || due) {
+        const r = await sendPing(d);
+        if (r === 'ok' && !force && !open) await peerUpd(d.id, (p) => { p.pinged = { n: n + 1, seen: pe.lastSeen }; });
+      }
+      await resendTo(d, { force });
       await relayFor(d); // 相手が宛先を知らない端末の記録を回す（頁が閉じている間に届いた lost も）
     }
     await cleanup();
@@ -733,7 +841,7 @@ export function createEngine(env) {
       fire('change', { type: 'family' });
       return;
     }
-    if (!transport || !result.from || !(await getGroup())) return;
+    if (!transport || !result.from || !(await getGroup()) || (await metaGet('removedSelf'))) return; // 外された端末は送り返さない
     const j = await metaGet('join');
     if (j && j.state !== 'welcomed') return; // 加わる途中（welcome がまだ）は、送り直しも「遅れている」知らせもしない
     // 届かなかった端末の新しい宛先が（中継で）分かった: その端末へ、届かなかった間の変更（自分の新しい記録も）をすぐ送り直す
@@ -805,25 +913,17 @@ export function createEngine(env) {
       for (const [n, v] of Object.entries(m)) if (v.exp < t - 24 * 3600 * 1000) { delete m[n]; ch = true; }
       return ch ? m : undefined;
     });
-    await dropSilent();
+    await noteKnown();
     await sweepTombs();
   }
 
-  /**
-   * 90 日（SILENT_DROP）何も届かない端末を家族から外す（removeDevice と同じ）。
-   * 数えるのは「ほかの端末から最後に届いた時刻（lastReceivedAt）」との差＝この端末自身が長く閉じていた時は外さない。
-   * 一度も届いていない端末は、ここで初めて見た時刻（knownAt）から数える。
-   */
-  async function dropSilent() {
+  /** 一度も何も届いていない端末は、ここで初めて見た時刻（knownAt）から応答の無い日数を数える（silentDays）。端末を自動では外さない */
+  async function noteKnown() {
     const self = await ensureSelf();
-    const last = await metaGet('lastReceivedAt');
     const peers = await getPeers();
     for (const d of devicesActive(await st.getAll('devices'))) {
-      if (d.id === self.deviceId) continue;
       const pe = peers[d.id] || {};
-      const seen = pe.lastSeen || pe.knownAt;
-      if (!seen) { await peerUpd(d.id, (p) => { if (!p.lastSeen && !p.knownAt) p.knownAt = now(); }); continue; }
-      if (last && last - seen > SILENT_DROP) await removeDevice(d.id);
+      if (d.id !== self.deviceId && !pe.lastSeen && !pe.knownAt) await peerUpd(d.id, (p) => { if (!p.lastSeen && !p.knownAt) p.knownAt = now(); });
     }
   }
 
@@ -1016,6 +1116,9 @@ export function createEngine(env) {
     if (r && r.kind === 'join' && r.refused === 'removed') {
       return { title: '参加の申し込みを受け付けませんでした', body: '外した端末からの申し込みです。相手にもう一度 QR コードを読み取ってもらってください', tag: 'tsunagu-join', silent: false };
     }
+    if (r && r.kind === 'reject' && r.changed && r.why === 'expired') {
+      return { title: '招待の期限が切れました', body: '招いた人の端末で、招待をもう一度作り直してもらってください', tag: 'tsunagu-join', silent: false };
+    }
     if (r && r.kind === 'reject' && r.changed && r.why === 'replaced') {
       return { title: 'この QR コードは使えなくなりました', body: '招いた人の端末の新しい QR コードを読み取ってください', tag: 'tsunagu-join', silent: false };
     }
@@ -1067,14 +1170,14 @@ export function createEngine(env) {
     await touchPeer(envp);
     const b = envp.body;
     // 保留していた先の時刻の記録が、時刻が追いついていれば先に受ける（サービスワーカーは時計で動けないので、何か届いた時に）
-    const known = new Set((await st.getAll('devices')).map((d) => d.id));
+    const known = await deviceIds();
     if (await releaseHeld()) out.changed = true;
 
     if (envp.kind === 'ev') {
-      const r = await applyEvent(b, {});
+      const r = await applyEvent(b, { from: envp.from });
       out.changed = out.changed || r.changed; out.notice = r.notice || null; out.clamped = out.clamped || r.clamped;
     } else if (envp.kind === 'mem') {
-      const r = await applyMember(b);
+      const r = await applyMember(b, { from: envp.from });
       out.changed = out.changed || r.changed; out.clamped = out.clamped || r.clamped;
     } else if (envp.kind === 'dev' || envp.kind === 'snap') {
       const lostBefore = Object.keys(await lostMap());
@@ -1096,12 +1199,19 @@ export function createEngine(env) {
         if (pe.relayed) { for (const k of Object.keys(pe.relayed)) if (!lost || !hasOwn(lost, k)) delete pe.relayed[k]; if (!Object.keys(pe.relayed).length) delete pe.relayed; }
       });
     }
-    // 知らない端末が増えた: 必ず知らせる（設定で通知を切っていても）。名前は、送り手が自分で書いて署名した時だけ出す
-    const added = devicesActive(await st.getAll('devices')).filter((d) => !known.has(d.id));
-    if (added.length) out.newDevices = { count: added.length, byName: added.length === 1 && added[0].addedBy ? await closerName(added[0].addedBy) : '' };
+    const added = await addedSince(known);
+    if (added) out.newDevices = added;
     if (envp.seq > 0) await markReceived(envp.from, [envp.seq, ...(Array.isArray(envp.sup) ? envp.sup : [])]);
     await noteConfirmed(envp.from);
     return out;
+  }
+
+  const deviceIds = async () => new Set((await st.getAll('devices')).map((d) => d.id));
+  /** known（前の端末の id）に無い端末が増えていれば、知らせの中身（無ければ null）。必ず知らせる（設定で通知を切っていても）。名前は、送り手が自分で書いて署名した時だけ出す */
+  async function addedSince(known) {
+    const added = devicesActive(await st.getAll('devices')).filter((d) => !known.has(d.id));
+    if (!added.length) return null;
+    return { count: added.length, byName: added.length === 1 && added[0].addedBy ? await closerName(added[0].addedBy) : '' };
   }
 
   /** 確かめ合いの lost（{端末の id: その端末の記録の hlc}）を読める形だけにする。無い・空なら null */
@@ -1109,7 +1219,7 @@ export function createEngine(env) {
     const l = b && b.lost;
     if (!l || typeof l !== 'object' || Array.isArray(l)) return null;
     const out = {};
-    for (const [id, h] of Object.entries(l).slice(0, 64)) if (/^[0-9a-z]{4,32}$/.test(id) && H.isValid(h)) out[id] = h;
+    for (const [id, h] of Object.entries(l).slice(0, 64)) if (DEVICE_ID.test(id) && H.isValid(h)) out[id] = h;
     return Object.keys(out).length ? out : null;
   }
 
@@ -1184,10 +1294,17 @@ export function createEngine(env) {
     if (!rec) return { changed: false };
     const self = await ensureSelf();
     const t = now();
+    // 人が外した記録: 「外してからの時間」を、この端末の時計の時刻に直して手元に持つ
+    const kickedAt = rec.kickedAgo === undefined ? undefined : t - rec.kickedAgo;
+    delete rec.kickedAgo;
+    const kicked = kickedAt === undefined ? {} : { kickedAt };
     const clamped = H.receive(null, rec.hlc, t).clamped;
     if (rec.id === self.deviceId) {
       // 自分の記録は自分が正。外された知らせだけ受ける
-      if (rec.removed) await metaSet('removedSelf', true);
+      if (rec.removed && !(await metaGet('removedSelf'))) {
+        await metaSet('removedSelf', kickedAt ?? t); // 値は外された時刻（この端末の時計。遅くともこの時には外れていた）
+        return { changed: true, clamped }; // 画面に知らせる（syncStatus の removedSelf）
+      }
       return { changed: false, clamped };
     }
     const far = H.isFarFuture(rec.hlc, t);
@@ -1195,12 +1312,13 @@ export function createEngine(env) {
     if (from && from !== rec.id && rec.dev !== from && !rec.ssig) rec.invitedBy = null;
     if (rec.removed) {
       const r = await st.update('devices', rec.id, (cur) => {
-        if (!cur) return rec;
-        if (cur.removed) return undefined;
-        return { ...cur, removed: true, hlc: !far && H.compare(rec.hlc, cur.hlc) > 0 ? rec.hlc : cur.hlc };
+        if (!cur) return { ...rec, ...kicked };
+        // もう外してある: 外した時刻だけ、知らなかったか早い物が来たら足す
+        if (cur.removed) return kickedAt === undefined || cur.kickedAt <= kickedAt ? undefined : { ...cur, kickedAt };
+        return { ...cur, removed: true, hlc: !far && H.compare(rec.hlc, cur.hlc) > 0 ? rec.hlc : cur.hlc, ...kicked };
       });
       await dropHeld('devices:' + rec.id); // 外した端末の保留は要らない
-      return { changed: r.changed, clamped };
+      return { changed: r.changed && !(r.old && r.old.removed), clamped };
     }
     // 本人でない端末が回してきた（中継・全部の写し）記録は、本人の署名（ssig）が今の署名の公開鍵で通る時だけ受ける
     const cur0 = await st.get('devices', rec.id);
@@ -1227,7 +1345,9 @@ export function createEngine(env) {
     const key = store + ':' + rec.id;
     await metaUpd('held', (m) => {
       m = m || {};
-      if (m[key] && H.compare(m[key].rec.hlc, rec.hlc) >= 0) return undefined;
+      // 同じ版がもう保留にあれば、送り手だけを今届けた端末に替える（入り直した端末の持ち越し: 前の身元は外れていて、そのままだと捨てる）
+      const newer = m[key] ? H.compare(m[key].rec.hlc, rec.hlc) : -1;
+      if (newer > 0 || (newer === 0 && m[key].from === from)) return undefined;
       m[key] = { store, rec, from };
       const keys = Object.keys(m);
       if (keys.length > HELD_MAX) {
@@ -1244,6 +1364,18 @@ export function createEngine(env) {
       return Object.keys(m).length ? m : null;
     });
   }
+  /**
+   * 保留のうち受けない物: 保留している間に送り手が外された（記録が消えた）・予定と家族は書いた端末を人が外した。
+   * 入り直しで置き換えただけの身元（kickedAt が無い）が書いた物は受ける＝時計が進んでいた端末の直しを消さない
+   */
+  async function heldDead(e) {
+    if (e.from) {
+      const sender = await st.get('devices', e.from);
+      if (!sender || sender.removed) return true;
+    }
+    const writer = e.store !== 'devices' && e.rec.dev ? await st.get('devices', e.rec.dev) : null;
+    return !!writer && !!writer.removed && writer.kickedAt !== undefined;
+  }
   /** 時刻が追いついた（今から 1 日以内になった）保留の記録を受ける。戻り値: 何か変わったか */
   async function releaseHeld() {
     const held = await metaGet('held');
@@ -1251,8 +1383,7 @@ export function createEngine(env) {
     let changed = false;
     for (const [key, e] of Object.entries(held)) {
       if (H.isFarFuture(e.rec.hlc, now())) continue;
-      const sender = e.from ? await st.get('devices', e.from) : null;
-      if (e.from && (!sender || sender.removed)) { await dropHeld(key); continue; } // 保留している間に送り手が外された（記録が消えた）: 捨てる
+      if (await heldDead(e)) { await dropHeld(key); continue; }
       let r = { changed: false };
       if (e.store === 'events') r = await applyEvent(e.rec, { silent: true, from: e.from });
       else if (e.store === 'members') r = await applyMember(e.rec, { from: e.from });
@@ -1300,7 +1431,9 @@ export function createEngine(env) {
     if (!inReset) {
       if (await metaGet('famReset')) return null;
       const j = await metaGet('join');
-      if (j && ['pending', 'sent', 'held'].includes(j.state)) return null; // 断られた・期限切れの端末は、自分で家族を作れる（b1fcd665 と同じ）
+      // 最初の参加で断られた・期限切れの端末は、自分で家族を作れる（b1fcd665 と同じ）。入り直しが済んでいない間は、期限切れ・断り・やめた後も
+      // 作らない（1台だけのグループができない）。抜ける道は「入り直す」か「作り直す」
+      if (j && (['pending', 'sent', 'held'].includes(j.state) || (j.rejoin && j.state !== 'welcomed'))) return null;
     }
     if (!groupLock) {
       groupLock = (async () => {
@@ -1331,14 +1464,27 @@ export function createEngine(env) {
     return p + (self.kind === 'pc' ? 'パソコン' : 'スマホ');
   }
 
+  const sameSub = (a, b) => !!a && !!b && a.endpoint === b.endpoint && a.p256dh === b.p256dh && a.auth === b.auth;
+
+  /**
+   * 起動の時: 自分の端末の記録が今の宛先・鍵と違う（宛先を替えた後、配り終える前に閉じた）か、控えに積む前に閉じた（selfUnsent）なら、配り直す
+   */
+  async function republishSelf() {
+    if (!(await getGroup())) return;
+    const self = await ensureSelf();
+    const rec = await st.get('devices', self.deviceId);
+    if (!rec || rec.removed || !self.sub) return;
+    const stale = !sameSub(rec.sub, self.sub) || !rec.vapid || rec.vapid.pub !== self.vapid.pub;
+    if (stale || (await metaGet('selfUnsent'))) await publishSelfDevice();
+  }
+
   async function ensureSubscription({ ask = false } = {}) {
     if (!env.subscribe) return null;
     const self = await ensureSelf();
     let sub = null;
     try { sub = await env.subscribe(self.vapid.pub, { ask }); } catch (e) { lastError = e; sub = null; }
     if (!sub) return null;
-    const same = self.sub && self.sub.endpoint === sub.endpoint && self.sub.p256dh === sub.p256dh && self.sub.auth === sub.auth;
-    if (same) return sub;
+    if (sameSub(self.sub, sub)) return sub;
     // 購読している間に身元や鍵が替わっていたら、前の鍵の宛先を書かない
     const kept = await metaUpd('self', (s) => (s && s.deviceId === self.deviceId && s.vapid.pub === self.vapid.pub ? { ...s, sub } : undefined));
     if (!kept.changed) return null;
@@ -1479,6 +1625,7 @@ export function createEngine(env) {
     const p = decodeInvite(text);
     if (p.exp < now()) throw new Error(EXPIRED);
     await refuseClosedGroup(p.g);
+    if (await metaGet('removedSelf')) return rejoinWithQr(text); // 外された端末は、入り直しの口で戻る
     // 加わる途中（受け入れ待ち・24 時間たった後も含む）の端末は、新しい QR でやり直せる。入り終わった端末は断る
     const prev = await metaGet('join');
     const stillJoining = !!prev && prev.state !== 'welcomed' && !(await getGroup());
@@ -1535,7 +1682,7 @@ export function createEngine(env) {
   }
 
   /** send＝申し込みを送るところまでする（入り直しの段からは、鍵を放してから送るので false） */
-  async function beginJoin(p, { rejoin = false, send = true, old = null, again = false } = {}) {
+  async function beginJoin(p, { rejoin = false, send = true, old = null, again = false, left = '', kickedAt = 0 } = {}) {
     const prevJ = await metaGet('join');
     if (!again && prevJ && prevJ.nonce === p.nonce && prevJ.qr === p.qr && prevJ.state !== 'expired') return { code: prevJ.code || '' }; // 同じ招待の続き（落ちた後に開き直した）
     const inviter = inviterOf(p);
@@ -1558,7 +1705,7 @@ export function createEngine(env) {
     await dropWelcome(); // 前の申し込みへの返事（別の組の鍵）を残さない
     await metaSet('join', {
       nonce: p.nonce, exp: p.exp, g: p.g, c: p.c, qr: p.qr, inviterId: inviter.id, inviterEk: p.ek, inviterSign: inviter.signPub, myEk, code: '',
-      state: 'pending', at: now(), self: self.deviceId, ...(rejoin ? { rejoin: true } : {}), ...(old && old.length ? { old } : {}),
+      state: 'pending', at: now(), self: self.deviceId, ...(rejoin ? { rejoin: true } : {}), ...(old && old.length ? { old } : {}), ...(left ? { left } : {}), ...(kickedAt ? { kickedAt } : {}),
     });
     if (send) {
       await ensureSubscription({ ask: true });
@@ -1574,13 +1721,13 @@ export function createEngine(env) {
     if (l.includes(groupId)) throw new Error(CLOSED_GROUP);
   }
 
+  /** 閉じた家族の一覧へ足す。消さない（作り直し・入り直しのたびに1件増えるだけ・閉じた家族へ戻らないため） */
+  const closeGroup = (groupId) => metaUpd('closedGroups', (l) => { l = l || []; return l.includes(groupId) ? undefined : [...l, groupId]; });
+
   /** 家族の情報（FAMILY_META・FAMILY_STORES）を消す。今の組は先に閉じた家族の一覧へ足す（keepClosed の時は足さない）。withRecords なら予定と家族も消す（最初の設定のやり直し） */
   async function resetFamilyData({ withRecords = false, keepClosed = false } = {}) {
     const g = await getGroup();
-    if (g && !keepClosed) {
-      // 消さない（作り直し・入り直しのたびに1件増えるだけ・閉じた家族へ戻らないため）
-      await metaUpd('closedGroups', (l) => { l = l || []; if (l.includes(g.groupId)) return undefined; return [...l, g.groupId]; });
-    }
+    if (g && !keepClosed) await closeGroup(g.groupId);
     for (const k of FAMILY_META) await st.del('meta', k); // 一覧の先頭が group（途中で落ちても古い家族へ送らない）
     for (const s of withRecords ? ['events', 'members', ...FAMILY_STORES] : FAMILY_STORES) for (const k of await storageKeys(s)) await st.del(s, k);
   }
@@ -1608,13 +1755,22 @@ export function createEngine(env) {
     if (fr0) { // 入り直しの印が残っていても、作り直しを頼まれたら作り直す（入り直しに横取りさせない）
       await st.del('meta', 'famReset');
       if (!(await getGroup())) { // もう家族を消して身元も作り直した後（古い家族へ close は送れない）: 新しい組を作るだけ
+        if (fr0.left) await closeGroup(fr0.left);
         await st.del('meta', 'join');
         await metaSet('famReset', { mode: 'recreating', step: 'group', lost: [], at: now() });
         await runFamilyReset();
         return true;
       }
     }
-    if (!(await getGroup())) throw new Error('グループがありません');
+    if (!(await getGroup())) {
+      // 入り直しが済まないまま（期限切れ・断り・やめた）: 抜けたグループは閉じ、身元を作り直して（招こうとした相手へ今の宛先を渡してある）新しいグループを作る
+      const j = await metaGet('join');
+      if (!j || !j.rejoin || j.state === 'welcomed') throw new Error('グループがありません');
+      if (j.left) await closeGroup(j.left);
+      await metaSet('famReset', { mode: 'recreating', step: 'reset', lost: [], at: now() });
+      await runFamilyReset();
+      return true;
+    }
     const fc = await metaGet('familyClosed');
     if (fc && !(opts && opts.force)) throw new Error(`${(await closerNames(fc)) || 'ほかのメンバー'}さんの端末がもうグループを作り直しています。「入り直す」を選んでください`);
     const self = await ensureSelf();
@@ -1633,17 +1789,26 @@ export function createEngine(env) {
     await refuseClosedGroup(p.g);
     inviterOf(p); // 送れない QR（招く側の宛先が無い等）は、家族を消す前に断る
     const g = await getGroup();
-    if (g && g.groupId === p.g) throw new Error('この端末はもうこのグループに入っています（今いるグループの招待です）');
+    const closed = !!(await metaGet('familyClosed'));
+    // 今いるグループの QR も通す（外された知らせが届かなかった端末が戻れるように）。作り直しの知らせを受けた後は、今のグループは閉じている
+    if (g && g.groupId === p.g && closed) throw new Error(CLOSED_GROUP);
     const prev = await metaGet('join');
     const joining = !g && !!prev && prev.state !== 'welcomed';
     if (joining && (await continueJoin(prev, p))) return { code: prev.code || '' }; // 同じ QR の読み直し
     const fr = await metaGet('famReset');
     if (fr && fr.mode === 'recreating') throw new Error('グループを作り直している途中です。少し待ってから、もう一度読み取ってください');
     await needAddress();
-    // 加わる途中の身元は、作り直す前に控えて新しい申し込みに添える（印 famReset と一緒に残る）
-    const me = joining ? await ensureSelf() : null;
-    const old = mergeOld(joining && applied(prev, me) ? [identityOf(me)] : [], joining ? prev.old : [], fr && fr.old);
-    await metaSet('famReset', { mode: 'rejoining', step: fr && fr.step === 'join' ? 'join' : 'reset', qr: String(text), at: now(), ...(old.length ? { old } : {}) });
+    // 加わる途中の身元は、作り直す前に控えて新しい申し込みに添える（印 famReset と一緒に残る）。
+    // 閉じていないグループを抜ける時の身元も添える＝同じグループへ戻る時に、前の身元が並んで残らない
+    const leaving = !!g && !closed;
+    const me = joining || leaving ? await ensureSelf() : null;
+    const old = mergeOld(leaving || (joining && applied(prev, me)) ? [identityOf(me)] : [], joining ? prev.old : [], fr && fr.old);
+    // 抜けるグループは、別のグループに入った時（applyWelcome）か作り直した時に閉じた一覧へ足す（途中でやめれば、元の QR で戻れる）
+    const left = leaving ? g.groupId : (fr && fr.left) || (joining && prev.left) || '';
+    // 外された知らせを受けていれば、その時刻も持ち越す（印 removedSelf は家族の情報と一緒に消えるため）
+    const mine = await metaGet('removedSelf');
+    const kickedAt = Number.isFinite(mine) ? mine : (fr && fr.kickedAt) || (joining && prev.kickedAt) || 0;
+    await metaSet('famReset', { mode: 'rejoining', step: fr && fr.step === 'join' ? 'join' : 'reset', qr: String(text), at: now(), ...(old.length ? { old } : {}), ...(left ? { left } : {}), ...(kickedAt ? { kickedAt } : {}) });
     return runFamilyReset();
   }
 
@@ -1672,7 +1837,8 @@ export function createEngine(env) {
       } else if (fr.step === 'reset' && (fr.mode === 'recreating' || fr.mode === 'rejoining')) {
         await withLock(async () => {
           if (!(await stepIs(fr))) return;
-          await resetFamilyData();
+          // 入り直しで抜けるグループは、作り直しの知らせを受けていなければ閉じた一覧に入れない
+          await resetFamilyData({ keepClosed: fr.mode === 'rejoining' && !(await metaGet('familyClosed')) });
           await resetSelf();
           await advance(fr, fr.mode === 'recreating' ? 'group' : 'join');
         });
@@ -1691,7 +1857,7 @@ export function createEngine(env) {
         try { p = decodeInvite(fr.qr); inviterOf(p); if (p.exp < now()) bad = EXPIRED; } catch (e) { bad = e.message; }
         if (bad) { // 続けられない（期限切れ・送れない QR）: 段の印を消し、加わる途中の 'expired' にする（新しい QR で入り直せる）
           await withLock(async () => {
-            await metaSet('join', { state: 'expired', at: now(), rejoin: true, nonce: '', g: p ? p.g : '', ...(fr.old ? { old: fr.old } : {}) });
+            await metaSet('join', { state: 'expired', at: now(), rejoin: true, nonce: '', g: p ? p.g : '', ...(fr.old ? { old: fr.old } : {}), ...(fr.left ? { left: fr.left } : {}), ...(fr.kickedAt ? { kickedAt: fr.kickedAt } : {}) });
             await st.del('meta', 'famReset');
           });
           notifySyncSoon();
@@ -1699,7 +1865,7 @@ export function createEngine(env) {
         }
         out = await withLock(async () => {
           if (!(await stepIs(fr))) return out;
-          const r = await beginJoin(p, { rejoin: true, send: false, old: fr.old });
+          const r = await beginJoin(p, { rejoin: true, send: false, old: fr.old, left: fr.left, kickedAt: fr.kickedAt });
           await st.del('meta', 'famReset');
           return r;
         });
@@ -1770,7 +1936,10 @@ export function createEngine(env) {
     if (!(await getGroup()) || (await metaGet('familyClosed'))) return false;
     const self = await ensureSelf();
     const peers = await getPeers();
+    const last = await metaGet('lastReceivedAt');
     const others = devicesActive(await st.getAll('devices')).filter((d) => d.id !== self.deviceId
+      // 応答の無い端末（ほかからは届いているのに 90 日何も来ない）は数えない＝使わなくなった端末で出し続けない
+      && !silentDays(peers[d.id], last)
       // 受け入れた後、一度も何も届いていない端末（［はい］を押していない・やめた）は数えない
       && !(d.invitedBy === self.deviceId && !(peers[d.id] && peers[d.id].lastSeen)));
     if (!others.length) return false;
@@ -1807,7 +1976,7 @@ export function createEngine(env) {
     return true;
   }
   /** 持ち越しをまだ受け取っていない相手へ送り直す（頁だけ）。explicit＝送ったばかりでも送る（welcome を受けた直後） */
-  async function sendCarry({ explicit = false } = {}) {
+  async function sendCarry({ explicit = false, force = false } = {}) {
     if (!transport) return;
     const j = await metaGet('join');
     if ((j && j.state !== 'welcomed') || !(await getGroup())) return;
@@ -1817,7 +1986,7 @@ export function createEngine(env) {
     const peers = await getPeers();
     for (const d of await sendTargets()) {
       if (((peers[d.id] && peers[d.id].vec && peers[d.id].vec[self.deviceId]) || 0) >= lp.seq) continue;
-      await resendTo(d, { explicit });
+      await resendTo(d, { explicit, force });
     }
   }
 
@@ -1983,11 +2152,11 @@ export function createEngine(env) {
     const raw = envp.body.device && typeof envp.body.device === 'object' ? envp.body.device : {};
     // 名前は相手の名乗りを使わず、種類から付ける（加わった後に本人が配る）
     const dev = sanitizeDevice({ ...raw, name: raw.kind === 'pc' ? 'パソコン' : 'スマホ', hlc: H.format(1, 0, 'j'), removed: false });
-    if (!dev || dev.id !== envp.from || !/^[0-9a-z]{4,32}$/.test(dev.id) || !dev.sub || !dev.vapid || !dev.signPub) return ign('device');
+    if (!dev || dev.id !== envp.from || !dev.sub || !dev.vapid || !dev.signPub) return ign('device');
     if (!(await I.verifyText(dev.signPub, opened.text, opened.sig))) return ign('signature'); // 送り手が自分の署名の鍵を持っている
     const clash = await idClash(dev);
     const replaces = (Array.isArray(envp.body.replaces) ? envp.body.replaces : []).slice(0, MAX_REPLACES)
-      .filter((x) => x && typeof x.id === 'string' && /^[0-9a-z]{4,32}$/.test(x.id) && x.id !== dev.id && typeof x.sig === 'string' && x.sig.length <= 200)
+      .filter((x) => x && typeof x.id === 'string' && DEVICE_ID.test(x.id) && x.id !== dev.id && typeof x.sig === 'string' && x.sig.length <= 200)
       .map((x) => ({ id: x.id, sig: x.sig }));
     // 同じ端末の、残っている前の申し込み（同じ鍵か、前の鍵の署名が通る物）
     const stale = new Set();
@@ -2158,10 +2327,11 @@ export function createEngine(env) {
     if (bad) return ign(bad);
     if (envp.kind !== 'reject' || envp.from !== j.inviterId || !envp.body || envp.body.nonce !== j.nonce) return ign('format');
     if (!(await I.verifyText(j.inviterSign, opened.text, opened.sig))) return ign('signature');
-    const why = ['removed', 'replaced', 'code'].includes(envp.body.why) ? envp.body.why : '';
+    const why = ['removed', 'replaced', 'code', 'expired'].includes(envp.body.why) ? envp.body.why : '';
     const r = await metaUpd('join', (x) => {
       if (!x || x.nonce !== j.nonce || !x.myEk || x.myEk.pub !== j.myEk.pub || x.approved || x.state === 'welcomed' || x.state === 'rejected') return undefined;
       const { myEk, code, ...rest } = x;
+      if (why === 'expired') return { ...rest, state: 'expired' }; // 期限切れの画面にする（前の版の相手は why を知らず「断られた」になる）
       return { ...rest, state: 'rejected', rejectedAt: now(), ...(why ? { why } : {}) };
     });
     if (r.changed) await dropWelcome();
@@ -2241,7 +2411,8 @@ export function createEngine(env) {
     const grp = b.group;
     if (!grp || grp.groupId !== j.g || typeof grp.groupKey !== 'string') return false;
     await scrubBeforeWelcome(j); // 最初の参加でも: 前に読んだ別の招待の相手の記録を、送り先に残さない
-    if (j.rejoin) await adoptWelcomeForRejoin(b);
+    if (j.rejoin) await adoptWelcomeForRejoin(b, j);
+    if (j.left && j.left !== grp.groupId) await closeGroup(j.left); // 別のグループに入った: 抜けた方は閉じる
     await metaSet('group', { groupId: grp.groupId, groupKey: grp.groupKey });
     await applySnapshot(b, envp.from);
     // 招いた端末が書いた自分の invitedBy・invitedAt を、自分の記録へ写す（自分の記録は自分が正なので、写さないと自分の最初の更新で消える）
@@ -2274,8 +2445,20 @@ export function createEngine(env) {
    * 入り直しの welcome を当てる前に: 自分で書いていない記録（lw の無い物）は welcome の版に置き換え、welcome に無ければ手元から消す
    * （消した印は作らない・予定と家族の両方・自分だけの予定は残す）。自分で書いた記録はこの後の LWW で、新しい方が残る（welcome の方が新しければ置き換わる）。
    * 取り残されていた間に受けた、外した端末の記録を新しい家族へ運ばないため。
+   * 同じグループへ戻る時は、外された後にこの端末で書いた版も、家族に同じ物があれば家族の版にする（家族に無い物だけ持ち込む）。
+   * いつ外されたかは、この端末の時計の時刻で数える（端末どうしの時計は比べない）: 外された知らせを受けた時（j.kickedAt）と、
+   * welcome にある前の身元の「人が外してからの時間」（kickedAgo）の早い方。どちらも無ければ（今回の入り直しで前の身元を置き換えただけ・
+   * 前の版が外した）数えない＝自分の直しを消さない。
    */
-  async function adoptWelcomeForRejoin(b) {
+  async function adoptWelcomeForRejoin(b, j) {
+    const mine = new Set((j.old || []).map((o) => o.id));
+    const got = j.heldAt || now();
+    const times = (Array.isArray(b.devices) ? b.devices : [])
+      .filter((d) => d && d.removed && mine.has(d.id) && Number.isFinite(d.kickedAgo) && d.kickedAgo >= 0)
+      .map((d) => got - d.kickedAgo);
+    if (j.kickedAt) times.push(j.kickedAt);
+    const removedAt = times.length ? Math.min(...times) : Infinity;
+    const back = j.left === j.g; // 抜けたグループへ戻る
     for (const [store, list, clean] of [['events', b.events, sanitizeEvent], ['members', b.members, sanitizeMember]]) {
       const incoming = new Map();
       for (const raw of Array.isArray(list) ? list : []) { const r = clean(raw); if (r) incoming.set(r.id, r); }
@@ -2283,12 +2466,21 @@ export function createEngine(env) {
         if (cur.private) continue;
         let w = incoming.get(cur.id);
         if (w && store === 'events') w = keepAuthor(cur, { ...w });
-        if (cur.lw) {
-          // welcome と同じ版（新しい家族がもう持っている）なら、持ち越さない（送る量を減らす）
-          if (w && H.compare(w.hlc, cur.hlc) === 0) await st.put(store, cur.id, w);
+        // 自分の記録の時刻は、受け取った時刻の分だけ自分の時計より先（最大 MAX_FUTURE_MS）へ進む。今より先の時刻の版は
+        // いつ書いたか分からないので、後で書いた扱いにしない
+        const written = H.parse(cur.hlc).p;
+        const late = !!w && written > removedAt + H.MAX_FUTURE_MS && written <= now() + H.MAX_FUTURE_MS;
+        if (cur.lw && !late) {
+          // welcome と同じ版（新しい家族がもう持っている）なら、持ち越さない（送る量を減らす）。
+          // 同じグループへ戻る時は持ち越す（招いた端末にあっても、ほかの端末には落ちているかもしれない）
+          if (w && !back && H.compare(w.hlc, cur.hlc) === 0) await st.put(store, cur.id, w);
+          // 同じグループへ戻る時、家族に無く、書いてから TOMB_KEEP を過ぎた予定は、家族が消して印も片付けた物かもしれない:
+          // 配らず、この端末の「自分だけ」の予定にして残す（人が「自分だけ」を外せば、また家族へ出る）
+          else if (!w && back && store === 'events' && !cur.deleted && now() - written > TOMB_KEEP) await st.put(store, cur.id, { ...cur, private: true });
           continue;
         }
-        if (w) await st.put(store, cur.id, w); else await st.del(store, cur.id);
+        // 家族の版が先の時刻の時は、蔵へ直に書かず手元の版も残さない（この後の applySnapshot が保留する）
+        if (w && !H.isFarFuture(w.hlc, now())) await st.put(store, cur.id, w); else await st.del(store, cur.id);
       }
     }
   }
@@ -2444,16 +2636,25 @@ export function createEngine(env) {
   async function finalizeInvites() {
     if (!transport) return;
     const t = now();
+    // 数字を打たないまま期限が過ぎた申し込みは、断り（期限切れ）を送る＝加わる側を「数字を伝えて」のまま待たせない
+    let late = [];
     await metaUpd('invites', (m) => {
       if (!m) return undefined;
       let ch = false;
-      for (const iv of Object.values(m)) {
+      late = [];
+      for (const [nonce, iv] of Object.entries(m)) {
         if (iv.closed || t <= iv.exp + ACCEPT_GRACE) continue;
         iv.closed = true; iv.closedAt = t; ch = true;
-        for (const j of Object.values(iv.joins)) if (j.state === 'pending') j.state = 'expired';
+        for (const [id, j] of Object.entries(iv.joins)) {
+          if (j.state !== 'pending') continue;
+          j.state = 'rejected'; j.why = 'expired'; j.at = t;
+          late.push([id, nonce]);
+        }
       }
       return ch ? m : undefined;
     });
+    for (const [id, nonce] of late) await queueRejects([id], nonce);
+    if (late.length) await sendRejects();
     if (!(await metaGet('vapidExposed'))) return;
     for (const iv of Object.values((await metaGet('invites')) || {})) {
       if (!iv.closed) return;
@@ -2475,8 +2676,9 @@ export function createEngine(env) {
     try { sub = await env.subscribe(vapid.pub, { ask: false }); } catch (e) { lastError = e; sub = null; }
     if (!sub) return;
     await metaUpd('self', (s) => ({ ...s, vapid, sub }));
-    await metaSet('vapidExposed', false);
     await publishSelfDevice(); // 署名つきの新しい記録（新しい宛先と鍵）を他の端末へ回す
+    // 露出の印は配り終えてから下ろす（間で閉じたら、次にもう一度作り直す）。配っている間に今の鍵で招待を出していたら残す
+    if (!Object.values((await metaGet('invites')) || {}).some((iv) => !iv.closed && iv.vp === vapid.pub)) await metaSet('vapidExposed', false);
     fire('change', { type: 'device' });
   }
 
@@ -2969,6 +3171,7 @@ export function createEngine(env) {
   async function devices() {
     const self = await ensureSelfIfGroup();
     const peers = await getPeers();
+    const last = await metaGet('lastReceivedAt');
     return devicesActive(await st.getAll('devices')).map((d) => {
       const isThis = !!self && d.id === self.deviceId;
       const seen = isThis ? now() : (peers[d.id] && peers[d.id].lastSeen) || H.parse(d.hlc).p;
@@ -2979,6 +3182,8 @@ export function createEngine(env) {
         invitedAt: typeof d.invitedAt === 'string' ? d.invitedAt : null,
       };
       if (u && d.sub && u.endpoint === d.sub.endpoint) out.unreachable = true;
+      const silent = isThis ? 0 : silentDays(peers[d.id], last);
+      if (silent) out.silentDays = silent; // 90 日以上応答が無い（画面に並べて、外すかは人が決める）
       return out;
     });
   }
@@ -2989,10 +3194,23 @@ export function createEngine(env) {
     if (id === self.deviceId) throw new Error('この端末は外せません');
     const old = await st.get('devices', id);
     if (!old || old.removed) return true;
-    await commit('dev', 'devices', { ...old, removed: true }, { exclude: [id] });
+    const gone = await commit('dev', 'devices', { ...old, removed: true, kickedAt: now() }, { exclude: [id] });
+    bg(tellRemoved(gone));
     await dropHeld('devices:' + id); // 外した端末の、先の時刻で保留していた記録は要らない
     fire('change', { type: 'device' });
     return true;
+  }
+
+  /**
+   * 外した本人へ、自分の「外された」記録を1回だけ送る（届かなくてよい・控えに積まない）。中身は本人の記録だけで、
+   * 番号の表（vec）も付けない＝本人が知らない事は増えない（盗まれた端末へ届いても、秘密は増えない）
+   */
+  async function tellRemoved(rec) {
+    const g = await getGroup();
+    if (!g || !transport || !rec.sub || !rec.vapid || (await sendBlocked(null))) return;
+    const self = await ensureSelf();
+    const envp = { v: P.VERSION, g: g.groupId, from: self.deviceId, seq: 0, hlc: await nextHlc(), kind: 'dev', body: wireOf('devices', rec), vec: {} };
+    await pushWires(rec, await P.toWire(g, envp, { sign: (text) => I.signText(self.signKey, text) }), { track: false });
   }
 
   async function syncStatus() {
@@ -3035,6 +3253,7 @@ export function createEngine(env) {
       joinRefused: refused && now() - refused.at < DAY_MS ? refused.why : null, // 招く側: id が重なって受け付けなかった（'removed'・'clash'）
       familyClosed: fc ? { byName: await closerNames(fc), at: iso(fc.at) } : null, // 版4: ほかの端末で家族が作り直された（入り直す）
       maybeStranded: await strandedNow(), // 版4: 家族の端末の半分以上に 12 時間を超えて届かない（作り直しの知らせが届かなかった見込み）
+      removedSelf: !!(await metaGet('removedSelf')), // この端末はグループから外された（入り直すで戻れる）
       needRekey: false, rekeying: false, needRejoin: false, // 版4で消した（版3.2〜3.4の画面が読むので、画面が直るまで false を返す）
     };
   }
@@ -3061,14 +3280,13 @@ export function createEngine(env) {
     await ensureGroup();
     const meId = await getMeId();
     // 手元に全部書いてから、写し（snap）1通でまとめて送る（1件ずつ送ると、家族の端末で通知が鳴り続け、push の受け箱からも押し出される）
-    const keys = [];
+    const writes = new Map(); // 鍵 → [store, rec]（同じ id は後の物）
     let clipped = 0; // 長すぎて題かメモを切った予定の数
     for (const m of Array.isArray(data.members) ? data.members : []) {
-      if (!m || typeof m.id !== 'string' || m.id === meId) continue;
+      if (!m || !isId(m.id) || m.id === meId || writes.has('members:' + m.id)) continue;
       const cur = await st.get('members', m.id);
       if (!cur || cur.deleted) {
-        await writeOwn('members', { id: m.id, name: clip(m.name, KEEP_NAME), color: hexColor(m.color, '#2f6db5'), birthday: m.birthday || null, deleted: false });
-        keys.push('members:' + m.id);
+        writes.set('members:' + m.id, ['members', { id: m.id, name: clip(m.name, KEEP_NAME), color: hexColor(m.color, '#2f6db5'), birthday: m.birthday || null, deleted: false }]);
       }
     }
     for (const e of data.events) {
@@ -3077,10 +3295,9 @@ export function createEngine(env) {
       if (!rec) continue;
       rec.private = !!e.private;
       if (rec.cut) clipped++;
-      await writeOwn('events', rec);
-      keys.push('events:' + rec.id);
+      writes.set('events:' + rec.id, ['events', rec]);
     }
-    await commitBulk(keys);
+    await writeBulk([...writes.values()]);
     fire('change', { type: 'import' });
     return { clipped };
   }
@@ -3148,15 +3365,16 @@ export function createEngine(env) {
       dryRun, prefix, state, firstRun: !prev, fileEvents: 0, added: 0, updated: 0, unchanged: 0, kept: 0, skipped: 0, membersAdded: 0,
       deleted: 0, deleteCandidates: 0, deleteLimit: 0, deleteBlocked: false, sent: false, dupes: [],
     };
-    const keys = [];
+    const writes = []; // 書く物（[store, rec]）。数え終わってから、まとめて書いて送る（writeBulk）
+    const newMembers = new Set();
     // 家族: 無い人だけ足す（消した人・名前や色を直した人は戻さない）
     for (const m of Array.isArray(data.members) ? data.members : []) {
-      if (!m || typeof m.id !== 'string' || !m.id || m.id === meId) continue;
+      if (!m || !isId(m.id) || m.id === meId || newMembers.has(m.id)) continue;
       if (await st.get('members', m.id)) continue;
       out.membersAdded++;
       if (dryRun) continue;
-      await writeOwn('members', { id: m.id, name: clip(m.name, KEEP_NAME), color: hexColor(m.color, '#2f6db5'), birthday: m.birthday || null, deleted: false });
-      keys.push('members:' + m.id);
+      newMembers.add(m.id);
+      writes.push(['members', { id: m.id, name: clip(m.name, KEEP_NAME), color: hexColor(m.color, '#2f6db5'), birthday: m.birthday || null, deleted: false }]);
     }
     // 予定: 元（写し）の印を前回と比べ、変わった物だけ今の記録と比べて書く
     const all = await st.getAll('events');
@@ -3180,8 +3398,7 @@ export function createEngine(env) {
       if (curClean && !curClean.deleted && sig(curClean) === s) { out.unchanged++; continue; } // もう同じ: 印だけ
       if (curClean && !curClean.deleted) out.updated++; else out.added++;
       if (dryRun) continue;
-      await writeOwn('events', rec);
-      keys.push('events:' + rec.id);
+      writes.push(['events', rec]);
     }
     // 元で消えた予定: 前回の印にあって今回の元に無い物（初回は、prefix の付く今の予定で元に無い物）
     const live = all.filter((r) => r.id.startsWith(prefix) && !r.deleted && !r.private);
@@ -3197,8 +3414,7 @@ export function createEngine(env) {
         out.deleted++;
         if (dryRun) continue;
         const { conflict, lw, gc, hlc, dev, ...rest } = r;
-        await writeOwn('events', { ...rest, deleted: true, updatedBy: meId || '' });
-        keys.push('events:' + r.id);
+        writes.push(['events', { ...rest, deleted: true, updatedBy: meId || '' }]);
       }
     }
     // 題と始まりが写しと同じで prefix の無い予定（家族が手で入れた二重の見込み）
@@ -3212,9 +3428,8 @@ export function createEngine(env) {
       const next = { prefix, pingEvery: pingHours * 3600 * 1000 };
       return cur && cur.prefix === next.prefix && cur.pingEvery === next.pingEvery ? undefined : next;
     });
-    // 書いた物を手元に入れた後に印を覚える（送るのは控えから＝落ちても送り直す）
-    if (keys.length) {
-      await commitBulk(keys);
+    // 書いた物を手元に入れた後に印を覚える（送るのは控えから＝落ちても送り直す。前の回が控えに積む前に閉じた分も、ここで送る）
+    if (await writeBulk(writes)) {
       out.sent = true;
       fire('change', { type: 'import' });
     }
@@ -3247,7 +3462,7 @@ export function createEngine(env) {
 
   /**
    * ウィジェット用の「予定表の写し」（2026-12-20・アプリのウィジェットが端末の中だけで描く元）。
-   * 今日を含む月の前 1 か月〜先 3 か月の升目（日曜始まり・月曜始まりの両方の升目を覆う幅）を、日ごとでなく予定 1 件ずつに戻して渡す。
+   * 今日を含む月の前 12 か月〜先 12 か月の升目（日曜始まり・月曜始まりの両方の升目を覆う幅）を、日ごとでなく予定 1 件ずつに戻して渡す。
    *   { v: 1, today, from, to, members: [{id, name, color}],
    *     events: [{ id, title, date, end_date, start_time?, end_time?, color?, members, private?, birthday? }],
    *     holidays: { 'YYYY-MM-DD': 名前 }, rokuyo: { 'YYYY-MM-DD': 名前 } }
@@ -3255,7 +3470,7 @@ export function createEngine(env) {
    * - 誕生日は設定 showBirthdays（既定オン）がオンの時だけ、祝日は showHolidays・六曜は showRokuyo がオンの時だけ載せる（画面の設定と同じ）。
    * - 自分だけの予定は private: true で載せる（この端末の持ち主の物だけ。他の端末へは出ない）。メモ・リマインダー・コメント・写真・更新者は載せない。
    * - 件数は limit（既定 1500）と、文字数 maxChars（既定 10 万字＝橋の 1 通がアプリの受け口で詰まらない大きさ）まで。
-   *   超える時は「今日から先」を日付順に優先し、過ぎた物は今日に近い順に余りの枠へ入れる（過去から落とす）。
+   *   超える時の優先は、今月の升目の全部 → 近い範囲（前 1 か月〜先 3 か月）の「今日から先」を日付順 → 近い範囲の過ぎた物を今日に近い順 → その先の月 → その前の月（遠い月から落とす）。
    *   削った時は from・to を残った範囲へ縮める＝削った予定のある日（一部だけ削れた日も）は範囲の外（アプリは範囲の外の日を「読み込まれていません」と出し、
    *   予定が無い日と見分ける）。過去を落とした時は from を、未来を落とした時は to を縮める。
    */
@@ -3265,7 +3480,7 @@ export function createEngine(env) {
     const t = opt.now != null ? opt.now : now();
     const d0 = new Date(t);
     const today = d0.getFullYear() + '-' + C.pad(d0.getMonth() + 1) + '-' + C.pad(d0.getDate());
-    // 升目の幅: 今月の前月の升目の頭（日曜始まり・月曜始まりの早い方）〜 3 か月先の升目の終わり（遅い方）。android 側 core/Month.range と同じ
+    // 升目の幅: 12 か月前の升目の頭（日曜始まり・月曜始まりの早い方）〜 12 か月先の升目の終わり（遅い方）。月ごとの幅は android 側 core/Month.range と同じ
     const monthRange = (y, m) => {
       const first = C.dayNum(y + '-' + C.pad(m) + '-01');
       const dow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(); // 0=日
@@ -3273,8 +3488,10 @@ export function createEngine(env) {
       return [Math.min(sun, mon), Math.max(sun, mon) + 41];
     };
     const ym = (add) => { const d = new Date(d0.getFullYear(), d0.getMonth() + add, 1); return [d.getFullYear(), d.getMonth() + 1]; };
-    const from = C.isoOf(monthRange(...ym(-1))[0]);
-    const to = C.isoOf(monthRange(...ym(3))[1]);
+    const from = C.isoOf(monthRange(...ym(-12))[0]);
+    const to = C.isoOf(monthRange(...ym(12))[1]);
+    const [m0, m1] = monthRange(...ym(0)).map((n) => C.isoOf(n)); // 今月の升目（ウィジェットが最初に出す月）
+    const nearFrom = C.isoOf(monthRange(...ym(-1))[0]), nearTo = C.isoOf(monthRange(...ym(3))[1]);
 
     const settings = await getSettings();
     const mem = await members();
@@ -3309,11 +3526,14 @@ export function createEngine(env) {
         }
       }
     }
-    // 件数・大きさの上限（今日から先を日付順に優先・過ぎた物は今日に近い順）
+    // 件数・大きさの上限（今月の升目が一番先＝過ぎた日も欠けさせない。次に近い範囲・その中は今日から先を日付順、過ぎた物は今日に近い順。遠い月は後）
     const byDate = (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
     const future = out.filter((r) => r.end_date >= today).sort(byDate);
     const past = out.filter((r) => r.end_date < today).sort((x, y) => (x.end_date < y.end_date ? 1 : x.end_date > y.end_date ? -1 : 0));
-    const ranked = future.concat(past);
+    const inMonth = (r) => r.date <= m1 && r.end_date >= m0;
+    const ranked = [].concat(future.filter(inMonth), past.filter(inMonth),
+      future.filter((r) => !inMonth(r) && r.date <= nearTo), past.filter((r) => !inMonth(r) && r.end_date >= nearFrom),
+      future.filter((r) => r.date > nearTo), past.filter((r) => r.end_date < nearFrom));
     const holidays0 = {}, rokuyo0 = {};
     for (const di of info) {
       if (settings.showHolidays !== false && di.holiday) holidays0[di.date] = di.holiday;
@@ -3350,7 +3570,8 @@ export function createEngine(env) {
     try { await resumeJoin(); } catch (e) { lastError = e; }
     if (!(await getGroup()) && !(await metaGet('join'))) return; // 組も、加わる途中も無ければ何もしない
     await ensureSubscription({ ask: false });
-    await sync();
+    await republishSelf();
+    await sync({ open: true });
   }
 
   const noList = () => Promise.resolve([]);

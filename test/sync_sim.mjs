@@ -3,6 +3,7 @@
 //   RFC 8291 の暗号化と VAPID の署名を、受け手の購読の鍵で本当に検証・復号してから渡す（send.mjs は試作1の Node 版）。
 //   各端末は「サービスワーカー（受けて記録するだけ）」と「頁（送る・送り直す）」の2つの engine が同じ保存を共有する（本番と同じ作り）。
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createECDH, randomBytes } from 'node:crypto';
 import * as sm from './send.mjs';
 import { createEngine } from '../web/sync/engine.js';
@@ -80,7 +81,7 @@ class Net {
 }
 
 class Device {
-  constructor(net, name, { offset = 0, kind = 'android', engineOpts = {} } = {}) {
+  constructor(net, name, { offset = 0, kind = 'android', engineOpts = {}, engine: make = createEngine } = {}) {
     this.net = net; this.name = name; this.offset = offset;
     // 保存は「途中で落ちる」を試せるように包む（fault が真を返した書き込みで1回だけ例外）。
     // pause が真を返した書き込みの前で止まり、resume されるまで待つ（サービスワーカーと頁が入り混じる試験用・pauseAt）
@@ -113,6 +114,7 @@ class Device {
     this.oldGroups = []; // ログで kind を読むための、前の組の鍵（作り直し・入り直しの後も読めるように）
     this.pageOpen = true; this.dropIncoming = false; this.gone = false; this.dropped = []; this.results = [];
     this.sub = null; this.subscribed = true; this.subGen = 0;
+    this.notified = []; // 頁（受け取りの道でない所）から出した端末の通知
     const now = () => T.ms + this.offset;
     const self = this;
     const transport = { state: () => (self.netDown ? 'none' : 'twa'), send: async (req) => { if (self.netDown) throw new Error('送る道がありません'); return net.deliver(self, req); } };
@@ -141,8 +143,8 @@ class Device {
       tails.set(lname, run.catch(() => {}));
       return run;
     };
-    this.page = createEngine({ storage: this.storage, now, transport, subscribe, unsubscribe, lock, kind, emit: () => {}, ...engineOpts });
-    this.sw = createEngine({ storage: this.storage, now, lock });
+    this.page = make({ storage: this.storage, now, transport, subscribe, unsubscribe, lock, kind, emit: () => {}, notify: (note) => { self.notified.push(note); }, ...engineOpts });
+    this.sw = make({ storage: this.storage, now, lock });
     net.devices = net.devices || [];
     net.devices.push(this);
   }
@@ -517,8 +519,10 @@ await t('⑦ 続き: 期限（10 分）切れの招待は断る・招く側の�
 
 await t('⑧ 外した端末へは送らない（外した側も、他の端末も）。外された端末から来た中身は受けない', async () => {
   const cId = await C.id();
+  C.dropIncoming = true; // 「外された」知らせが本人に届かなかった形（届けば本人は送らなくなる・123）
   await A.page.removeDevice(cId);
   await settle(net);
+  C.dropIncoming = false; C.dropped = [];
   assert.ok(!(await A.page.devices()).some((d) => d.id === cId), 'A の一覧から消えた');
   assert.ok(!(await B.page.devices()).some((d) => d.id === cId), 'B にも伝わった');
   const mark = net.log.length;
@@ -609,6 +613,29 @@ await t('⑪ 届かない相手（410）は印が付き、画面の syncStatus �
   net.devices = net.devices.filter((d) => d !== G1);
 });
 
+await t('自動バックアップの分割: 境目が絵文字（サロゲートペア）を割らない（割れるとアプリで ?? になる）', async () => {
+  const sent = [];
+  const port = {
+    onmessage: null,
+    postMessage(s) {
+      const m = JSON.parse(s);
+      sent.push(m);
+      queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'backup-next', id: m.id, i: m.i }) }));
+    },
+  };
+  const transport = createPageTransport({ bridge: { getPort: () => port, onPort: () => {} } });
+  for (const [text, chunkSize] of [['ab😀cd😀😀e', 3], ['😀😀😀', 2], ['a😀', 2], ['abcdef', 3]]) {
+    sent.length = 0;
+    await transport.sendBackup(text, { chunkSize });
+    assert.equal(sent.map((m) => m.data).join(''), text);
+    for (const m of sent) {
+      assert.equal(Buffer.from(m.data, 'utf8').toString('utf8'), m.data, `ペアの片割れがある ${JSON.stringify(m.data)}`);
+      assert.ok(m.data.length >= 1 && m.data.length <= chunkSize);
+    }
+    assert.deepEqual(sent.map((m) => [m.i, m.n]), sent.map((_, i) => [i, sent.length]));
+  }
+});
+
 await t('Store の形: 約束の関数がそろい、画面が使う形で返る（設定・家族・予定・祝日・書き出し・読み込み）', async () => {
   const names = ['isSetupDone', 'getSettings', 'setSettings', 'members', 'saveMember', 'events', 'saveEvent', 'deleteEvent', 'days',
     'syncStatus', 'devices', 'createInvite', 'joinWithQr', 'approveJoin', 'cancelJoin', 'removeDevice', 'exportFile', 'importFile',
@@ -619,8 +646,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.19', buildDate: '2026-12-25' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.19', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.20', buildDate: '2026-12-25' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.20', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -1263,7 +1290,7 @@ await t('㉖ 全部の写し（snap）の 1 本目が長く止まって落ちて
     if (snaps === 1) { await wait1; return { ok: false, status: 500 }; }
     return undefined;
   };
-  T.ms += 11 * 60000;
+  T.ms += 61 * 60000;                                            // 返事の無い相手への定期の送り直しは 1 時間あける
   const s1 = a.page.sync();                                      // 1 本目（配達で止まる）
   for (let i = 0; i < 400 && snaps < 1; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(snaps, 1, '1 本目が配達で止まっている');
@@ -1618,7 +1645,7 @@ await t('㉟ 2台が同時に作り直すと、家族は2つに分かれる（�
   assert.equal((await st(b2)).familyClosed, null, '作り直したので familyClosed は消える');
 });
 
-await t('㊱ 閉じた家族（作り直す前の家族）の QR は断る（入り直した端末も・作り直した端末も・最初の設定の口でも）。今いる家族の QR も断る', async () => {
+await t('㊱ 閉じた家族（作り直す前の家族）の QR は断る（入り直した端末も・作り直した端末も・最初の設定の口でも）。最初の設定の口は今いる家族の QR も断る', async () => {
   const { net: n, A: a, B: b, C: c, X: x } = await fourFamily();
   const xId = await x.id();
   n.gate = async (e) => (e.kind === 'close' && e.to === 'C' ? { ok: false, status: 500 } : undefined);
@@ -1629,9 +1656,10 @@ await t('㊱ 閉じた家族（作り直す前の家族）の QR は断る（入
   await assert.rejects(b.page.rejoinWithQr(oldQr), /作り直す前のグループ/, '入り直した B は古い家族へ戻らない');
   await assert.rejects(b.page.joinWithQr(oldQr), /作り直す前のグループ/);
   await assert.rejects(a.page.rejoinWithQr(oldQr), /作り直す前のグループ/, '作り直した A も古い家族へ戻らない');
-  await assert.rejects(c.page.rejoinWithQr(oldQr), /もうこのグループに入っています/, '取り残された C には今いる家族の QR');
   const newQr = (await a.page.createInvite()).qrText;
-  await assert.rejects(b.page.rejoinWithQr(newQr), /もうこのグループに入っています/);
+  await assert.rejects(b.page.joinWithQr(newQr), /すでにグループに入っています/);
+  await c.storage.put('meta', 'familyClosed', { by: await a.id(), at: T.ms, seen: [] });
+  await assert.rejects(c.page.rejoinWithQr(oldQr), /作り直す前のグループ/, '作り直しの知らせを受けた端末は、今いる（閉じた）家族の QR も断る');
 });
 
 await t('㊲ 作り直し・入り直しが途中で落ちても、開いた時に続きから終わる（組を先に消す・lwPending は welcome を受けた印より先に書く）', async () => {
@@ -1952,7 +1980,7 @@ await t('㊻ 端末を外した知らせ（removeDevice）は、電源の切れ�
 // ======================================================================
 // 確かめの査読（2026-12-17）の小さい直し
 // ======================================================================
-await t('㊼ 重要1: 断られた・期限切れの後に自分で家族を作ると、加わる途中の記録と招こうとした端末の記録を消す（joining は null・端末は自分だけ・招こうとした家族へ送らない・遅れた welcome で組を上書きしない）', async () => {
+await t('㊼ 重要1: 断られた・期限切れの後に自分で家族を作る（入り直しの時は「作り直す」で）と、加わる途中の記録と招こうとした端末の記録を消す（joining は null・端末は自分だけ・招こうとした家族へ送らない・遅れた welcome で組を上書きしない）', async () => {
   { // E1: 最初の設定で断られた後に、自分で家族を作る
     const { net: n, A: a } = await threeFamily();
     const X = new Device(n, 'D', {}); await X.page.saveMember({ name: 'D', color: '#445566', isMe: true });
@@ -1972,7 +2000,9 @@ await t('㊼ 重要1: 断られた・期限切れの後に自分で家族を作�
     assert.equal((await st(b)).joining, 'rejected');
     const m = n.log.length;
     await b.page.saveEvent(ev('断られた後の B の予定', 5)); await settle(n);
-    assert.ok(await grp(b), 'B は自分の家族を作った');
+    assert.equal(await grp(b), undefined, '入り直しが済むまで、予定を足しても自分の家族は作らない');
+    await b.page.recreateFamily({ lost: [] }); await settle(n);
+    assert.ok(await grp(b), 'B は「作り直す」で自分の家族を作った');
     assert.equal((await st(b)).joining, null);
     assert.deepEqual((await b.page.devices()).map((d) => d.isThis), [true], '端末は自分だけ');
     assert.equal(n.log.slice(m).filter((l) => l.from === 'B').length, 0, 'A へ送らない');
@@ -2183,7 +2213,7 @@ await t('53 全部の写し（snap）に、相手がもう受け取った消し�
   await sameState([a, b, c]);
 });
 
-await t('54 消した印の掃除: 家族の端末全部の受け取り済みが届き、消してから 75 日たった印だけ消す。届いていない端末がいる間は消さない。90 日届かない端末は外し、外した端末は数えない', async () => {
+await t('54 消した印の掃除: 家族の端末全部の受け取り済みが届き、消してから 75 日たった印だけ消す。届いていない端末がいる間は消さない。90 日届かない端末は自動で外さず、人が外せば数えない', async () => {
   const { net: n, A: a, B: b, C: c } = await threeFamily();
   const round = async () => { T.ms += 11 * 60000; for (const d of [a, b, c, a, b, c]) { await d.page.sync({ force: true }); await settle(n); } };
   const e1 = await a.page.saveEvent(ev('みんな受け取る', 40)); await settle(n);
@@ -2202,16 +2232,22 @@ await t('54 消した印の掃除: 家族の端末全部の受け取り済みが
   T.ms += 76 * DAY; await roundAB();
   for (const d of [a, b]) assert.ok(await d.storage.get('events', e3.id), `${d.name}: C の受け取りが無い間は消さない`);
   assert.equal((await a.page.devices()).length, 3, 'まだ C は外さない（31 日）');
-  // C から 90 日を超えて何も届かない（A・B どうしは届き合っている）→ C を外し、残りの受け取りで掃除
+  // C から 90 日を超えて何も届かない（A・B どうしは届き合っている）→ 印が付くだけで外さない。消した印も残る
   T.ms += 60 * DAY; await roundAB(); await roundAB();
   const cId = await c.id();
   for (const d of [a, b]) {
-    assert.ok(!(await d.page.devices()).some((x) => x.id === cId), `${d.name}: 90 日届かない C は外した`);
+    assert.ok((await d.page.devices()).find((x) => x.id === cId).silentDays >= 90, `${d.name}: 90 日届かない C は外さず印`);
+    assert.ok(await d.storage.get('events', e3.id), `${d.name}: C がいる間は消した印を消さない`);
+  }
+  // 人が外せば、残りの受け取りで掃除
+  await a.page.removeDevice(cId); await settle(n); await roundAB(); await roundAB();
+  for (const d of [a, b]) {
+    assert.ok(!(await d.page.devices()).some((x) => x.id === cId), `${d.name}: C は外れた`);
     assert.equal(await d.storage.get('events', e3.id), undefined, `${d.name}: 外した C は数えず、消した印は消えた`);
   }
 });
 
-await t('55 この端末自身が長く閉じていた時は（ほかの端末から最後に届いたのも同じ頃）、90 日たっても誰も外さない', async () => {
+await t('55 この端末自身が長く閉じていた時は（ほかの端末から最後に届いたのも同じ頃）、90 日たっても誰にも「応答が無い」の印を付けない', async () => {
   const { net: n, A: a, B: b, C: c } = await threeFamily();
   await a.page.sync({ force: true }); await settle(n);
   for (const d of [b, c]) { d.dropIncoming = true; d.pageOpen = false; d.netDown = true; }
@@ -2219,6 +2255,7 @@ await t('55 この端末自身が長く閉じていた時は（ほかの端末�
   await a.page.sync({ force: true }); await settle(n);
   await a.page.sync({ force: true }); await settle(n);
   assert.equal((await a.page.devices()).length, 3, 'A は B・C を外さない');
+  assert.ok((await a.page.devices()).every((x) => x.silentDays === undefined), 'この端末が閉じていた分は数えない');
 });
 
 await t('51 大きな写しの組み立ては part の数に比例（part ごとの別レコード・受けるたびに全部を書き直さない）。gzip で縮めて分け、z の無い前の版の part も組み立つ', async () => {
@@ -3516,7 +3553,7 @@ await t('74 無効になった招待への申し込みは、控えも断りの�
   const m2 = n.log.length;
   for (const w of wires.slice(0, 4)) await a.pushIn(w);
   await a.page.sync(); await settle(n);
-  assert.equal(rejects(m2), 0);
+  assert.equal(rejects(m2), 1, '受け入れ待ちのままだった 1 件へ、期限切れの断りが 1 通だけ');
   assert.deepEqual((await a.storage.get('meta', 'rejectPending')) || {}, {});
 });
 
@@ -4519,6 +4556,656 @@ await t('111 消した予定は、昔の包みをもう一度送られても戻�
   T.ms += 56 * DAY;
   await n.release(); await settle(n);
   assert.equal((await b.storage.getAll('events')).filter((e) => e.title === '遅れて届く予定').length, 1);
+});
+
+// ---------- 1.0.20: 監査の直し（配り直し・写しの番号・取り込み・断り・応答の無い端末・送り直しの間・新しい端末の知らせ・長さの上限） ----------
+/** 端末 x が知っている y の宛先が、y の今の宛先と同じか */
+const knowsSub = async (x, y) => (await x.storage.get('devices', await y.id())).sub.endpoint === y.sub.endpoint;
+
+await t('112 宛先を作り直した後、配り終える前に閉じても、次の起動で配り直す（VAPID の露出の印は配り終えるまで下ろさない）', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const aId = await a.id();
+  await a.page.createInvite();
+  T.ms += 21 * 60000;
+  a.fault = (op, s, k) => op === 'update' && s === 'devices' && k === aId;
+  await a.page.sync().catch(() => {}); await settle(n);
+  assert.equal(a.fault, null, '配る所で落ちた');
+  assert.equal(await knowsSub(b, a), false);
+  assert.equal(await a.storage.get('meta', 'vapidExposed'), true, '配り終えていないので露出の印は残る');
+  await a.page.onOpen(); await settle(n);
+  assert.ok(await knowsSub(b, a), 'B は新しい宛先を知った');
+  assert.equal(await a.storage.get('meta', 'vapidExposed'), false);
+  await b.page.saveEvent(ev('作り直した後に届くはず', 3)); await settle(n);
+  assert.equal((await a.page.events(dayStr(3), dayStr(3))).length, 1);
+});
+
+await t('112 続き: ブラウザが購読を作り直した時も、配り終える前に閉じたら次の起動で配り直す（記録を書く前・書いた後で控えに積む前の両方）', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const aId = await a.id();
+  for (const [label, fault] of [
+    ['記録を書く前', (op, s, k) => op === 'update' && s === 'devices' && k === aId],
+    ['記録を書いた後・控えに積む前', (op, s, k) => s === 'meta' && k === 'seq'],
+  ]) {
+    T.ms += 11 * 60000;
+    expireSub(n, a); a.sub = null;
+    a.fault = fault;
+    await a.page.onOpen().catch(() => {}); await settle(n);
+    assert.equal(a.fault, null, label + ': 落ちた');
+    assert.equal(await knowsSub(b, a), false, label);
+    await a.page.onOpen(); await settle(n);
+    assert.ok(await knowsSub(b, a), label + ': 次の起動で配り直した');
+    const { hlc } = await a.storage.get('devices', aId);
+    T.ms += 11 * 60000;
+    await a.page.onOpen(); await settle(n);
+    assert.equal((await a.storage.get('devices', aId)).hlc, hlc, label + ': 配り直しは繰り返さない');
+  }
+});
+
+await t('113 先の時刻で保留している予定は、写し（welcome）にも入る＝受け手に番号だけ進んで中身が欠けない。外した端末の保留は入れない', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  a.offset = 3 * DAY;
+  const fut = await a.page.saveEvent(ev('先の時刻の予定', 10)); await settle(n);
+  a.offset = 0;
+  assert.equal((await st(b)).heldCount, 1);
+  const { X: c } = await joinFamily(n, b, 'C', '#2d7a35');
+  assert.equal(await c.storage.get('events', fut.id), undefined, '受け手も時刻が追いつくまで保留');
+  assert.equal((await st(c)).heldCount, 1);
+  await rounds(n, [a, b, c], 2);
+  T.ms += 3 * DAY;
+  await rounds(n, [a, b, c], 3);
+  assert.ok(await c.storage.get('events', fut.id), 'C にも入った');
+  await sameState([a, b, c]);
+  // 写しで受けた保留は、送り手を外した後の写しには入れない
+  a.offset = 6 * DAY;
+  await a.page.saveEvent(ev('送り手が外される先の予定', 20)); await settle(n);
+  a.offset = 0;
+  const { X: d } = await joinFamily(n, b, 'D', '#335577');
+  assert.equal((await st(d)).heldCount, 1);
+  await c.page.removeDevice(await b.id()); await settle(n);
+  const { X: e } = await joinFamily(n, d, 'E', '#2d7a99');
+  assert.equal((await st(e)).heldCount, 0);
+});
+
+await t('114 写し（welcome）を組んでいる間に届いた予定も欠けない', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const c = await newDevice(n, 'C');
+  await c.page.joinWithQr((await b.page.createInvite()).qrText); await settle(n);
+  const getAll = b.storage.getAll;
+  let armed = true, mid = null;
+  b.storage.getAll = async (s) => {
+    const r = await getAll(s);
+    if (s === 'events' && armed) { armed = false; mid = await a.page.saveEvent(ev('組み立て中に届く', 6)); await a.page.idle(); }
+    return r;
+  };
+  await accept(n, b, c, (await b.page.pendingJoins())[0].id);
+  assert.ok(mid, '写しの組み立て中に A が足した');
+  assert.ok(await b.storage.get('events', mid.id));
+  await rounds(n, [a, b, c], 3);
+  assert.ok(await c.storage.get('events', mid.id), 'C にも届く');
+});
+
+await t('115 読み込み・写しの橋が、書いた後・控えを積む前に閉じても、次の起動か次の回で家族へ送る', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const has = async (id) => !!(await b.storage.get('events', id));
+  const one = (id, title) => ({ id, title, allDay: true, start: dayStr(3), end: dayStr(3) });
+  const beforeSeq = (op, s, k) => op === 'update' && s === 'meta' && k === 'seq';
+  a.fault = beforeSeq;
+  await assert.rejects(a.page.importFile(mirrorFile([one('imp-1', '読み込み')])), /落ちた/);
+  await settle(n);
+  assert.equal(await has('imp-1'), false);
+  await a.page.sync(); await settle(n);
+  assert.ok(await has('imp-1'), '読み込みは次の起動で送る');
+  // 2件のうち1件だけ書いて閉じた
+  a.fault = (op, s, k) => op === 'update' && s === 'events' && k === 'imp-3';
+  await assert.rejects(a.page.importFile(mirrorFile([one('imp-2', '一つ目'), one('imp-3', '二つ目')])), /落ちた/);
+  await a.page.onOpen(); await settle(n);
+  assert.ok(await has('imp-2'), '書けた分は送る');
+  // 写しの橋: やり直しは「同じ」で飛ばすが、送る
+  const file = mirrorFile([one('pi5-1', '写しの予定')]);
+  a.fault = beforeSeq;
+  await assert.rejects(a.page.mirrorImport(file, { prefix: 'pi5-' }), /落ちた/);
+  const r = await a.page.mirrorImport(file, { prefix: 'pi5-' }); await settle(n);
+  assert.equal(r.unchanged, 1);
+  assert.equal(r.sent, true);
+  assert.ok(await has('pi5-1'), '写しの橋は次の回で送る');
+  const since = n.log.length;
+  assert.equal((await a.page.mirrorImport(file, { prefix: 'pi5-' })).sent, false, '送り終えた物は繰り返さない');
+  await settle(n);
+  assert.equal(n.log.slice(since).filter((l) => l.kind === 'snap').length, 0);
+});
+
+await t('116 招く側が期限内に数字を打たない: 申し込みを閉じる時に「断り（期限切れ）」を1通送り、加わる側はすぐ期限切れになる。送れなかった時は次の同期で送る', async () => {
+  const { n, a } = await familyWith(0);
+  for (const lost of [false, true]) {
+    const X = await newDevice(n, lost ? 'E' : 'D');
+    await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+    assert.equal((await st(X)).joining, 'code');
+    T.ms += 21 * 60000;
+    if (lost) n.gate = async (e) => (e.kind === 'reject' ? { ok: false, status: 500 } : undefined);
+    const since = n.log.length;
+    await a.page.sync(); await settle(n);
+    assert.deepEqual(n.log.slice(since).filter((l) => l.to === X.name).map((l) => l.kind), ['reject']);
+    if (lost) {
+      assert.equal((await st(X)).joining, 'code');
+      n.gate = null;
+      T.ms += 2 * 60000;
+      await a.page.sync(); await settle(n);
+    }
+    assert.equal((await st(X)).joining, 'expired');
+    assert.match(X.results.at(-1).notification.title, /期限/);
+    const after = n.log.length;
+    await a.page.sync({ force: true }); await settle(n);
+    assert.equal(n.log.slice(after).filter((l) => l.kind === 'reject').length, 0, '断りは繰り返さない');
+  }
+});
+
+await t('117 90日何も応答の無い端末は自動で外さない（応答の無い日数の印だけ）。送り直しは止め、確かめ合いは1日1回まで。戻って来たら印が消えて間の予定が届く', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const cId = await c.id();
+  const seen = async (d) => (await d.page.devices()).find((x) => x.id === cId);
+  c.dropIncoming = true; c.pageOpen = false;
+  const titles = [];
+  for (let day = 0; day < 93; day += 3) {
+    T.ms += 3 * DAY;
+    await a.page.saveEvent(ev('不在中 ' + day, 1)); titles.push('不在中 ' + day);
+    await rounds(n, [a, b], 2);
+  }
+  for (const d of [a, b]) {
+    const x = await seen(d);
+    assert.ok(x, d.name + ': 90 日応答が無くても外さない');
+    assert.ok(x.silentDays >= 90, d.name + ': 印 ' + x.silentDays);
+    const others = (await d.page.devices()).filter((y) => y.id !== cId);
+    assert.ok(others.every((y) => y.silentDays === undefined), d.name + ': ほかの端末と自分には付けない');
+  }
+  const since = n.log.length;
+  for (let h = 0; h < 24; h++) { T.ms += 3600000; await a.page.sync(); await b.page.sync(); await settle(n); }
+  for (const from of ['A', 'B']) {
+    const kinds = n.log.slice(since).filter((l) => l.from === from && l.to === 'C').map((l) => l.kind);
+    assert.ok(kinds.length <= 1 && kinds.every((k) => k === 'ping'), from + ' → C: ' + kinds);
+  }
+  // 戻って来る: C が頁を開く
+  c.dropIncoming = false; c.pageOpen = true;
+  await c.page.onOpen(); await settle(n);
+  await rounds(n, [a, b, c], 2);
+  assert.equal((await seen(a)).silentDays, undefined, '印が消える');
+  await sameState([a, b, c]);
+  assert.equal((await c.page.events(dayStr(-93), dayStr(9))).filter((e) => titles.includes(e.title)).length, titles.length, '間の予定が届いた');
+});
+
+await t('117 続き: 応答の無い端末の宛先が無い（410）ままでも、maybeStranded は立てない（外さなくなっても誤報を続けない）', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  c.gone = true; c.pageOpen = false;
+  await a.page.saveEvent(ev('届かない', 1)); await settle(n);
+  T.ms += DAY; await rounds(n, [a, b], 2);
+  assert.equal((await st(a)).maybeStranded, true, '90 日までは今までどおり');
+  T.ms += 92 * DAY; await rounds(n, [a, b], 3);
+  assert.equal((await st(a)).maybeStranded, false);
+});
+
+await t('118 受け取るだけで頁を開かない端末へは、定期の同期の送り直しの間を広げる（24時間に送る通数の上限）', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  b.pageOpen = false;
+  for (let i = 0; i < 30; i++) await a.page.saveEvent(ev('予定 ' + i, 1 + (i % 9)));
+  await settle(n);
+  const hours = async (k) => {
+    const since = n.log.length;
+    for (let h = 0; h < k; h++) { T.ms += 3600000; await a.page.sync(); await settle(n); }
+    const sent = n.log.slice(since).filter((l) => l.to === 'B0');
+    return { ping: sent.filter((l) => l.kind === 'ping').length, rest: sent.filter((l) => l.kind !== 'ping').length };
+  };
+  const first = await hours(24);
+  assert.ok(first.rest <= 100 && first.ping <= 5, '最初の 24 時間: 送り直し ' + first.rest + ' 通・確かめ合い ' + first.ping + ' 通');
+  const later = await hours(72);
+  assert.ok(later.rest <= 3 * 20 && later.ping <= 3, 'その後は 1 日 1 回まで（3 日で）: 送り直し ' + later.rest + ' 通・確かめ合い ' + later.ping + ' 通');
+  // 送れなかった物は、間を待たずに次の同期で送る
+  a.netDown = true;
+  const off = await a.page.saveEvent(ev('圏外で足した', 2)); await settle(n);
+  a.netDown = false;
+  await a.page.sync(); await settle(n);
+  assert.ok(await b.storage.get('events', off.id), '送れなかった物はすぐ');
+});
+
+await t('119 長く圏外だった端末が戻った時は、間を待たずに追いつく（送る側の頁が開いていても・閉じていても）', async () => {
+  for (const pageOpen of [true, false]) {
+    const { n, a, rest: [b] } = await familyWith(1);
+    b.dropIncoming = true; b.pageOpen = false; b.netDown = true;
+    for (let d = 0; d < 5; d++) {
+      await a.page.saveEvent(ev('圏外の間 ' + d, 1 + d));
+      for (let h = 0; h < 24; h++) { T.ms += 3600000; await a.page.sync(); await settle(n); }
+    }
+    b.dropIncoming = false; b.pageOpen = true; b.netDown = false;
+    a.pageOpen = pageOpen;
+    await b.page.onOpen(); await settle(n);
+    if (!pageOpen) { T.ms += 11 * 60000; a.pageOpen = true; await a.page.sync(); await settle(n); } // 頁が閉じていた間の便りは、次の定期の同期で（今の静かな間 10 分のあと）
+    await sameState([a, b]);
+  }
+});
+
+await t('120 先の時刻で保留していた端末の記録が、頁の定期の同期で一覧に入る時も「新しい端末」の知らせを1回だけ出す', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const bs = await b.page._ensureSelf(), bId = await b.id(), ps = await I.generateSignKey();
+  await forgeTo(n, b, c, 'dev', { id: 'puppet1', memberId: 'm-x', name: '手先', kind: 'pc', sub: bs.sub, vapid: bs.vapid, signPub: ps.pub, removed: false, hlc: H.format(T.ms + 2 * DAY, 0, bId), dev: bId });
+  assert.equal((await st(c)).heldCount, 1);
+  const heard = () => c.results.filter((r) => r.newDevices).length + c.notified.length;
+  const before = heard();
+  T.ms += 1.5 * DAY;
+  await c.page.sync(); await settle(n);
+  assert.ok((await c.page.devices()).some((d) => d.id === 'puppet1'), '一覧に入った');
+  assert.equal(heard(), before + 1);
+  assert.equal(c.notified.at(-1).title, '新しい端末がグループに加わりました');
+  assert.equal(c.notified.at(-1).silent, false);
+  await rounds(n, [a, b, c], 2);
+  assert.equal(heard(), before + 1, '二重には出さない');
+});
+
+await t('121 受け取る記録の長さと形の上限: 今までの正しい記録（長い取り込みの id・時差つきの時刻・長い除外の並び）はそのまま・大きすぎる物は切るか断る', async () => {
+  const { net: n, A: a, B: b } = await threeFamily();
+  const hlc = () => H.format(++T.ms, 0, 'f');
+  const me = (await a.me()).id;
+  const base = { title: '予定', allDay: false, start: '2027-01-10T10:00', end: '2027-01-10T11:00', members: [me], reminders: [], updatedBy: me, deleted: false };
+  const longId = 'pi5-' + 'x'.repeat(1020);
+  const exclude = Array.from({ length: 5000 }, (_, i) => C0.addDaysIso('2027-01-01', i));
+  const good = { ...base, id: longId, start: '2027-01-10T10:00:00.000+09:00', end: '2027-01-10T11:00:00.000+09:00', repeat: { freq: 'daily', interval: 1 }, exclude, hlc: hlc() };
+  await forgeTo(n, a, b, 'ev', good);
+  const got = await b.storage.get('events', longId);
+  assert.ok(got, '長い id の記録を断らない');
+  for (const k of ['start', 'end', 'members', 'updatedBy']) assert.deepEqual(got[k], good[k], k);
+  assert.equal(got.exclude.length, 5000);
+  const ov = longId + '~2027-01-11';
+  await forgeTo(n, a, b, 'ev', { ...base, id: ov, of: longId, occ: '2027-01-11', hlc: hlc() });
+  assert.equal((await b.storage.get('events', ov)).of, longId, 'この日だけの記録も');
+  await forgeTo(n, a, b, 'ev', { ...base, id: 'y'.repeat(5000), hlc: hlc() });
+  assert.equal(await b.storage.get('events', 'y'.repeat(5000)), undefined, '長すぎる id は断る');
+  await forgeTo(n, a, b, 'ev', { ...base, id: 'ev-big', start: 'z'.repeat(1000), end: 'z'.repeat(1000), members: [me, 'm'.repeat(5000)], updatedBy: 'u'.repeat(5000), exclude: ['e'.repeat(500), '2027-01-02'], hlc: hlc() });
+  const big = await b.storage.get('events', 'ev-big');
+  assert.ok(big.start.length <= 64 && big.end.length <= 64, '時刻は切る');
+  assert.deepEqual(big.members, [me]);
+  assert.equal(big.updatedBy, '');
+  assert.deepEqual(big.exclude, ['2027-01-02']);
+  const bs = await a.page._ensureSelf(), ps = await I.generateSignKey();
+  const dev = (id, name) => ({ id, memberId: 'm-x', name, kind: 'pc', sub: bs.sub, vapid: bs.vapid, signPub: ps.pub, removed: false, hlc: hlc(), dev: bs.deviceId });
+  for (const id of ['Bad ID!', 'a'.repeat(33), 'abc']) {
+    await forgeTo(n, a, b, 'dev', dev(id, 'x'));
+    assert.equal(await b.storage.get('devices', id), undefined, '端末の id の形: ' + id.slice(0, 10));
+  }
+  await forgeTo(n, a, b, 'dev', dev('abcd', 'な'.repeat(5000)));
+  assert.equal((await b.storage.get('devices', 'abcd')).name.length, 1000, '端末の名前は切る');
+});
+
+await t('122 入り直しの写しに保留（先の時刻）の版しか無い予定は、蔵へ直に書かず保留にする（自分で書いていない手元の版は残さない）', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const x = await a.page.saveEvent(ev('元の版', 3)); await settle(n);
+  const old = await c.storage.get('events', x.id);
+  await recreate(b, [await a.id()]); await settle(n);
+  const { lw, author, conflict, ...rec } = old;
+  const far = { ...rec, title: '先の版', hlc: H.format(T.ms + 30 * DAY, 0, old.dev) };
+  await b.storage.del('events', x.id);
+  await b.storage.put('meta', 'held', { ['events:' + x.id]: { store: 'events', rec: far, from: null } });
+  await rejoin(n, b, c);
+  assert.equal(await c.storage.get('events', x.id), undefined);
+  assert.equal((await st(c)).heldCount, 1);
+  T.ms += 31 * DAY; await rounds(n, [b, c], 2);
+  assert.equal((await c.storage.get('events', x.id)).title, '先の版');
+});
+
+// ---------- 1.0.20: 外した端末が戻る道・入り直しの途中でやめた時・期限切れの後の予定・保留の送り手 ----------
+const titleOf = async (d, id) => ((await d.storage.get('events', id)) || {}).title;
+const liveDevs = async (d) => (await d.page.devices()).map((x) => x.id).sort();
+
+await t('123 外すと本人へも「外された」記録を1回だけ送る（番号の表は付けず本人の記録だけ）。本人は removedSelf になり、QR を読むだけで戻れる', async () => {
+  for (const door of ['rejoinWithQr', 'joinWithQr']) {
+    const { n, a, rest: [b] } = await familyWith(1);
+    const bId = await b.id();
+    const g = await grp(a);
+    const since = n.log.length;
+    await a.page.removeDevice(bId); await settle(n);
+    const told = n.log.slice(since).filter((l) => l.to === 'B0');
+    assert.equal(told.length, 1, '本人へ1通');
+    const envp = JSON.parse((await G.open(g, told[0].wrapper)).e);
+    assert.deepEqual(envp.vec, {}, '番号の表は付けない');
+    assert.equal(envp.seq, 0);
+    assert.equal(envp.body.id, bId, '中身は本人の記録だけ');
+    assert.equal((await st(b)).removedSelf, true);
+    assert.equal((await st(a)).removedSelf, false);
+    const later = n.log.length;
+    await rounds(n, [a, b], 2);
+    assert.equal(n.log.slice(later).filter((l) => l.to === 'B0' || l.from === 'B0').length, 0, 'その後は送り合わない');
+    const q = (await a.page.createInvite()).qrText;
+    b.oldGroups.push(g);
+    await b.page[door](q); await settle(n);
+    const [pend] = await a.page.pendingJoins();
+    assert.ok(pend, door + ': 招く側に申し込み（数字の確かめは今までどおり）');
+    await accept(n, a, b, pend.id);
+    await rounds(n, [a, b], 2);
+    assert.equal((await st(b)).removedSelf, false);
+    assert.notEqual(await b.id(), bId, '新しい身元');
+    assert.deepEqual(await liveDevs(a), await liveDevs(b));
+    assert.equal((await liveDevs(a)).length, 2);
+    const e = await b.page.saveEvent(ev('戻った後', 2)); await settle(n);
+    assert.equal(await titleOf(a, e.id), '戻った後');
+  }
+});
+
+await t('124 知らせが届かなかった端末も、「入り直す」で今のグループの QR を読めば戻れる（最初の設定の口は今の文のまま）', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  b.dropIncoming = true;
+  await a.page.removeDevice(await b.id()); await settle(n);
+  b.dropIncoming = false; b.dropped = [];
+  assert.equal((await st(b)).removedSelf, false);
+  const q = (await a.page.createInvite()).qrText;
+  await assert.rejects(b.page.joinWithQr(q), /すでにグループに入っています/);
+  await rejoin(n, a, b, { qrText: q });
+  await rounds(n, [a, b], 2);
+  assert.deepEqual(await liveDevs(a), await liveDevs(b));
+  assert.equal((await liveDevs(a)).length, 2);
+});
+
+await t('125 外していない端末が今のグループへ入り直しても、前の身元は一覧から外れる（同じ端末が2つ並ばない）。予定は残る', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const e = await b.page.saveEvent(ev('B の予定', 3)); await settle(n);
+  const oldId = await b.id();
+  await rejoin(n, a, b);
+  await rounds(n, [a, b, c], 3);
+  for (const d of [a, b, c]) {
+    assert.equal((await liveDevs(d)).length, 3, d.name);
+    assert.ok(!(await liveDevs(d)).includes(oldId), d.name);
+    assert.equal(await titleOf(d, e.id), 'B の予定', d.name);
+  }
+});
+
+await t('126 外された後にその端末で直した分は、戻る時に家族の版が残る（家族に無い予定だけ持ち込む）。外される前に直して届いていない分は今までどおり新しい方', async () => {
+  for (const told of [true, false]) {
+    const { n, a, rest: [b] } = await familyWith(1);
+    const e1 = await a.page.saveEvent(ev('元の1', 2));
+    const e2 = await a.page.saveEvent(ev('元の2', 3));
+    const e4 = await a.page.saveEvent(ev('元の4', 4)); await settle(n);
+    T.ms += 60000;
+    b.netDown = true;
+    await b.page.saveEvent({ id: e4.id, title: '外される前の B の直し' }); await settle(n);
+    b.netDown = false;
+    T.ms += 60000;
+    b.dropIncoming = !told;
+    await a.page.removeDevice(await b.id()); await settle(n);
+    b.dropIncoming = false; b.dropped = [];
+    T.ms += 10 * 60000;
+    await b.page.saveEvent({ id: e1.id, title: '外された後の B の直し' });
+    await b.page.deleteEvent(e2.id);
+    const e3 = await b.page.saveEvent(ev('外された後に B が足した', 5)); await settle(n);
+    await rejoin(n, a, b);
+    await rounds(n, [a, b], 3);
+    for (const d of [a, b]) {
+      const at = d.name + (told ? '（知らせあり）' : '（知らせなし）');
+      assert.equal(await titleOf(d, e1.id), '元の1', at);
+      assert.equal((await d.storage.get('events', e2.id)).deleted, false, at + ': 外された後の削除は持ち込まない');
+      assert.equal(await titleOf(d, e3.id), '外された後に B が足した', at);
+      assert.equal(await titleOf(d, e4.id), '外される前の B の直し', at);
+    }
+  }
+});
+
+await t('127 入り直しを途中でやめても、元のグループの QR で戻れる。別のグループに入り切ったら、元のグループの QR は断る', async () => {
+  const { n, a, rest: [b] } = await familyWith(1);
+  const other = await createFamily(n, 'F', '#123456');
+  const oldId = await b.id(), g0 = await grp(a);
+  b.oldGroups.push(g0);
+  await b.page.rejoinWithQr((await other.page.createInvite()).qrText); await settle(n);
+  await b.page.cancelJoin(); await settle(n);
+  assert.equal((await st(b)).joining, 'rejected');
+  await rejoin(n, a, b);
+  await rounds(n, [a, b], 2);
+  assert.equal((await grp(b)).groupId, g0.groupId, '元のグループへ戻った');
+  assert.equal((await liveDevs(a)).length, 2);
+  assert.ok(!(await liveDevs(a)).includes(oldId), '前の身元は残らない');
+  await rejoin(n, other, b);
+  await assert.rejects(b.page.rejoinWithQr((await a.page.createInvite()).qrText), /作り直す前のグループ/);
+  // 途中でやめてから「作り直す」と、離れた元のグループは閉じた一覧に入る
+  const f = await familyWith(1);
+  const [m] = f.rest, gf = await grp(f.a);
+  const far = await createFamily(f.n, 'F', '#123456');
+  await m.page.rejoinWithQr((await far.page.createInvite()).qrText); await settle(f.n);
+  await m.page.cancelJoin();
+  await m.page.recreateFamily({ lost: [] }); await settle(f.n);
+  assert.ok((await m.storage.get('meta', 'closedGroups')).includes(gf.groupId));
+  await assert.rejects(m.page.rejoinWithQr((await f.a.page.createInvite()).qrText), /作り直す前のグループ/);
+});
+
+await t('128 入り直しが済まないまま（期限切れ・やめた）予定を足しても、1台だけのグループを作らない。「入り直す」で持ち込めて、「作り直す」でも抜けられる', async () => {
+  for (const how of ['expired', 'rejected']) {
+    for (const exit of ['rejoin', 'recreate']) {
+      const { n, a, rest: [b] } = await familyWith(1);
+      await recreate(a, []); await settle(n);
+      b.oldGroups.push(await grp(b));
+      const g0 = await grp(b);
+      await b.page.rejoinWithQr((await a.page.createInvite()).qrText); await settle(n);
+      if (how === 'expired') { T.ms += 2 * DAY; await b.page.sync(); await a.page.sync(); await settle(n); } else await b.page.cancelJoin();
+      assert.equal((await st(b)).joining, how, how);
+      const e = await b.page.saveEvent(ev('済んでいない間に足す', 3)); await settle(n);
+      assert.equal(await grp(b), undefined, how + ': グループは作らない');
+      assert.equal((await st(b)).joining, how);
+      await assert.rejects(b.page.createInvite(), /招待できません/);
+      if (exit === 'rejoin') {
+        await rejoin(n, a, b);
+        await rounds(n, [a, b], 3);
+        assert.equal(await titleOf(a, e.id), '済んでいない間に足す', how);
+      } else {
+        await b.page.recreateFamily({ lost: [] }); await settle(n);
+        assert.ok(await grp(b), how + ': 作り直せる');
+        assert.notEqual((await grp(b)).groupId, g0.groupId);
+        assert.equal((await st(b)).joining, null);
+        assert.equal((await liveDevs(b)).length, 1);
+        assert.equal(await titleOf(b, e.id), '済んでいない間に足す');
+      }
+    }
+  }
+});
+
+await t('129 先の時刻で保留した予定・家族は、外した端末の物なら後で受け入れない（写しで受けた端末も）', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  b.offset = 3 * DAY;
+  const fut = await b.page.saveEvent(ev('外される端末の先の予定', 10));
+  const futM = await b.page.saveMember({ name: '先の人', color: '#123456' });
+  await settle(n);
+  b.offset = 0;
+  const { X: d } = await joinFamily(n, a, 'D', '#335577');
+  assert.equal((await st(d)).heldCount, 2);
+  await a.page.removeDevice(await b.id()); await settle(n);
+  T.ms += 3 * DAY;
+  await rounds(n, [a, c, d], 2);
+  for (const x of [a, c, d]) {
+    assert.equal(await x.storage.get('events', fut.id), undefined, x.name);
+    assert.equal(await x.storage.get('members', futM.id), undefined, x.name);
+    assert.equal((await st(x)).heldCount, 0, x.name);
+  }
+});
+
+// ---------- 前の版（1.0.19）の端末が混ざる ----------
+let oldEngine = null;
+try {
+  const src = execFileSync('git', ['show', '068f37db:web/sync/engine.js'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 24, stdio: ['ignore', 'pipe', 'ignore'] })
+    .replace(/from '\.\/([\w-]+\.js)'/g, (m, f) => `from '${new URL('../web/sync/' + f, import.meta.url).href}'`);
+  oldEngine = (await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'))).createEngine;
+} catch (e) { console.log('前の版の engine を取り出せないので、版の混ざりの試験は飛ばします: ' + e.message.split('\n')[0]); }
+async function mixFamily(oldNames) {
+  const n = new Net();
+  const opt = (name) => (oldNames.includes(name) ? { engine: oldEngine } : {});
+  const a = new Device(n, 'A', opt('A'));
+  await a.page.completeSetup({ name: 'A', color: '#2f6db5', isMe: true }); await settle(n);
+  const { X: b } = await joinFamily(n, a, 'B', '#b4472f', opt('B'));
+  return { n, a, b };
+}
+
+if (oldEngine) await t('130 版の混ざり: 新しい版が外すと前の版の本人にも印が付く。新しい版の外された端末は、前の版の招く側へも入り直せる', async () => {
+  {
+    const { n, a, b } = await mixFamily(['B']);
+    assert.equal((await b.page.appInfo()).version, '1.0.19');
+    await a.page.removeDevice(await b.id()); await settle(n);
+    assert.equal(await b.storage.get('meta', 'removedSelf'), true);
+    b.oldGroups.push(await grp(b));
+    await assert.rejects(b.page.rejoinWithQr((await a.page.createInvite()).qrText), /もうこのグループに入っています/, '前の版の外された端末は、更新するまで戻れない');
+  }
+  { // 前の版が外す（本人へは送らない）→ 新しい版の本人は入り直すで戻る
+    const { n, a, b } = await mixFamily(['A']);
+    const oldId = await b.id();
+    await a.page.removeDevice(oldId); await settle(n);
+    assert.equal((await st(b)).removedSelf, false);
+    await b.page.saveEvent(ev('外された後', 4));
+    await rejoin(n, a, b);
+    await rounds(n, [a, b], 3);
+    assert.equal((await a.page.devices()).length, 2);
+    await sameState([a, b]);
+  }
+});
+
+if (oldEngine) await t('130 続き: 保留の入った写しと期限切れの断りを、前の版の端末が受けても壊れない', async () => {
+  const { n, a, b } = await mixFamily([]);
+  b.offset = 3 * DAY;
+  const fut = await b.page.saveEvent(ev('先の予定', 10)); await settle(n);
+  b.offset = 0;
+  const { X: old } = await joinFamily(n, a, 'D', '#335577', { engine: oldEngine });
+  assert.equal((await old.page.syncStatus()).heldCount, 1);
+  const X = new Device(n, 'E', { engine: oldEngine });
+  await X.page.saveMember({ name: 'E', color: '#445566', isMe: true });
+  await X.page.joinWithQr((await a.page.createInvite()).qrText); await settle(n);
+  T.ms += 21 * 60000;
+  await a.page.sync(); await settle(n);
+  const s = await X.page.syncStatus();
+  assert.equal(s.joining, 'rejected');
+  assert.equal(s.joinReason, null);
+  T.ms += 3 * DAY;
+  await rounds(n, [a, b, old], 3);
+  assert.ok(await old.storage.get('events', fut.id));
+});
+
+// ---------- 1.0.20: 入り直しの取り込み（時計のずれ・保留） ----------
+const MIN10 = 10 * 60000 - 1000; // 招待の期限（10 分）の内
+// [入り直す端末の時計のずれ, 招く側（外す側）の時計のずれ]。入り直す端末が大きく進んでいると招待が期限切れになるので、その向きは別の形で
+const SKEWS = [[0, 0], [MIN10, 0], [0, -MIN10], [-MIN10, 0], [0, MIN10], [-2 * DAY, 0], [0, 2 * DAY]];
+const skewName = ([b, a]) => '端末 ' + Math.round(b / 60000) + ' 分・招く側 ' + Math.round(a / 60000) + ' 分';
+
+await t('131 外していない端末の入り直しは、時計がずれていても直前の自分の直しが残る（±10 分・±2 日・承認の後にやめてもう一度）', async () => {
+  for (const skew of [...SKEWS, 'fixed', 'cancel']) {
+    const { n, a, rest: [b] } = await familyWith(1);
+    const e1 = await a.page.saveEvent(ev('元', 2)); await settle(n);
+    const [bOff, aOff] = Array.isArray(skew) ? skew : [0, 0];
+    const at = Array.isArray(skew) ? skewName(skew) : skew;
+    a.offset = aOff; b.offset = skew === 'fixed' ? 2 * DAY : bOff;
+    await rounds(n, [a, b], 1);
+    T.ms += 10 * 60000;
+    b.netDown = true;
+    await b.page.saveEvent({ id: e1.id, title: 'B の直し' }); await settle(n);
+    b.netDown = false;
+    if (skew === 'fixed') b.offset = 0; // 進んでいた時計を直してから入り直す
+    if (skew === 'cancel') { // 招く側が受け入れた（前の身元が置き換わる）後に［いいえ］、直してもう一度
+      b.oldGroups.push(await grp(b));
+      await b.page.rejoinWithQr((await a.page.createInvite()).qrText); await settle(n);
+      await accept(n, a, b, (await a.page.pendingJoins())[0].id, { yes: false });
+      await b.page.cancelJoin(); await settle(n);
+      T.ms += 10 * 60000;
+      await b.page.saveEvent({ id: e1.id, title: 'B の直し' });
+    }
+    await rejoin(n, a, b);
+    assert.equal(await titleOf(b, e1.id), 'B の直し', at + ': 入り直した直後');
+    T.ms += 3 * DAY; await rounds(n, [a, b], 3);
+    for (const d of [a, b]) assert.equal(await titleOf(d, e1.id), 'B の直し', at + ' ' + d.name);
+  }
+});
+
+await t('132 外された端末の入り直しは、時計がずれていても、外される前の直しは持ち込み、外された後の直しは家族の版にする', async () => {
+  for (const told of [true, false]) {
+    for (const skew of SKEWS) {
+      const { n, a, rest: [b] } = await familyWith(1);
+      const e1 = await a.page.saveEvent(ev('元の1', 2));
+      const e4 = await a.page.saveEvent(ev('元の4', 4));
+      const e5 = await a.page.saveEvent(ev('元の5', 5)); await settle(n);
+      const [bOff, aOff] = skew;
+      const at = skewName(skew) + (told ? '（知らせあり）' : '（知らせなし）');
+      a.offset = aOff; b.offset = bOff;
+      await rounds(n, [a, b], 1);
+      b.netDown = true;
+      await b.page.saveEvent({ id: e4.id, title: '外される前の B の直し' }); await settle(n);
+      b.netDown = false;
+      T.ms += 60000;
+      b.dropIncoming = !told;
+      await a.page.removeDevice(await b.id()); await settle(n);
+      b.dropIncoming = false; b.dropped = [];
+      T.ms += 60000;
+      await a.page.saveEvent({ id: e5.id, title: '家族の直し' });
+      T.ms += 10 * 60000;
+      await b.page.saveEvent({ id: e1.id, title: '外された後の B の直し' });
+      await b.page.saveEvent({ id: e5.id, title: '外された後の B の直し' });
+      const e3 = await b.page.saveEvent(ev('外された後に B が足した', 6)); await settle(n);
+      await rejoin(n, a, b);
+      // 招く側の版が先の時刻（保留）の時、手元の外された後の版は残さない
+      if (aOff > DAY) assert.equal(await b.storage.get('events', e5.id), undefined, at + ': 保留の版の下に手元の版を残さない');
+      T.ms += 3 * DAY; await rounds(n, [a, b], 3);
+      // 端末の時計が大きく遅れている時は、直した版の時刻が元の版の時刻になり、いつ書いたか分からない＝消さない側
+      const first = bOff <= -DAY ? '外された後の B の直し' : '元の1';
+      for (const d of [a, b]) {
+        assert.equal(await titleOf(d, e1.id), first, at + ' ' + d.name + ' e1');
+        assert.equal(await titleOf(d, e5.id), '家族の直し', at + ' ' + d.name + ' e5');
+        assert.equal(await titleOf(d, e3.id), '外された後に B が足した', at + ' ' + d.name + ' e3');
+        assert.equal(await titleOf(d, e4.id), '外される前の B の直し', at + ' ' + d.name + ' e4');
+      }
+    }
+  }
+});
+
+await t('133 同じグループへ入り直しても、招く側と同じ版の自分の予定は持ち越す（3台目にだけ落ちていた予定が届く）', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  await rounds(n, [a, b, c], 2);
+  c.dropIncoming = true;
+  const e = await b.page.saveEvent(ev('C にだけ落ちた予定', 3)); await settle(n);
+  c.dropIncoming = false; c.dropped = [];
+  await rejoin(n, a, b);
+  await rounds(n, [a, b, c], 6);
+  T.ms += 2 * DAY; for (const d of [a, b, c]) await d.page.onOpen(); await rounds(n, [a, b, c], 4);
+  for (const d of [a, b, c]) assert.equal(await titleOf(d, e.id), 'C にだけ落ちた予定', d.name);
+});
+
+await t('134 長く離れて外された端末が戻っても、家族が消して印も片付いた予定は戻らない（手元には「自分だけ」で残す）。新しい届いていない予定は持ち込む', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const x = await c.page.saveEvent(ev('C が作って家族が消した', 200)); await settle(n);
+  c.dropIncoming = true; c.pageOpen = false;
+  T.ms += 5 * DAY; await b.page.deleteEvent(x.id); await rounds(n, [a, b], 2);
+  for (let d = 0; d < 95; d += 5) { T.ms += 5 * DAY; await a.page.saveEvent(ev('a' + d, 1)); await b.page.saveEvent(ev('b' + d, 1)); await rounds(n, [a, b], 2); }
+  await a.page.removeDevice(await c.id()); await settle(n);
+  await rounds(n, [a, b], 4);
+  assert.equal(await a.storage.get('events', x.id), undefined, '消した印は片付いた');
+  c.dropIncoming = false; c.dropped = [];
+  c.netDown = true;
+  const y = await c.page.saveEvent(ev('C が最近足した', 201)); await settle(n);
+  c.netDown = false; c.pageOpen = true;
+  await rejoin(n, a, c);
+  await rounds(n, [a, b, c], 3);
+  for (const d of [a, b]) {
+    const r = await d.storage.get('events', x.id);
+    assert.ok(!r || r.deleted, d.name + ': 消した予定は戻らない');
+    assert.equal(await titleOf(d, y.id), 'C が最近足した', d.name);
+  }
+  const kept = await c.storage.get('events', x.id);
+  assert.ok(kept && !kept.deleted && kept.private, '戻った端末の手元には自分だけの予定として残る');
+});
+
+await t('135 時計が 1 日以上進んだまま直した予定は、直した後に入り直しても家族に残る', async () => {
+  const { net: n, A: a, B: b, C: c } = await threeFamily();
+  const e = await a.page.saveEvent(ev('元', 9)); await settle(n);
+  b.offset = 2 * DAY; await b.page.saveEvent({ id: e.id, title: '時計が進んだまま直した' }); await settle(n); b.offset = 0;
+  await rejoin(n, a, b);
+  T.ms += 4 * DAY; await rounds(n, [a, b, c], 6);
+  for (const d of [a, b, c]) assert.equal(await titleOf(d, e.id), '時計が進んだまま直した', d.name);
+});
+
+await t('136 一度も送っていない予定が 20 件を超えても、先頭の 20 件だけを繰り返さず全部届く', async () => {
+  for (const gap of [11, 61]) {
+    const { n, a, rest: [b] } = await familyWith(1);
+    await rounds(n, [a, b], 2);
+    expireSub(n, b); // B の宛先が無い間に A が 45 件足す → B が新しい宛先を配ってすぐ閉じる
+    for (let i = 0; i < 45; i++) await a.page.saveEvent(ev('w' + i, 1));
+    await settle(n);
+    a.pageOpen = false; await b.page.onOpen(); await settle(n); b.pageOpen = false; a.pageOpen = true;
+    for (let k = 0; k < 4; k++) { T.ms += gap * 60000; await a.page.sync({ open: true }); await settle(n); }
+    assert.equal((await b.storage.getAll('events')).length, 45, gap + ' 分おき');
+  }
 });
 
 console.log(`\n${pass} 通過 / ${fail} 失敗`);

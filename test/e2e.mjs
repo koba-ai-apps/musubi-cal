@@ -4,7 +4,7 @@
 // 通知の許可と購読はヘッドレスでは失敗してよい（その時は syncStatus が offline になること）。画面写真は test/shots/ に置く（git に入れない）。
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,7 +237,7 @@ try {
     assert.equal(last.v, 2);
     assert.equal(last.feed.v, 1);
     assert.match(last.feed.today, /^\d{4}-\d{2}-\d{2}$/);
-    assert.ok(last.feed.from < last.feed.today && last.feed.today < last.feed.to, '今日を含む範囲（前 1 か月〜先 3 か月の升目）');
+    assert.ok(last.feed.from < last.feed.today && last.feed.today < last.feed.to, '今日を含む範囲（前 12 か月〜先 12 か月の升目）');
     assert.deepEqual(last.feed.members.map((m) => m.name), ['パパ']);
     const fe = last.feed.events.find((e) => e.title === 'ウィジェット試験');
     assert.deepEqual([fe.date, fe.end_date, fe.start_time, fe.end_time, fe.members], [d.day, d.day, '10:00', '11:00', []]);
@@ -394,7 +394,7 @@ try {
     assert.equal((await page.evaluate(() => window.__shared))[0].text, qr);
     await page.locator('button', { hasText: '‹ 設定' }).first().click();
     await inviteRow().waitFor({ timeout: 8000 });
-    await page.locator('button.kit-row', { hasText: '作り直したグループに入り直す' }).first().click();
+    await page.locator('button.kit-row', { hasText: 'グループに入り直す' }).first().click();
     await page.locator('button', { hasText: 'QR を読む' }).click();
     await page.waitForSelector('input[placeholder="招待コードを貼り付け"]', { timeout: 8000 });
     await page.locator('button', { hasText: '‹ 設定' }).first().click();
@@ -713,6 +713,7 @@ try {
     await startTimeInput(p).fill('23:30');
     assert.deepEqual(await whenVals(p), ['2027-06-15', '23:30', '2027-06-17', '15:37']);
     await p.keyboard.press('Escape');
+    await p.locator('.discard-confirm button', { hasText: '破棄する' }).click();
 
     await openNew(p);
     await titleInput(p).fill('空の時刻');
@@ -802,6 +803,7 @@ try {
       await S.removeMember(gone.id);
       return { mama: mama.id, me: me.id };
     });
+    await p.waitForFunction(() => document.querySelectorAll('.member-filter .mf-btn').length === 3); // 消したメンバーが画面からも消えるまで（全員・自分・ママ）
     await openNew(p);
     await p.waitForTimeout(400);
     assert.equal(await p.locator('.suggest-box:visible').count(), 0, '字を打つまで出さない');
@@ -1228,7 +1230,7 @@ try {
     await p.reload();
     await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
     await p.locator('button[aria-label="設定"]').first().click();
-    await p.locator('button.kit-row', { hasText: '作り直したグループに入り直す' }).first().click();
+    await p.locator('button.kit-row', { hasText: 'グループに入り直す' }).first().click();
     await press(p, 'QR を読む');
     await press(p, 'カメラを起動する');
     await p.waitForSelector('text=カメラの使用を許可してください', { timeout: 5000 });
@@ -1434,6 +1436,13 @@ try {
     await set({ state: 'sending' });
     await set({ state: 'ok', familyClosed: { byName: 'ママ', at: new Date().toISOString() } });
     await p.waitForFunction(() => document.querySelector('.sync-lamp-btn').dataset.syncTone === 'warn', null, { timeout: 1000 });
+    // 外された・入り直しをやめた（期限切れ）端末にも、同じ帯で［入り直す］を出す
+    for (const [patch, re] of [[{ familyClosed: null, removedSelf: true }, /グループから外されました/], [{ removedSelf: false, joining: 'expired' }, /グループに入っていません/], [{ joining: 'rejected' }, /グループに入っていません/]]) {
+      await set(patch);
+      await p.waitForFunction((r) => new RegExp(r).test(document.querySelector('.closed-banner:not([hidden])')?.innerText || ''), re.source, { timeout: 3000 });
+    }
+    await set({ joining: null });
+    await p.waitForSelector('.closed-banner', { state: 'hidden', timeout: 3000 });
   });
 
   await t('断りの文（加わる側）: 訳ごとに分かれる。QR が作り直された・外した端末の時は「招いた人が断った」と言わない', async () => {
@@ -1465,7 +1474,7 @@ try {
     await p.reload();
     await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
     await stub(p, 'replaced');
-    await openSettingsRow(p, '作り直したグループに入り直す');
+    await openSettingsRow(p, 'グループに入り直す');
     await p.waitForSelector('.join-status-host .join-warn-card', { timeout: 5000 });
     assert.match(await p.locator('.join-status-host').innerText(), want.find(([r]) => r === 'replaced')[1]);
   });
@@ -1512,6 +1521,7 @@ try {
     const importOnce = async (title) => {
       await openSettingsRow(p, 'ファイルから読み込む');
       await p.locator('input[type="file"]').setInputFiles(file(title));
+      await p.locator('.import-confirm button', { hasText: '上書きする' }).click();
       await p.waitForSelector('text=予定を読み込みました', { timeout: 8000 });
       await p.waitForTimeout(300);
       const n = await p.locator('.import-clipped:visible').allInnerTexts();
@@ -1526,6 +1536,126 @@ try {
     const res = await p.evaluate(() => Promise.all(['短い', '長'.repeat(10001)].map((title) => window.Store.importFile(new Blob([JSON.stringify({ events: [
       { id: 'a', title, allDay: true, start: '2027-06-01', end: '2027-06-01', members: [], reminders: [] }] })])))));
     assert.deepEqual(res, [{ clipped: 0 }, { clipped: 1 }]);
+  });
+
+  await t('読み込み: 確認が出るまで何も変えない。キャンセルなら読み込まず、「上書きする」で読み込む', async () => {
+    const p = await freshPage();
+    const file = { name: 'a.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ members: [], events: [
+      { id: 'pi5-confirm', title: '読み込む予定', allDay: true, start: '2027-06-01', end: '2027-06-01', members: [], reminders: [] }] })) };
+    const count = () => p.evaluate(async () => (await window.Store.events('2027-06-01', '2027-06-01')).length);
+    const pick = () => p.locator('input[type="file"]').setInputFiles(file);
+    await openSettingsRow(p, 'ファイルから読み込む');
+    await pick();
+    await p.waitForSelector('.import-confirm', { timeout: 5000 });
+    assert.match(await p.locator('.import-confirm').innerText(), /このファイルの内容で予定を上書きします。家族があとから変えた予定も、ファイルの内容に戻ります。/);
+    await p.screenshot({ path: join(SHOTS, 'import-confirm.png') });
+    await p.waitForTimeout(300);
+    assert.equal(await count(), 0, '確認の前は読み込まない');
+    await p.locator('.import-confirm button', { hasText: 'キャンセル' }).click();
+    await p.waitForSelector('.import-confirm', { state: 'hidden', timeout: 5000 });
+    await p.waitForTimeout(300);
+    assert.equal(await count(), 0, 'やめたら読み込まない');
+    await pick(); // 同じファイルを選び直しても確認が出る
+    await p.locator('.import-confirm button', { hasText: '上書きする' }).click();
+    await p.waitForSelector('text=予定を読み込みました', { timeout: 8000 });
+    assert.equal(await count(), 1);
+    assert.equal(await p.locator('.import-confirm:visible').count(), 0);
+  });
+
+  /** 「＋ 予定を追加」で開く入力の、始めの開始日（開いて閉じる） */
+  const addDate = async (p) => {
+    await p.locator('button', { hasText: '予定を追加' }).first().click();
+    await p.waitForSelector('.form-stack', { timeout: 8000 });
+    const v = await startDateInput(p).inputValue();
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('.form-stack', { state: 'hidden', timeout: 5000 });
+    return v;
+  };
+
+  await t('日をまたぐ: 画面に戻った時、選んだ日が前の「今日」なら新しい今日へ移す。自分で選んだ日は動かさない', async () => {
+    const p = await freshPage('2027-06-30T23:50:00+09:00');
+    const wake = async (at) => {
+      await p.context().clock.setFixedTime(new Date(at));
+      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await p.waitForTimeout(500);
+    };
+    assert.equal(await addDate(p), '2027-06-30');
+    await wake('2027-07-01T06:00:00+09:00');
+    assert.equal(await addDate(p), '2027-07-01');
+    assert.equal(await p.locator('.cal-pane').nth(1).locator('.mcell.sel[data-date="2027-07-01"]').count(), 1, '表示している月も新しい今日の月');
+    await gotoDay(p, '2027-07-10');
+    await wake('2027-07-02T06:00:00+09:00');
+    assert.equal(await addDate(p), '2027-07-10');
+  });
+
+  await t('日をまたぐ: 開いたままでも、1分ごとの確かめで新しい今日へ移す', async () => {
+    const c = await browser.newContext({ viewport: { width: 1180, height: 1000 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.clock.install({ time: new Date('2027-06-15T23:58:00+09:00') });
+    const p = await c.newPage();
+    p.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    assert.equal(await addDate(p), '2027-06-15');
+    await p.clock.runFor(3 * 60 * 1000);
+    await p.waitForTimeout(500);
+    assert.equal(await addDate(p), '2027-06-16');
+  });
+
+  await t('戻る: 書いた内容がある予定の入力は、端末の戻る・✕・Esc で確認を出す。履歴の段はずれない', async () => {
+    const p = await freshPage();
+    const layer = () => p.evaluate(() => (history.state && history.state.tsunaguLayer) || 0);
+    const card = p.locator('.discard-confirm');
+    const form = p.locator('.form-stack');
+    const openNew = async () => { await p.locator('button', { hasText: '予定を追加' }).first().click(); await form.waitFor({ timeout: 8000 }); };
+    const back = async () => { await p.goBack(); await p.waitForTimeout(250); };
+    const closed = async () => { await form.waitFor({ state: 'hidden', timeout: 5000 }); await p.waitForTimeout(250); assert.equal(await layer(), 0, '履歴は元の段'); };
+
+    await openNew();
+    await back();
+    await closed(); // 何も書いていなければすぐ閉じる
+
+    await openNew();
+    await titleInput(p).fill('歯医者');
+    await back();
+    await card.waitFor({ timeout: 5000 });
+    assert.match(await card.innerText(), /保存していない内容があります/);
+    assert.equal(await titleInput(p).inputValue(), '歯医者');
+    assert.equal(await layer(), 1, '戻る1回分を積み直す');
+    await p.screenshot({ path: join(SHOTS, 'discard-confirm.png') });
+    await back(); // 確認が出ている時の戻るは、確認を消すだけ
+    assert.equal(await card.count(), 0);
+    assert.equal(await form.isVisible(), true);
+    assert.equal(await layer(), 1);
+    for (const press of [() => p.locator('.panel-close').click(), () => p.keyboard.press('Escape'), back]) {
+      await press();
+      await card.waitFor({ timeout: 5000 });
+      await card.locator('button', { hasText: '編集に戻る' }).click();
+      assert.equal(await card.count(), 0);
+      assert.equal(await layer(), 1);
+    }
+    await back();
+    await card.locator('button', { hasText: '破棄する' }).click();
+    await closed();
+    assert.equal(await p.evaluate(async () => (await window.Store.events('2027-06-15', '2027-06-15')).length), 0);
+
+    await openNew(); // 捨てた後も、戻る1回で閉じる
+    await back();
+    await closed();
+
+    await openNew(); // 保存した後の詳細は、戻る1回で閉じる
+    await titleInput(p).fill('面談');
+    await save(p);
+    await p.waitForSelector('.detail-title', { timeout: 8000 });
+    await back();
+    await p.waitForSelector('.detail-title', { state: 'hidden', timeout: 5000 });
+    assert.equal(await card.count(), 0);
+    await p.waitForTimeout(250);
+    assert.equal(await layer(), 0);
+    assert.equal(p.url().startsWith(srv.url), true, '頁から出ていない');
   });
 
   /** maxLength を越えた名前を欄へ入れる（受け取った長い名前などで越える時のまね） */
@@ -1636,6 +1766,7 @@ try {
     await p.locator('select[aria-label="繰り返し"]').selectOption('daily');
     await failWith(/^この繰り返しでは、1回の予定の長さは7日までです$/);
     await p.keyboard.press('Escape');
+    await p.locator('.discard-confirm button', { hasText: '破棄する' }).click();
     assert.deepEqual(await p.evaluate(() => window.Store.events('2027-06-01', '2027-07-31')), []);
 
     await openSettingsRow(p, 'メンバーと端末');
@@ -1772,7 +1903,7 @@ try {
         b.state = { on: false, name: '', at: 0, failedAt: 0, busy: false };
         ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state }));
       } else if (m.type === 'backup') {
-        b.chunks.push({ id: m.id, i: m.i, n: m.n, len: m.data.length });
+        b.chunks.push({ id: m.id, i: m.i, n: m.n, len: m.data.length, auto: m.auto, hash: m.hash });
         if (m.i === 0) b.cur = { id: m.id, n: m.n, parts: [] };
         if (b.cur && b.cur.id === m.id && b.cur.parts.length === m.i) {
           b.cur.parts.push(m.data);
@@ -1780,7 +1911,7 @@ try {
           if (b.cur.parts.length === b.cur.n) {
             b.completed.push(b.cur.parts.join(''));
             b.cur = null;
-            b.state = { ...b.state, at: Date.now(), failedAt: 0, busy: false };
+            b.state = b.fail ? { ...b.state, failedAt: Date.now(), busy: false } : { ...b.state, at: Date.now(), failedAt: 0, busy: false }; // fail: アプリの書き込みが失敗する
             ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state }));
           }
         }
@@ -1949,6 +2080,123 @@ try {
     await p.waitForSelector('.auto-backup-row button:has-text("保存先を選ぶ")', { timeout: 5000 });
     assert.equal((await p.evaluate(() => window.Store.backupStatus())).on, false);
     await p.keyboard.press('Escape');
+  });
+
+  // 予定を1件入れた頁と、橋の操作（状態を知らせる・前に出し直す・時計を進める）
+  const backupPage = async () => {
+    const fixedMs = Date.parse('2027-06-15T14:37:00+09:00');
+    const p = await freshPage();
+    await p.evaluate(() => window.Store.saveEvent({ title: '控えの試験', allDay: true, start: '2027-06-15', end: '2027-06-15', members: [], reminders: [] }));
+    const tell = (patch) => p.evaluate((x) => { const b = window.__bk; b.state = { ...b.state, ...x }; b.ch.port1.postMessage(JSON.stringify({ type: 'backup-state', ...b.state })); }, patch);
+    const resume = async () => { await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await p.waitForTimeout(500); };
+    const later = (ms) => p.context().clock.setFixedTime(new Date(fixedMs + ms));
+    const sent = () => p.evaluate(() => window.__bk.completed.length);
+    return { p, fixedMs, tell, resume, later, sent };
+  };
+  const HOUR = 3600 * 1000;
+  const NAME = 'musubi-backup.json';
+
+  await t('自動バックアップ: アプリが覚えている件数の半分未満なら、頁の控えが無くても自動で送らない・［今すぐ］は auto を付けずに送る', async () => {
+    const { p, fixedMs, tell, resume, sent } = await backupPage();
+    await attachBackupBridge(p, { state: { on: true, name: NAME, at: fixedMs - 25 * HOUR, count: 10, hash: 'x' } });
+    await p.waitForTimeout(700);
+    assert.equal(await p.evaluate(() => localStorage.getItem('tsunagu.backup')), null, '頁の控えは無い');
+    assert.equal(await sent(), 0, '10件 → 1件は自動で送らない');
+    assert.equal((await p.evaluate(() => window.Store.backupStatus())).shrunk, true);
+    await p.evaluate(() => window.Store.backupNow());
+    await p.waitForFunction(() => window.__bk.completed.length === 1);
+    assert.equal(await p.evaluate(() => window.__bk.chunks[0].auto), undefined, '［今すぐ］');
+    // 件数が足りる時の自動は、auto と中身のハッシュを付けて送る
+    await tell({ count: 1, hash: 'y', at: fixedMs - 25 * HOUR });
+    await resume();
+    assert.equal(await sent(), 2);
+    const c = await p.evaluate(() => window.__bk.chunks[window.__bk.chunks.length - 1]);
+    assert.equal(c.auto, true);
+    assert.match(c.hash, /^[0-9a-f]{64}$/);
+  });
+
+  await t('自動バックアップ: 前に出した時にも判定する（20時間たったら書く）・書き込み中は終わるのを待つ', async () => {
+    const { p, fixedMs, tell, resume, later, sent } = await backupPage();
+    await attachBackupBridge(p, { state: { on: true, name: NAME, at: fixedMs - HOUR } });
+    await p.waitForTimeout(700);
+    await resume();
+    assert.equal(await sent(), 0, '20時間以内');
+    await later(20 * HOUR);
+    await tell({ busy: true });
+    await resume();
+    assert.equal(await sent(), 0, '書き込み中は送らない');
+    await tell({ busy: false });
+    await p.waitForFunction(() => window.__bk.completed.length === 1, null, { timeout: 5000 });
+    await resume();
+    assert.equal(await sent(), 1, '書けた後は送らない');
+  });
+
+  await t('自動バックアップ: 書き込み中に保存先を替えても、終わったら新しい保存先へ最初の1回を書く', async () => {
+    const { p, fixedMs, tell, sent } = await backupPage();
+    await attachBackupBridge(p, { state: { on: true, name: NAME, at: fixedMs - HOUR } });
+    await p.waitForTimeout(700);
+    await tell({ busy: true });
+    await tell({ name: 'other.json', at: 0 });
+    await p.waitForTimeout(300);
+    assert.equal(await sent(), 0, '書き込み中は送らない');
+    await tell({ busy: false });
+    await p.waitForFunction(() => window.__bk.completed.length === 1, null, { timeout: 5000 });
+  });
+
+  await t('自動バックアップ: 失敗の後は、前に出すたびには送り直さない（30分あける）・最後が失敗なら中身が同じでも書き直す', async () => {
+    const { p, fixedMs, tell, resume, later, sent } = await backupPage();
+    await attachBackupBridge(p, { state: { on: false } });
+    await p.evaluate(() => { window.__bk.fail = true; });
+    await tell({ on: true, name: NAME, at: fixedMs - 25 * HOUR });
+    await resume();
+    await resume();
+    await resume();
+    assert.equal(await sent(), 1, '続けて前に出しても1回');
+    await p.evaluate(() => { window.__bk.fail = false; });
+    await later(31 * 60 * 1000);
+    await resume();
+    await p.waitForFunction(() => window.__bk.completed.length === 2, null, { timeout: 5000 });
+    // 前に書けた中身と同じでも、最後が失敗（保存先のファイルが壊れているかもしれない）なら書き直す
+    await later(22 * HOUR);
+    await resume();
+    assert.equal(await sent(), 2, '中身が同じなら送らない');
+    await tell({ failedAt: fixedMs + 22 * HOUR });
+    await resume();
+    await p.waitForFunction(() => window.__bk.completed.length === 3, null, { timeout: 5000 });
+  });
+
+  await t('自動バックアップ: 前に一度書けていても、最後が失敗なら予定の画面で知らせる', async () => {
+    const fixedMs = Date.parse('2027-06-15T14:37:00+09:00');
+    const p = await freshPage();
+    // 頁を開いて 15 秒後の知らせを、試験では早める
+    await p.addInitScript(() => { const st = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => st(f, ms === 15000 ? 2500 : ms, ...a); });
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    await attachBackupBridge(p, { state: { on: true, name: 'musubi-backup.json', at: fixedMs - 3600 * 1000, failedAt: fixedMs - 60 * 1000 } });
+    await p.waitForSelector('text=自動バックアップができていません', { timeout: 8000 });
+  });
+
+  await t('リマインダー: 繰り返しが多くても、アプリへはアプリが持てる件数まで渡す（100件で打ち切らない）・1通が大きくなりすぎない', async () => {
+    const javaDir = fileURLToPath(new URL('../android/app/src/main/java/', import.meta.url)); // 公開の写しではパッケージの置き場が違う
+    const alarmsJava = readdirSync(javaDir, { recursive: true }).map(String).find((x) => /[\\/]Alarms\.java$/.test(x));
+    const max = Number(/MAX_ITEMS = (\d+)/.exec(readFileSync(join(javaDir, alarmsJava), 'utf8'))[1]);
+    const p = await freshPage();
+    // 毎日の予定 17 件（30 日で約 510 件）。1件は長い題（絵文字の並び）
+    await p.evaluate(async () => {
+      for (let k = 0; k < 17; k++) {
+        await window.Store.saveEvent({
+          title: k ? '毎日の予定' + k : '😀'.repeat(500), allDay: false, start: '2027-06-16T09:' + (10 + k), end: '2027-06-16T10:00',
+          members: [], reminders: [30], repeat: { freq: 'daily' },
+        });
+      }
+    });
+    await attachBackupBridge(p, { oldApp: true });
+    await p.waitForFunction((n) => { const l = window.__bk.msgs.filter((m) => m.type === 'alarms').pop(); return !!l && l.items.length === n; }, max, { timeout: 8000 });
+    const last = await p.evaluate(() => window.__bk.msgs.filter((m) => m.type === 'alarms').pop());
+    const long = last.items.find((a) => a.title.startsWith('😀'));
+    assert.equal(long.title, '😀'.repeat(100), '題は 100 字まで（絵文字を割らない）');
+    assert.ok(JSON.stringify(last).length < 100000, `1通の大きさ ${JSON.stringify(last).length}`);
+    assert.ok(last.items[last.items.length - 1].at - Date.parse('2027-06-15T14:37:00+09:00') > 27 * 86400000, '4週間より先まで入る');
   });
 
   for (const c of contexts) await c.close();

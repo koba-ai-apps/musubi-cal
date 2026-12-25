@@ -7,6 +7,8 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.SystemClock;
 
+import io.github.kobaaiapps.musubi.core.BackupRule;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -14,6 +16,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -25,10 +28,12 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 /**
  * Android の自動バックアップ（SAF の保存先 URI と、頁からの分割受け取り・BackupJob の受け渡し）。
- * 控えは SharedPreferences（uri・name・at・failedAt）。一時ファイルは files/backup/ の中だけ。
+ * 控えは SharedPreferences（uri・name・at・failedAt・前に書けた件数 count とハッシュ hash）。一時ファイルは files/backup/ の中だけ。
+ * 書いた後は読み返して照らす。失敗したら ready.json を残し、間をあけて再試行する（回数は BackupRule）。
  * 通知は出さない。Bridge.note に予定の中身・uri は書かない。
  */
 final class Backup {
@@ -37,6 +42,11 @@ final class Backup {
     private static final String KEY_NAME = "name";
     private static final String KEY_AT = "at";
     private static final String KEY_FAILED_AT = "failedAt";
+    private static final String KEY_COUNT = "count";
+    private static final String KEY_HASH = "hash";
+    private static final String KEY_READY_AUTO = "readyAuto";
+    private static final String KEY_READY_HASH = "readyHash";
+    private static final String KEY_TRIES = "tries";
 
     private static final String DIR = "backup";
     private static final String PART_FILE = "part.tmp";
@@ -59,6 +69,7 @@ final class Backup {
     private static int readyGen;
     private static boolean jobQueued;
     private static boolean jobRunning;
+    private static long retryDelayMs;
 
     private static final class PickKey {
         final String key;
@@ -111,6 +122,8 @@ final class Backup {
                     .put("name", on ? sp.getString(KEY_NAME, "") : "")
                     .put("at", on ? sp.getLong(KEY_AT, 0L) : 0L)
                     .put("failedAt", on ? sp.getLong(KEY_FAILED_AT, 0L) : 0L)
+                    .put("count", on ? sp.getInt(KEY_COUNT, 0) : 0)
+                    .put("hash", on ? sp.getString(KEY_HASH, "") : "")
                     .put("busy", on && (jobQueued || jobRunning))
                     .toString();
         } catch (JSONException e) {
@@ -181,7 +194,12 @@ final class Backup {
                     .putString(KEY_URI, nextUri)
                     .putString(KEY_NAME, cleanName)
                     .putLong(KEY_FAILED_AT, 0L);
-            if (!same) ed.putLong(KEY_AT, 0L);
+            if (!same) {
+                // 別のファイル: 前の控えの件数と、前の保存先へ書けなかった中身は持ち越さない
+                ed.putLong(KEY_AT, 0L).remove(KEY_COUNT).remove(KEY_HASH).remove(KEY_TRIES);
+                readyFile(app).delete();
+                retryDelayMs = 0;
+            }
             ed.commit();
         }
         if (oldUri != null && !oldUri.isEmpty() && !oldUri.equals(nextUri)) {
@@ -202,6 +220,7 @@ final class Backup {
             resetUploadLocked(app);
             readyFile(app).delete();
             jobQueued = false;
+            retryDelayMs = 0;
             state = stateJsonLocked(app);
         }
         BackupJob.cancel(app);
@@ -301,6 +320,13 @@ final class Backup {
                 uploadNext = 0;
                 uploadTotal = 0;
                 uploadBytes = 0;
+                // 「今すぐ」と古い頁は auto を付けない（件数が減っていても書く）
+                prefs(app).edit()
+                        .putBoolean(KEY_READY_AUTO, in.optBoolean("auto", false))
+                        .putString(KEY_READY_HASH, in.optString("hash", ""))
+                        .putInt(KEY_TRIES, 0)
+                        .commit();
+                retryDelayMs = 0;
                 readyGen++;
                 if (!jobRunning) {
                     jobQueued = true;
@@ -340,6 +366,9 @@ final class Backup {
             int gen;
             String uriStr;
             byte[] raw;
+            boolean auto;
+            String hash;
+            int prevCount;
             synchronized (LOCK) {
                 gen = readyGen;
                 uriStr = prefs(app).getString(KEY_URI, "");
@@ -360,52 +389,75 @@ final class Backup {
                     ready.delete();
                     return;
                 }
+                SharedPreferences sp = prefs(app);
+                auto = sp.getBoolean(KEY_READY_AUTO, false);
+                hash = sp.getString(KEY_READY_HASH, "");
+                prevCount = sp.getInt(KEY_COUNT, 0);
             }
 
             boolean ok = false;
+            boolean held = false;
+            int count = 0;
             try {
-                validateJson(raw);
-                writeToUri(app, Uri.parse(uriStr), raw);
-                ok = true;
+                count = validateJson(raw);
+                if (auto && BackupRule.shrunk(prevCount, count)) {
+                    held = true;
+                } else {
+                    writeToUri(app, Uri.parse(uriStr), raw);
+                    ok = true;
+                }
             } catch (Exception | OutOfMemoryError e) {
                 Bridge.note("BackupJob: 書き込み失敗 " + e.getClass().getSimpleName());
             }
 
             synchronized (LOCK) {
-                if (ok) {
-                    markSuccessLocked(app, uriStr);
+                if (held) {
+                    // 頁へは件数を返してあるので、画面が「半分未満」を知らせる
+                    Bridge.note("BackupJob: 件数が半分未満のため書かなかった " + prevCount + " -> " + count);
+                } else if (ok) {
+                    markSuccessLocked(app, uriStr, count, hash);
                     Bridge.note("BackupJob: 書き込み完了 bytes=" + raw.length);
                 } else {
                     markFailureLocked(app, uriStr);
                 }
-                if (readyGen == gen) {
-                    readyFile(app).delete();
-                    return;
+                if (readyGen != gen) continue;
+                SharedPreferences sp = prefs(app);
+                // count > 0 は中身が正しい（保存先の側の失敗）。ready.json を残して、間をあけて書き直す
+                if (!ok && !held && count > 0 && uriStr.equals(sp.getString(KEY_URI, ""))) {
+                    int tries = sp.getInt(KEY_TRIES, 0);
+                    long delay = BackupRule.retryDelayMs(tries);
+                    if (delay > 0) {
+                        sp.edit().putInt(KEY_TRIES, tries + 1).commit();
+                        retryDelayMs = delay;
+                        return;
+                    }
                 }
+                readyFile(app).delete();
+                return;
             }
         }
     }
 
     static void endJob(Context app) {
-        boolean needReschedule = false;
         synchronized (LOCK) {
             jobRunning = false;
             String uri = prefs(app).getString(KEY_URI, "");
             if (uri != null && !uri.isEmpty() && readyFile(app).isFile()) {
-                jobQueued = true;
-                needReschedule = true;
-            }
-        }
-        if (needReschedule && !BackupJob.schedule(app)) {
-            synchronized (LOCK) {
-                jobQueued = false;
-                markFailureLocked(app, prefs(app).getString(KEY_URI, ""));
+                long delay = retryDelayMs;
+                retryDelayMs = 0;
+                jobQueued = delay == 0; // 再試行を待っている間は busy にしない（「今すぐ」を押せる）
+                // LOCK の中で予約する（後から届いた中身のすぐの予約を、再試行の遅い予約で上書きしない）
+                if (!BackupJob.schedule(app, delay)) {
+                    jobQueued = false;
+                    markFailureLocked(app, uri);
+                }
             }
         }
         pushState(app);
     }
 
-    private static void validateJson(byte[] raw) throws IOException, JSONException {
+    /** 中身を確かめて、予定の件数を返す。 */
+    private static int validateJson(byte[] raw) throws IOException, JSONException {
         if (raw == null || raw.length < MIN_BYTES || raw.length > MAX_BYTES) {
             throw new IOException("大きさが不正です");
         }
@@ -417,10 +469,25 @@ final class Backup {
         if (events == null || events.length() < 1) {
             throw new JSONException("events が空です");
         }
+        return events.length();
     }
 
-    private static void writeToUri(Context app, Uri uri, byte[] raw) throws IOException {
+    /** 書いて、読み返して照らす。固まった時は時間切れで失敗にする。 */
+    private static void writeToUri(Context app, Uri uri, byte[] raw) throws Exception {
         ContentResolver cr = app.getContentResolver();
+        BackupRule.withTimeout(live -> {
+            writeAll(cr, uri, raw, live);
+            verify(cr, uri, raw);
+        }, BackupRule.IO_TIMEOUT_MS, () -> {
+            // 固まっていた書き込みが後で動いた: ファイルが壊れているかもしれないので失敗にする（次の自動の回に、同じ中身でも書き直す）
+            synchronized (LOCK) {
+                markFailureLocked(app, uri.toString());
+            }
+            pushState(app);
+        });
+    }
+
+    private static void writeAll(ContentResolver cr, Uri uri, byte[] raw, BooleanSupplier live) throws IOException {
         OutputStream os = null;
         try {
             os = cr.openOutputStream(uri, "wt");
@@ -428,21 +495,44 @@ final class Backup {
             // "wt" に非対応の提供元は "w" で開く
         }
         if (os == null) {
+            if (!live.getAsBoolean()) throw new IOException("時間切れ");
             os = cr.openOutputStream(uri, "w");
+            // "w" は前の中身を切り詰めない提供元があるので、できれば先に空にする
+            if (os instanceof FileOutputStream) {
+                try {
+                    ((FileOutputStream) os).getChannel().truncate(0);
+                } catch (IOException ignored) {
+                    // できない提供元は、後ろに前の中身が残れば読み返しで分かる
+                }
+            }
         }
         if (os == null) {
             throw new IOException("出力先を開けません");
         }
         try (OutputStream out = os) {
-            out.write(raw);
+            for (int i = 0; i < raw.length; i += 65536) {
+                if (!live.getAsBoolean()) throw new IOException("時間切れ");
+                out.write(raw, i, Math.min(65536, raw.length - i));
+            }
             out.flush();
         }
     }
 
-    private static void markSuccessLocked(Context app, String expectedUri) {
+    private static void verify(ContentResolver cr, Uri uri, byte[] raw) throws IOException {
+        try (InputStream in = cr.openInputStream(uri)) {
+            if (in == null || !BackupRule.sameContent(raw, in)) {
+                throw new IOException("読み返した中身が違います");
+            }
+        } catch (SecurityException e) {
+            Bridge.note("BackupJob: 読む許しが無いので読み返せない");
+        }
+    }
+
+    private static void markSuccessLocked(Context app, String expectedUri, int count, String hash) {
         SharedPreferences sp = prefs(app);
         if (expectedUri == null || !expectedUri.equals(sp.getString(KEY_URI, ""))) return;
-        sp.edit().putLong(KEY_AT, System.currentTimeMillis()).putLong(KEY_FAILED_AT, 0L).commit();
+        sp.edit().putLong(KEY_AT, System.currentTimeMillis()).putLong(KEY_FAILED_AT, 0L)
+                .putInt(KEY_COUNT, count).putString(KEY_HASH, hash).putInt(KEY_TRIES, 0).commit();
     }
 
     private static void markFailureLocked(Context app, String expectedUri) {

@@ -192,8 +192,10 @@ export function daysInfo(from, to, members) {
     const mmdd = ds.slice(5);
     const y = Number(ds.slice(0, 4));
     const birthdays = [];
+    const feb28 = mmdd === '02-28' && isoOf(n + 1).slice(5) !== '02-29';       // 平年の 2/28 は 2/29 生まれの日も兼ねる（毎年の繰り返しと同じ扱い）
     for (const m of members) {
-      if (m.birthday && m.birthday.slice(5) === mmdd) {
+      const md = m.birthday ? m.birthday.slice(5) : '';
+      if (md === mmdd || (feb28 && md === '02-29')) {
         const by = Number(m.birthday.slice(0, 4));
         const age = by > 1900 ? y - by : null;
         birthdays.push({ memberId: m.id, age: age !== null && age >= 0 ? age : null });

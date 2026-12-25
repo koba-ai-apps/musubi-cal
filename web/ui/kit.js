@@ -345,10 +345,10 @@ export function isJoiningInProgress(joining) {
 export function syncStatusPresentation(s) {
   const st = s || { state: 'ok', lastReceivedAt: null, pendingCount: 0, joining: null };
   if (st.joining === 'rejected') {
-    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningRejected, isWarn: true, action: null };
+    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningRejected, isWarn: true, action: 'rejoin' };
   }
   if (st.joining === 'expired') {
-    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningExpired, isWarn: true, action: null };
+    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.joiningExpired, isWarn: true, action: 'rejoin' };
   }
   if (st.joining === 'waiting') {
     return { dotClass: 'sync-dot sending', tone: 'sending', text: STR.sync.joiningWaiting, isWarn: false, action: null };
@@ -367,6 +367,9 @@ export function syncStatusPresentation(s) {
       isWarn: true,
       action: 'rejoin',
     };
+  }
+  if (st.removedSelf) {
+    return { dotClass: 'sync-dot offline', tone: 'warn', text: STR.sync.removedSelf, isWarn: true, action: 'rejoin' };
   }
   if (st.maybeStranded) {
     return {

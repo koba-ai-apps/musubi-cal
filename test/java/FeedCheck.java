@@ -31,7 +31,7 @@ public class FeedCheck {
             String days = in.readLine(), nowLine = in.readLine();
             Feed f = Feed.parse(json);
             LocalDate today = f.today;
-            LocalDate[] lo = Month.range(YearMonth.from(today).minusMonths(1)), hi = Month.range(YearMonth.from(today).plusMonths(3));
+            LocalDate[] lo = Month.range(YearMonth.from(today).minusMonths(12)), hi = Month.range(YearMonth.from(today).plusMonths(12));
             out.println("S\t" + f.events.size() + "\t" + f.members.size() + "\t" + f.holidays.size() + "\t" + f.rokuyo.size()
                     + "\t" + f.from + "\t" + f.to + "\t" + f.today + "\t" + lo[0] + "~" + hi[1]);
             for (String d : days.split(",")) {

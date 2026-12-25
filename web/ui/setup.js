@@ -534,6 +534,12 @@ export function renderSetup({ root, store, settings, members, syncStatus, applyT
     }
   }
 
+  /** 今の自分。開いた時は id がまだ無いので、保存の前に取り直す（戻って直した時に、もう1人増えないように） */
+  async function currentMe() {
+    const latest = await store.members().catch(() => []);
+    return (Array.isArray(latest) && latest.find((m) => m.isMe)) || me;
+  }
+
   async function draw() {
     if (disposed) return;
     if (st.step === 3 && st.mode === 'create') {
@@ -553,7 +559,8 @@ export function renderSetup({ root, store, settings, members, syncStatus, applyT
 
     // 上部バー（戻る・ステップ名）
     const top = el('div', 'setup-top');
-    const hideBack = st.step === 3 && st.mode === 'join' && (st.pickMemberStage || isJoiningInProgress(st.joining));
+    const hideBack = (st.step === 3 && st.mode === 'join' && (st.pickMemberStage || isJoiningInProgress(st.joining)))
+      || (st.step === 4 && st.joinedOk); // 加わり終えた後に加わる画面へ戻すと、先へ進むボタンが無い
     if (st.step > 0 && st.step < 6 && !hideBack) {
       const backBtn = el('button', 'panel-close', `‹ ${STR.back}`);
       backBtn.type = 'button';
@@ -945,13 +952,14 @@ export function renderSetup({ root, store, settings, members, syncStatus, applyT
             return;
           }
           st.usedTempProfile = false;
+          const curMe = await currentMe();
           await store.saveMember({
-            id: me.id,
+            id: curMe.id,
             name: st.name.trim(),
             color: st.color,
             isMe: true,
             hasDevice: true,
-            birthday: me.birthday || null,
+            birthday: curMe.birthday || null,
           });
           st.step = 2;
           draw();
@@ -1027,13 +1035,14 @@ export function renderSetup({ root, store, settings, members, syncStatus, applyT
         st.err = '';
         st.usedTempProfile = true;
         st.name = '';
+        const curMe = await currentMe();
         await store.saveMember({
-          id: me.id,
+          id: curMe.id,
           name: STR.setup.profileTempName,
           color: st.color,
           isMe: true,
           hasDevice: true,
-          birthday: me.birthday || null,
+          birthday: curMe.birthday || null,
         });
         st.step = 2;
         draw();

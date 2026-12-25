@@ -40,9 +40,9 @@ Node 標準だけ（npm の部品なし）。**Node.js 18 以上**が要る。
 3. 「むす日 PC ヘルパーを入れました。むす日の画面に戻ってください」と出たら［OK］。
 
 - **Node.js は要らない**（exe の中に入っている）。**管理者の権限も要らない**（今の利用者の場所とタスクだけ）。黒い窓（ターミナル）は一度も出ない（exe は窓を持たない形・知らせはメッセージの窓だけ）。
-- 入れる物: `%LOCALAPPDATA%\musubi\musubi-helper.exe`（自分を写す）・ログオン時に隠れて起こすタスク `MusubiHelper`（`--run`・設定ファイルを名指し）・「インストールされているアプリ」の『むす日 PC ヘルパー』。
+- 入れる物: `%LOCALAPPDATA%\musubi\musubi-helper.exe`（自分を写す）・ログオン時と 10 分おきに隠れて起こすタスク `MusubiHelper`（`--run`・設定ファイルを名指し・動いていれば重ねて起こさない＝落ちても 10 分以内に戻る）・「インストールされているアプリ」の『むす日 PC ヘルパー』。
 - 設定ファイル（下の節）に頁の origin `https://koba-ai-apps.github.io` を足す（無ければ作る・ほかの origin と port はそのまま・変える前に `helper.json.bak` に控え・壊れていたら `helper.json.broken-<時刻>` に残して作り直す）。
-- もう一度ダブルクリックすると: 同じ版なら「もう入っています」・新しい版なら置き換えて起こし直す・入っている方が新しければ何もしない。
+- もう一度ダブルクリックすると: 同じ版なら「もう入っています」（タスクが消えていれば作り直す）・新しい版なら置き換えて起こし直す・入っている方が新しければ何もしない。
 - **前の形**（下の `install.ps1` で node と `sender.mjs` を登録したタスク `TsunaguHelper`）が入っていれば、止めて外してから入れる（同じ port を取り合わない）。
 - 記録は `%LOCALAPPDATA%\musubi\helper.log`（送り先のホスト・状態コード・時間だけ・256KB を超えたら `.old` に回す）。
 - **外し方**: Windows の［設定］→［アプリ］→［インストールされているアプリ］で『むす日 PC ヘルパー』を削除（中では `musubi-helper.exe --uninstall`＝止めてタスクと登録と exe を消す。設定ファイルは残す）。
@@ -100,7 +100,7 @@ node pc-helper/test_helper.mjs
 22件。origin・CORS・送り先の許可・ヘッダ・本文の上限・https 以外の拒否・記録に秘密を出さない・設定ファイルの読み書き（一時フォルダの中だけ・本物の設定は触らない）。本物の FCM へは送らない。
 
 ```
-node pc-helper/test_installer.mjs                      # 入れる係の中身（どの OS でも・11件）
+node pc-helper/test_installer.mjs                      # 入れる係の中身（どの OS でも・15件。Windows は +1件＝外した後の片付けを一時フォルダで）
 node pc-helper/test_installer.mjs --exe pc-helper/dist/musubi-helper-windows-x64.exe   # 組んだ exe を本当に動かす（Windows・+4件）
 ```
 

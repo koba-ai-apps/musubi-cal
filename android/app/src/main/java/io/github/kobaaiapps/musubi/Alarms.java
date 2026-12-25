@@ -39,8 +39,8 @@ final class Alarms {
     static final String ACTION_RING = "io.github.kobaaiapps.musubi.action.RING";
     private static final String CHANNEL = "reminders";
     private static final String TAG = "remind";
-    /** 1 回に持つ件数の上限（頁は 30 日・100 件まで送る） */
-    private static final int MAX_ITEMS = 200;
+    /** 1 回に持つ件数の上限（頁は 30 日・この件数まで送る。AlarmManager に予約するのは次の1つだけ） */
+    private static final int MAX_ITEMS = 500;
     /** 鳴らす時に「時刻が来た」とみなす前倒し（AlarmManager の小さな早まりを拾う） */
     private static final long EARLY_MS = 30_000;
     /** 電源が切れていた等で過ぎてしまった知らせを、遅れて出す上限（これより古い物は出さずに捨てる） */

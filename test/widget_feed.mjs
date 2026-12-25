@@ -43,12 +43,12 @@ await eng.deleteEvent((await eng.events('2026-12-22', '2026-12-22'))[0].id, { oc
 const feed = await eng.widgetFeed();
 const byTitle = (title) => feed.events.filter((e) => e.title === title);
 
-await t('形: v・今日・範囲（今月の前 1 か月〜先 3 か月の升目）・家族・祝日・六曜', () => {
+await t('形: v・今日・範囲（今月の前 12 か月〜先 12 か月の升目）・家族・祝日・六曜', () => {
   assert.equal(feed.v, 1);
   assert.equal(feed.today, TODAY);
-  // 11 月の升目の頭（日曜始まり 11/1 は日曜＝月曜始まりの 10/26 が早い）〜 3 月の升目の終わり（月曜始まり 3/1 から 42 日＝4/11）
-  assert.equal(feed.from, '2026-10-26');
-  assert.equal(feed.to, '2027-04-11');
+  // 2025 年 12 月の升目の頭（12/1 は月曜＝日曜始まりの 11/30 が早い）〜 2027 年 12 月の升目の終わり（月曜始まり 11/29 から 42 日＝1/9）
+  assert.equal(feed.from, '2025-11-30');
+  assert.equal(feed.to, '2028-01-09');
   assert.deepEqual(feed.members.map((m) => m.name).sort(), ['あおい', 'ひなた']);
   for (const m of feed.members) assert.deepEqual(Object.keys(m).sort(), ['color', 'id', 'name']);
   assert.equal(feed.holidays['2027-01-01'], '元日');
@@ -84,7 +84,8 @@ await t('繰り返しは回ごとに1件（id は 元の id~回の始まりの�
 
 await t('誕生日は設定がオンの時だけ（名前・年齢つき・birthday: true）。祝日・六曜も設定で消える', async () => {
   const b = feed.events.filter((e) => e.birthday);
-  assert.deepEqual(b.map((e) => [e.date, e.title, e.members.length]).sort(), [['2026-12-25', 'あおいの誕生日（7歳）', 1], ['2027-01-03', 'ひなたの誕生日（6歳）', 1]]);
+  assert.deepEqual(b.map((e) => [e.date, e.title, e.members.length]).sort(), [['2025-12-25', 'あおいの誕生日（6歳）', 1], ['2026-01-03', 'ひなたの誕生日（5歳）', 1], ['2026-12-25', 'あおいの誕生日（7歳）', 1],
+    ['2027-01-03', 'ひなたの誕生日（6歳）', 1], ['2027-12-25', 'あおいの誕生日（8歳）', 1], ['2028-01-03', 'ひなたの誕生日（7歳）', 1]]);
   const off = await (await family({ showBirthdays: false, showHolidays: false, showRokuyo: false })).eng.widgetFeed();
   assert.equal(off.events.filter((e) => e.birthday).length, 0);
   assert.deepEqual(off.holidays, {});
@@ -108,6 +109,27 @@ await t('範囲の外の予定は載らない・範囲の中の前月の予定�
   for (const e of feed.events) assert.ok(e.end_date >= feed.from && e.date <= feed.to, `${e.title} が範囲の外`);
 });
 
+await t('大きすぎる時は遠い月から落とす: 近い範囲（前 1 か月〜先 3 か月）は、遠い月の予定が増えても残る', async () => {
+  const { eng: big } = await family();
+  for (const [title, start] of [['先月', '2026-11-20'], ['明日', '2026-12-21'], ['3か月先', '2027-03-20'], ['10か月先', '2027-10-05'], ['10か月前', '2026-02-05']]) await big.saveEvent(ev(title, start));
+  const names = async (n) => { const f = await big.widgetFeed({ limit: n }); return [f, f.events.filter((e) => !e.birthday).map((e) => e.title)]; };
+  const [f6, n6] = await names(6);      // 近い 3 件＋誕生日 2 件＋先の 1 件（誕生日は 2 人・先 12 か月には 2027-12-25 もある）
+  assert.ok(n6.includes('先月') && n6.includes('明日') && n6.includes('3か月先') && n6.includes('10か月先') && !n6.includes('10か月前'), n6.join('・'));
+  assert.equal(f6.from, '2026-02-06', '落とした日の次の日から');
+  const [f5, n5] = await names(5);
+  assert.deepEqual(n5.sort(), ['3か月先', '先月', '明日'].sort());
+  assert.equal(f5.to, '2027-10-04', '落とした日の前の日まで');
+});
+
+await t('繰り返しが多くて削る時も、今月の升目は過ぎた日まで全部残る', async () => {
+  const { eng: many } = await family();
+  for (let i = 0; i < 12; i++) await many.saveEvent(ev('毎日' + i, '2026-01-01T0' + (i % 10) + ':00', '2026-01-01T0' + (i % 10) + ':30', { repeat: { freq: 'daily', interval: 1 } }));
+  const f = await many.widgetFeed();
+  assert.ok(JSON.stringify(f).length <= 100000 && f.to < '2027-04-11', '削っている');
+  assert.ok(f.from <= '2026-11-29' && f.to >= '2027-01-02', `今月の升目が範囲の中: ${f.from}〜${f.to}`);
+  assert.equal(f.events.filter((e) => e.date === '2026-12-01').length, 12);
+});
+
 await t('件数の上限: 今日から先を優先し、過ぎた物から落とす（余りの枠は今日に近い過去から）', async () => {
   const small = await eng.widgetFeed({ limit: 6 });
   assert.equal(small.events.length, 6);
@@ -126,7 +148,7 @@ await t('件数の上限: 今日から先を優先し、過ぎた物から落と
   assert.ok(JSON.stringify(chars).length <= 5000, JSON.stringify(chars).length);
   assert.ok(chars.events.length > 0 && chars.events.length < feed.events.length, '減らすが全部は捨てない');
   assert.equal((await eng.widgetFeed()).events.length, feed.events.length, '既定の上限（10 万字・1500 件）では削らない');
-  assert.ok(JSON.stringify(feed).length < 12000, '普通の家族の写しは橋の 1 通に収まる大きさ（' + JSON.stringify(feed).length + '字）');
+  assert.ok(JSON.stringify(feed).length < 50000, '普通の家族の写しは橋の 1 通に収まる大きさ（' + JSON.stringify(feed).length + '字）');
 });
 
 // 削った後の範囲（from〜to）の中に、削られた予定のある日が無い（一部だけ削れた日も範囲の外）
@@ -149,12 +171,12 @@ await t('削った時は範囲（from・to）も縮める: 削った予定のあ
     for (const d of [...Object.keys(cut.holidays), ...Object.keys(cut.rokuyo)]) assert.ok(d >= cut.from && d <= cut.to, '祝日・六曜も範囲の中だけ');
   }
   // 過去から落とした時は from が縮み、未来から落とした時は to が縮む
-  const nPast = feed.events.filter((e) => e.end_date >= TODAY).length;          // 今日から先の件数
+  const nPast = feed.events.filter((e) => e.end_date >= '2026-10-26').length;     // 遠い過去（前 1 か月より前）だけを落とす件数
   const pastCut = await eng.widgetFeed({ limit: nPast });
   assert.ok(pastCut.from > feed.from && pastCut.to === feed.to, '過去だけ落とした: from が縮む・to はそのまま');
   const futCut = await eng.widgetFeed({ limit: 3 });
   assert.ok(futCut.to < feed.to, '未来を落とした: to が縮む');
-  assert.ok(futCut.from > feed.from, '（過去も全部落ちた）');
+  assert.ok(futCut.from > feed.from, '（過去も落ちた）');
   // 同じ日の予定の一部だけ削れた時は、その日ごと範囲の外
   const sameDay = feed.events.filter((e) => e.date === '2026-12-30' || e.end_date === '2026-12-30').length;
   assert.ok(sameDay >= 1);
@@ -207,7 +229,7 @@ await t('橋の約束: {type, v:2, items, feed, at}・同じ中身は同じ橋�
 
 // ---- Java（android の core）で読んだ形を、頁の events・days と日ごとに照らす
 const DAYS = [];
-for (let d = new Date('2026-10-26T00:00:00Z'); d <= new Date('2027-04-11T00:00:00Z'); d = new Date(d.getTime() + 86400000)) DAYS.push(d.toISOString().slice(0, 10));
+for (let d = new Date(feed.from + 'T00:00:00Z'); d <= new Date(feed.to + 'T00:00:00Z'); d = new Date(d.getTime() + 86400000)) DAYS.push(d.toISOString().slice(0, 10));
 const input = [JSON.stringify(feed), DAYS.join(','), '2026-12-20 09:00',
   JSON.stringify(feed), '2026-12-21', '2026-12-21 09:30',
   JSON.stringify(feed), '2026-12-29', '2026-12-28 12:00',

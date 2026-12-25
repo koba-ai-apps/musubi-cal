@@ -227,7 +227,7 @@ async function boot() {
       const nextJoining = cur.joining || null;
       const transitioned = isJoiningInProgress(prevJoining) && nextJoining === null;
       prevJoining = nextJoining;
-      if (pickSelfPrompted || nextJoining !== null || cur.familyClosed) return;
+      if (pickSelfPrompted || nextJoining !== null || cur.familyClosed || cur.removedSelf) return;
       let flagged = false;
       try { flagged = localStorage.getItem(NEED_PICK_SELF_KEY) === '1'; } catch (_) {}
       if (!transitioned && !flagged) return;
@@ -384,7 +384,7 @@ async function boot() {
     topbar.appendChild(rowSub);
     root.appendChild(topbar);
 
-    // グループ作り直し（familyClosed）バナー（常時表示で入り直しを見落とさない）
+    // グループ作り直し（familyClosed）・外された（removedSelf）バナー（常時表示で入り直しを見落とさない）
     const closedBanner = el('div', 'closed-banner');
     closedBanner.hidden = true;
     const closedHead = el('div', 'closed-banner-msg');
@@ -913,7 +913,7 @@ async function boot() {
 
         const msgText = s.familyClosed
           ? STR.sync.familyClosedBar(s.familyClosed.byName)
-          : s.maybeStranded
+          : s.maybeStranded && !s.removedSelf
             ? STR.sync.maybeStranded
             : pres.text;
         pop.appendChild(el('p', 'sync-pop-msg' + (pres.isWarn ? ' is-warn' : ''), msgText));
@@ -1239,7 +1239,7 @@ async function boot() {
     searchClearBtn.onclick = () => {
       searchInput.value = '';
       collapseSearchInline();
-      panel.close();
+      panel.closeSearch();
     };
 
     // 指に付いてくる横スワイプ（前・今・次の3枚並び帯。2本指は無視・縦は通常スクロール）
@@ -1396,18 +1396,20 @@ async function boot() {
 
     function renderClosedBanner() {
       const s = state.syncStatus || {};
-      const show = Boolean(s.familyClosed);
+      // 入り直しをやめた・期限が切れた端末も、どのグループにも入っていない（予定が誰にも届かない）ので知らせる
+      const notIn = s.joining === 'rejected' || s.joining === 'expired';
+      const show = Boolean(s.familyClosed || s.removedSelf || notIn);
       const changed = closedBanner.hidden === show;
       closedBanner.hidden = !show;
       if (show) {
-        closedMsgText.textContent = STR.sync.familyClosedBar(s.familyClosed.byName);
+        closedMsgText.textContent = s.familyClosed ? STR.sync.familyClosedBar(s.familyClosed.byName) : s.removedSelf ? STR.sync.removedSelf : STR.sync.notInGroup;
       }
       return changed;
     }
 
     function renderStrandedBanner() {
       const s = state.syncStatus || {};
-      const show = Boolean(s.maybeStranded && !s.familyClosed && !strandedDismissed);
+      const show = Boolean(s.maybeStranded && !s.familyClosed && !s.removedSelf && !strandedDismissed);
       const changed = strandedBanner.hidden === show;
       strandedBanner.hidden = !show;
       return changed;
@@ -1657,7 +1659,7 @@ async function boot() {
     async function warnBackup() {
       if (typeof store.backupStatus !== 'function') return;
       const st = await store.backupStatus().catch(() => null);
-      if (!st || !st.on || st.busy || !(st.stale || st.shrunk || (st.failedAt && !st.at))) return;
+      if (!st || !st.on || st.busy || !(st.stale || st.shrunk || st.failedAt)) return;
       const KEY = 'tsunagu.backupWarned', today = iso(todayDate());
       try { if (localStorage.getItem(KEY) === today) return; localStorage.setItem(KEY, today); } catch (_) {}
       note(STR.set.autoBackupTrouble);
@@ -1678,11 +1680,17 @@ async function boot() {
 
     // 日付の変わり目・タブ復帰時の自動更新
     let lastDayIso = iso(todayDate());
+    // 日が変わっていたら true。選んだ日が前の「今日」のままなら新しい今日へ移す（自分で選んだ日は動かさない）
+    function rollDay() {
+      const nowIso = iso(todayDate());
+      if (nowIso === lastDayIso) return false;
+      if (state.selectedDate === lastDayIso) placeOnDate(nowIso);
+      lastDayIso = nowIso;
+      return true;
+    }
     setInterval(() => {
       moveNowLines();
-      const nowIso = iso(todayDate());
-      if (nowIso !== lastDayIso) {
-        lastDayIso = nowIso;
+      if (rollDay()) {
         loadAndRender({ keepCache: false });
       } else {
         renderSyncBar();
@@ -1691,6 +1699,7 @@ async function boot() {
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
+        rollDay();
         refreshAll();
         maybeRecheckHelperOnReturn();
       }

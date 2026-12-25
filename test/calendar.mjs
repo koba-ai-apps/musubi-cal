@@ -324,5 +324,11 @@ await t('終わりの日が読めない予定も、始まりの日には出る�
   assert.deepEqual(list.map((e) => [e.date, e.end]), [['2027-05-01', '2027-05-01']]);
 });
 
+await t('2/29 生まれの誕生日: 平年は 2/28・うるう年は 2/29 だけ', () => {
+  const on = (y) => C.daysInfo(`${y}-02-27`, `${y}-03-01`, [{ id: 'm', birthday: '2016-02-29' }]).filter((d) => d.birthdays.length).map((d) => [d.date, d.birthdays[0].age]);
+  assert.deepEqual(on(2027), [['2027-02-28', 11]]);
+  assert.deepEqual(on(2028), [['2028-02-29', 12]]);
+});
+
 console.log(`\n${pass} 通過 / ${fail} 失敗`);
 process.exit(fail ? 1 : 0);

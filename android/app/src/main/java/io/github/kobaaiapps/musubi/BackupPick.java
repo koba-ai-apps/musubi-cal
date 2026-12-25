@@ -30,6 +30,12 @@ public class BackupPick extends Activity {
         }
         Intent in = getIntent();
         Uri data = in == null ? null : in.getData();
+        if (data != null && !data.isHierarchical()) {
+            // 階層の無い URI は getQueryParameter が例外になる（外から直に呼ばれた時）
+            Bridge.note("BackupPick: URI の形が違う");
+            finishQuiet();
+            return;
+        }
         String k = data == null ? null : data.getQueryParameter("k");
         if (!Backup.consumeKey(k)) {
             Bridge.note("BackupPick: 番号が合わないか期限切れ");

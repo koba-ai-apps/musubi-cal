@@ -181,6 +181,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   let activeStream = null;
   let activeCleanups = [];
   let helperSyncHandler = null;
+  let discardCard = null; // 「保存していない内容があります」の確認
 
   function syncHelperPanel() {
     if (typeof helperSyncHandler === 'function') helperSyncHandler();
@@ -213,7 +214,33 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     return panelEl.classList.contains('open');
   }
 
+  function hideDiscard() {
+    if (discardCard) discardCard.remove();
+    discardCard = null;
+  }
+
+  /** 見出しの下に出す（下まで送っていても見える・入力の中身と位置はそのまま）。discard＝「破棄する」を押した時にする事 */
+  function showDiscard(discard) {
+    hideDiscard();
+    const card = el('div', 'owner-confirm-card discard-confirm');
+    card.setAttribute('role', 'alertdialog');
+    card.style.margin = '10px 16px 0';
+    card.style.flexShrink = '0';
+    card.appendChild(el('p', 'owner-confirm-msg', STR.unsavedMsg));
+    const discardBtn = el('button', 'kit-btn danger-sm', STR.discard);
+    discardBtn.type = 'button';
+    discardBtn.onclick = discard;
+    const keepBtn = el('button', 'kit-btn ghost', STR.keepEditing);
+    keepBtn.type = 'button';
+    keepBtn.onclick = hideDiscard;
+    card.appendChild(discardBtn);
+    card.appendChild(keepBtn);
+    panelEl.insertBefore(card, bodyEl);
+    discardCard = card;
+  }
+
   function renderCurrent(turnClass) {
+    hideDiscard();
     runCleanups();
     stopCamera();
     helperSyncHandler = null;
@@ -254,7 +281,24 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     if (onStackChange) onStackChange();
   }
 
+  /** 画面を入れ替える fn の前に、書きかけなら確認する（PC の幅では、書きかけのまま別の予定・設定・上の帯のボタンを押せる）。「破棄する」を押したら fn をする */
+  function leaveThen(fn) {
+    const top = stack[stack.length - 1];
+    if (!isOpen() || !top || !top.unsaved || !top.unsaved()) {
+      fn();
+      return;
+    }
+    showDiscard(() => {
+      top.unsaved = null;
+      fn();
+    });
+  }
+
   function openRoot(page) {
+    leaveThen(() => replaceRoot(page));
+  }
+
+  function replaceRoot(page) {
     const prevLen = stack.length;
     stack = [page];
     renderCurrent(null);
@@ -272,6 +316,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
   }
 
   function closeUiOnly() {
+    hideDiscard();
     runCleanups();
     stopCamera();
     if (!isOpen()) {
@@ -285,7 +330,16 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     return closedCount;
   }
 
+  /** 「✕」「‹」・端末の戻る・Esc はどれもここに来る */
   function popOneFromHistory() {
+    const top = stack[stack.length - 1];
+    if (top && top.unsaved && top.unsaved()) {
+      // 画面は閉じないので、戻る操作で外れた1段を履歴に積み直す。確認が出ている時の戻るは確認を消すだけ
+      if (layerBridge && typeof layerBridge.onPush === 'function') layerBridge.onPush();
+      if (discardCard) hideDiscard();
+      else showDiscard(() => back());
+      return;
+    }
     if (stack.length <= 1) {
       closeUiOnly();
       return;
@@ -723,6 +777,22 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
       memo: event ? (event.memo || '') : '',
     };
     let prevStartDow = initDow;
+    // 保存していない内容があるかは、開いた時の中身と比べる（「この日だけ／すべて」の選び・使わない繰り返しの欄は中身に数えない）
+    const content = () => JSON.stringify([
+      form.title, form.memo, form.allDay, form.startDate, form.endDate,
+      form.allDay ? '' : [form.startTime, form.endTime],
+      [...form.members].sort(), form.color, form.private,
+      form.reminders.map(reminderKey).sort(),
+      form.repeatFreq && [
+        form.repeatFreq, form.repeatInterval, form.repeatUntil,
+        form.repeatFreq === 'weekly' ? [...form.repeatWeekdays].sort() : '',
+        form.repeatFreq === 'monthly' ? form.repeatMonthlyMode : '',
+      ],
+    ]);
+    const openedContent = content();
+    let stored = false; // 保存できた後は確認を出さない（詳細へ移るまでの間の戻るも）
+    let spanFrom = origStartDate; // 終了日までの日数を数える元の開始日（打ちかけ・空の間は前の値のまま）
+    let saving = false; // 保存の処理中（二度押しで同じ予定が2件できないように）
 
     // 入力の候補（新しい予定だけ）。集めるのは開いた時の1回で、打つたびの絞り込みは手元だけ
     const suggestLoad = !isEdit && typeof store.suggestEvents === 'function'
@@ -789,6 +859,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     openRoot({
       kind: 'editor',
       title: isEdit ? STR.editEventTitle : STR.newEventTitle,
+      unsaved: () => !stored && content() !== openedContent,
       render(body, acts) {
         const saveBtn = el('button', 'tb-btn', STR.save);
         saveBtn.type = 'button';
@@ -807,6 +878,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         }
 
         async function doSave() {
+          if (saving) return;
           if (!form.title.trim()) {
             showErr(STR.errTitleRequired);
             return;
@@ -880,6 +952,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           };
           if (form.id) basePayload.id = form.id;
 
+          saving = true;
+          saveBtn.disabled = true;
           try {
             let saved;
             if (isThisOnly) {
@@ -891,6 +965,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
                 private: form.private,
               }), event && event.occurrence ? { scope: 'all', occurrence: event.occurrence } : undefined);
             }
+            stored = true;
             note(STR.toastSaved);
             await refresh();
             const curEvents = (getState().events || []);
@@ -901,6 +976,8 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             ));
             openDetail(matched || saved);
           } catch (err) {
+            saving = false;
+            saveBtn.disabled = false;
             const msg = (err && err.message) || STR.errSaveFailed;
             showErr(msg);
             note(msg);
@@ -1025,12 +1102,13 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         inStartDate.value = form.startDate;
         inStartDate.onchange = () => {
           form.startDate = inStartDate.value;
-          if (endRolled && form.startDate) {
-            form.endDate = form.allDay ? form.startDate : dayAfter(form.startDate, 1);
+          // 開始日を動かしたら、終了日も同じ日数だけ動かす。年を打ちかけの日付（0002 など）の間は動かさない
+          if (Number(form.startDate.split('-')[0]) >= 1000) {
+            const days = Math.round((parseIso(form.endDate) - parseIso(spanFrom)) / 86400000);
+            if (form.endDate && days >= 0) form.endDate = dayAfter(form.startDate, days);
+            else if (form.endDate < form.startDate) form.endDate = form.startDate;
             inEndDate.value = form.endDate;
-          } else if (form.endDate < form.startDate) {
-            form.endDate = form.startDate;
-            inEndDate.value = form.endDate;
+            spanFrom = form.startDate;
           }
           if (form.startDate) {
             const newDow = parseIso(form.startDate).getDay();
@@ -1525,7 +1603,9 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         const listEl = el('div', 'list-day-group');
         body.appendChild(listEl);
 
+        let searchSeq = 0; // 打つたびに読み直すので、後から返った前の語の結果は捨てる
         async function runSearch() {
+          const seq = ++searchSeq;
           const kw = inp.value.trim().toLowerCase();
           listEl.textContent = '';
           if (!kw) {
@@ -1534,6 +1614,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           }
           const t = todayDate();
           const all = await store.events(iso(addDays(t, -365)), iso(addDays(t, 730)));
+          if (seq !== searchSeq) return;
           const { byId, selectedMembers } = getState();
           const filterOn = selectedMembers.size > 0;
           const hits = all.filter((ev) => {
@@ -1542,15 +1623,20 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             return hay.includes(kw);
           });
 
-          // 同じ繰り返しは先頭の最大3件まで見やすくまとめる
+          // 今日以降を近い順に先、過ぎた物は新しい順に後ろ
+          const today = iso(t);
+          const ordered = hits.filter((ev) => ev.date >= today)
+            .concat(hits.filter((ev) => ev.date < today).sort((a, b) => b.date.localeCompare(a.date)));
+
+          // 同じ繰り返しは最大3件まで見やすくまとめる（nth は予定ごとの何件目か）
           const seen = {};
-          const trimmed = hits.filter((ev) => {
-            seen[ev.id] = (seen[ev.id] || 0) + 1;
-            return seen[ev.id] <= 3;
-          });
+          const trimmed = ordered.map((ev) => ({ ev, nth: (seen[ev.id] = (seen[ev.id] || 0) + 1) }))
+            .filter((x) => x.nth <= 3);
+          // 出すのは60件まで。切る時は各予定の1件目（次の回）を先に残し、並びは変えない
+          const kept = new Set(trimmed.slice().sort((a, b) => a.nth - b.nth).slice(0, 60));
 
           countEl.textContent = trimmed.length ? STR.searchCount(trimmed.length) : STR.searchNoHit;
-          trimmed.slice(0, 60).forEach((ev) => {
+          trimmed.filter((x) => kept.has(x)).forEach(({ ev }) => {
             const c = eventColor(ev, byId);
             const card = el('button', 'ev-card');
             card.type = 'button';
@@ -1746,6 +1832,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             note(STR.sync.familyClosedInviteErr);
             return;
           }
+          if (cur && cur.removedSelf) {
+            note(STR.sync.removedSelfInviteErr);
+            return;
+          }
           pushInviteSubpage();
         });
         addNavRow(famCard, STR.set.recreateRow, STR.set.recreateRowSub, () => pushRecreateSubpage());
@@ -1782,10 +1872,10 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
         function applySettingsSync(ss) {
           const cur = ss || {};
-          if (cur.familyClosed) {
+          if (cur.familyClosed || cur.removedSelf) {
             inviteNav.btn.classList.add('is-disabled-row');
-            if (inviteNav.subEl) inviteNav.subEl.textContent = STR.set.inviteDisabledClosedSub;
-            familyClosedTextEl.textContent = STR.sync.familyClosedFull(cur.familyClosed.byName);
+            if (inviteNav.subEl) inviteNav.subEl.textContent = cur.familyClosed ? STR.set.inviteDisabledClosedSub : STR.sync.removedSelfInviteErr;
+            familyClosedTextEl.textContent = cur.familyClosed ? STR.sync.familyClosedFull(cur.familyClosed.byName) : STR.sync.removedSelf;
             familyClosedRow.hidden = false;
             strandedRow.hidden = true;
           } else {
@@ -2009,10 +2099,14 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         fileInput.type = 'file';
         fileInput.accept = 'application/json,.json';
         fileInput.hidden = true;
-        fileInput.onchange = async () => {
-          const file = fileInput.files && fileInput.files[0];
-          fileInput.value = '';
-          if (!file) return;
+        // 読み込みは家族の新しい変更も巻き戻すので、選んだ後に確認を出す
+        const importConfirm = el('div', 'owner-confirm-card import-confirm');
+        importConfirm.hidden = true;
+        const closeImportConfirm = () => {
+          importConfirm.hidden = true;
+          importConfirm.textContent = '';
+        };
+        const importNow = async (file) => {
           try {
             clippedRow.hidden = true;
             const result = await store.importFile(file);
@@ -2026,6 +2120,23 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             note(STR.set.importErr);
           }
         };
+        fileInput.onchange = () => {
+          const file = fileInput.files && fileInput.files[0];
+          fileInput.value = '';
+          if (!file) return;
+          closeImportConfirm();
+          importConfirm.appendChild(el('p', 'owner-confirm-msg', STR.set.importConfirmMsg));
+          const okBtn = el('button', 'kit-btn primary', STR.set.importConfirmBtn);
+          okBtn.type = 'button';
+          okBtn.onclick = () => { closeImportConfirm(); return importNow(file); };
+          const cancelBtn = el('button', 'kit-btn ghost', STR.cancel);
+          cancelBtn.type = 'button';
+          cancelBtn.onclick = closeImportConfirm;
+          importConfirm.appendChild(okBtn);
+          importConfirm.appendChild(cancelBtn);
+          importConfirm.hidden = false;
+          try { importConfirm.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+        };
         wrap.appendChild(fileInput);
         addNavRow(bkCard, STR.set.importRow, STR.set.importRowSub, () => fileInput.click());
         const clippedRow = el('div', 'kit-row import-clipped');
@@ -2035,6 +2146,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
         clippedRow.setAttribute('role', 'status');
         bkCard.appendChild(clippedRow);
         wrap.appendChild(bkCard);
+        wrap.appendChild(importConfirm);
 
         // ---- セクション5: アプリ情報（画面の決まり 共通仕様） ----
         wrap.appendChild(el('div', 'kit-sec', STR.set.secApp));
@@ -2344,9 +2456,9 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
 
         function applyFamilySync(ss) {
           const cur = ss || {};
-          if (cur.familyClosed) {
+          if (cur.familyClosed || cur.removedSelf) {
             dotEl.className = 'sync-dot offline';
-            syncTextEl.textContent = STR.sync.familyClosedFull(cur.familyClosed.byName);
+            syncTextEl.textContent = cur.familyClosed ? STR.sync.familyClosedFull(cur.familyClosed.byName) : STR.sync.removedSelf;
             syncTextEl.className = 'kit-row-label is-warn';
             syncActionWrap.hidden = false;
           } else if (cur.maybeStranded) {
@@ -2359,7 +2471,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
             dotEl.className = p.dotClass;
             syncTextEl.textContent = p.text;
             syncTextEl.className = 'kit-row-label' + (p.isWarn ? ' is-warn' : '');
-            syncActionWrap.hidden = true;
+            syncActionWrap.hidden = p.action !== 'rejoin';
           }
           if (cur.heldCount >= 1) {
             heldEl.textContent = STR.sync.heldNotice(cur.heldCount);
@@ -2453,6 +2565,11 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
           const kindLbl = d.kind === 'pc' ? STR.set.deviceKindPc : STR.set.deviceKindAndroid;
           main.appendChild(el('span', 'kit-row-label', d.name));
           main.appendChild(el('span', 'kit-row-sub', [owner, kindLbl, d.isThis ? STR.set.deviceThis : STR.set.deviceLastSeen(formatRelativeTime(d.lastSeen))].filter(Boolean).join(' ・ ')));
+          if (d.silentDays) { // 90 日以上（自動では外さない・外すかは人が決める）
+            const silent = el('span', 'kit-row-sub device-silent-note', STR.set.deviceSilent(d.silentDays));
+            silent.style.color = 'var(--bad-text)';
+            main.appendChild(silent);
+          }
           if (d.invitedBy != null) {
             const inviter = devById[d.invitedBy];
             const inviterName = (inviter && inviter.name) || STR.set.deviceUnknownInviter;
@@ -3459,7 +3576,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     });
   }
 
-  // ---- 設定子ページ: 作り直したグループに入り直す（版4/版6: 事前確認 → QR 読み取り → 確認の数字と最終確認） ----
+  // ---- 設定子ページ: グループに入り直す（版4/版6: 事前確認 → QR 読み取り → 確認の数字と最終確認） ----
   function pushRejoinSubpage() {
     let confirmed = false;
     let joinCode = null;
@@ -3940,17 +4057,21 @@ export function createPanelController({ panelEl, onClose, onStackChange, getStat
     openSettings,
     openHelperGuide,
     openPickSelfAfterJoin,
-    openFamilySettings: () => {
+    openFamilySettings: () => leaveThen(() => {
       openSettings();
       pushFamilySubpage();
-    },
-    openRecreate: (opts) => {
+    }),
+    openRecreate: (opts) => leaveThen(() => {
       openSettings();
       pushRecreateSubpage(opts);
-    },
-    openRejoin: () => {
+    }),
+    openRejoin: () => leaveThen(() => {
       openSettings();
       pushRejoinSubpage();
+    }),
+    /** 検索の画面が出ている時だけ閉じる（ほかの画面・書きかけの予定は閉じない） */
+    closeSearch: () => {
+      if (stack.length && stack[0].kind === 'search') close();
     },
     popOneFromHistory,
     close,

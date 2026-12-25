@@ -11,6 +11,9 @@ const JOIN_RETRY_MS = 65 * 1000;
 const BACKUP_STORAGE_KEY = 'tsunagu.backup';
 const BACKUP_AUTO_INTERVAL_MS = 20 * 60 * 60 * 1000;
 const BACKUP_STALE_MS = 3 * 24 * 60 * 60 * 1000;
+const BACKUP_RETRY_GAP_MS = 30 * 60 * 1000;
+const APP_ALARM_LIMIT = 500; // Android の Alarms.MAX_ITEMS と同じ
+const ALARM_TITLE_MAX = 100; // 通知に出る長さ。橋の1通（全件）が大きくなりすぎないように切る
 
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
@@ -118,7 +121,7 @@ export async function createPageStore({ bridge, emit }) {
   }
 
   // ---------- リマインダー（版5） ----------
-  // アプリ（TWA）の中: 今から 30 日の一覧（最大 100 件）を橋でアプリへ渡し、アプリが AlarmManager で予約して鳴らす（頁が閉じていても・再起動の後も）。
+  // アプリ（TWA）の中: 今から 30 日の一覧（最大 500 件）を橋でアプリへ渡し、アプリが AlarmManager で予約して鳴らす（頁が閉じていても・再起動の後も）。
   // それ以外（PC の Chrome・Edge、アプリでない Chrome）: 頁が開いている間だけ、次の 24 時間の分をタイマーで鳴らす（閉じている間は鳴らない）。
   // アプリの中かは、橋が一度でも開いた印（store.js の localStorage 'tsunagu-twa'）で見る＝橋が開く前に頁でも鳴らして二重にならないように。
   const PAGE_ALARM_SPAN = 24 * 3600 * 1000;
@@ -130,8 +133,9 @@ export async function createPageStore({ bridge, emit }) {
     alarmTimers = [];
     const nowMs = Date.now();
     if (bridge.getPort()) {
-      const list = await engine.alarms({ from: nowMs, to: nowMs + 30 * 24 * 3600 * 1000, limit: 100 });
-      transport.postAlarms(list.map((a) => ({ key: a.key, at: Date.parse(a.at), title: a.title, text: a.when })));
+      const list = await engine.alarms({ from: nowMs, to: nowMs + 30 * 24 * 3600 * 1000, limit: APP_ALARM_LIMIT });
+      const clip = (s) => (s.length > ALARM_TITLE_MAX ? Array.from(s).slice(0, ALARM_TITLE_MAX).join('') : s);
+      transport.postAlarms(list.map((a) => ({ key: a.key, at: Date.parse(a.at), title: clip(a.title), text: a.when })));
       return;
     }
     if (inApp()) return; // アプリの中で橋がまだ開いていない: 予約はアプリが持っている
@@ -159,6 +163,8 @@ export async function createPageStore({ bridge, emit }) {
   let autoCheckOnState = false; // 橋が開いた直後の backup-state で自動バックアップの判定をする印
   let backupInFlight = false;
   let pendingBackupMeta = null; // 送り始めた中身の { hash, count, prevAt }（at が進んだ時に localStorage を更新する）
+  let autoRunning = false;
+  let autoSentAt = 0;          // 自動で渡して、まだ書けたと分かっていない時刻（失敗が続く間、前に出すたびには渡し直さない）
 
   async function exportBackupSnapshot() {
     const res = await engine.exportFile();
@@ -170,12 +176,12 @@ export async function createPageStore({ bridge, emit }) {
     return { text, hash, count };
   }
 
-  async function sendBackupSnapshot(snap) {
+  async function sendBackupSnapshot(snap, { auto = false } = {}) {
     if (backupInFlight) throw new Error('バックアップを実行中です');
     backupInFlight = true;
     pendingBackupMeta = { hash: snap.hash, count: snap.count, prevAt: rawBackup ? rawBackup.at : 0 };
     try {
-      await transport.sendBackup(snap.text);
+      await transport.sendBackup(snap.text, { hash: snap.hash, auto });
     } catch (e) {
       pendingBackupMeta = null;
       throw e;
@@ -184,21 +190,33 @@ export async function createPageStore({ bridge, emit }) {
     }
   }
 
+  // 前に書けた時の件数とハッシュ。アプリが覚えていればそれ（サイトのデータが消えても残る）・古いアプリは頁の控え
+  function lastBackupMeta(st) {
+    return st.count > 0 ? { hash: st.hash, count: st.count } : loadBackupMeta();
+  }
+
   async function maybeAutoBackup() {
-    if (!rawBackup || !rawBackup.on || rawBackup.busy || backupInFlight || !bridge.getPort()) return;
+    if (autoRunning || !rawBackup || !rawBackup.on || rawBackup.busy || backupInFlight || !bridge.getPort()) return;
     if (rawBackup.at > 0 && Date.now() - rawBackup.at <= BACKUP_AUTO_INTERVAL_MS) return;
+    if (autoSentAt && Date.now() - autoSentAt < BACKUP_RETRY_GAP_MS) return;
+    autoRunning = true;
     try {
       const snap = await exportBackupSnapshot();
       if (snap.count === 0) return;
-      const meta = loadBackupMeta();
-      if (meta && meta.hash === snap.hash) return;
+      const meta = lastBackupMeta(rawBackup);
+      // 最後が失敗なら、中身が同じでも書き直す（保存先のファイルが壊れているかもしれない）
+      if (meta && meta.hash === snap.hash && !rawBackup.failedAt) return;
       if (meta && meta.count > 0 && snap.count * 2 < meta.count) {
         emit('change', { type: 'backup' });
         return;
       }
-      await sendBackupSnapshot(snap);
+      autoSentAt = Date.now();
+      await sendBackupSnapshot(snap, { auto: true });
     } catch (_) {
+      autoSentAt = 0; // 渡し切れていない: 次の機会にすぐ渡し直す
       // 自動バックアップの失敗は画面を止めない
+    } finally {
+      autoRunning = false;
     }
   }
 
@@ -207,6 +225,7 @@ export async function createPageStore({ bridge, emit }) {
     const prevAt = prev ? prev.at : 0;
     const prevFailedAt = prev ? prev.failedAt : 0;
     if (st.on && st.at > prevAt) {
+      autoSentAt = 0;
       if (pendingBackupMeta && st.at > pendingBackupMeta.prevAt) {
         saveBackupMeta({ hash: pendingBackupMeta.hash, count: pendingBackupMeta.count });
         pendingBackupMeta = null;
@@ -222,9 +241,12 @@ export async function createPageStore({ bridge, emit }) {
       || prev.at !== st.at || prev.failedAt !== st.failedAt || prev.busy !== st.busy;
     rawBackup = st;
     if (changed) emit('change', { type: 'backup' });
-    // 保存先を選んだ（替えた）直後: 最初の1回をすぐ保存する（失敗した後は、次に開いた時まで繰り返さない）
-    const freshTarget = st.on && !st.at && !st.failedAt && !st.busy && !(prev && prev.on && !prev.at && prev.name === st.name);
-    if (autoCheckOnState || freshTarget) {
+    // 保存先を選んだ（替えた）直後: 最初の1回をすぐ保存する（失敗した後は、次に開いた時まで繰り返さない）。
+    // 書き込み中に替えた時は、その書き込みが終わってから（prev.busy）
+    const freshTarget = st.on && !st.at && !st.failedAt && !st.busy && !(prev && prev.on && !prev.at && !prev.busy && prev.name === st.name);
+    if (freshTarget) autoSentAt = 0;
+    // 開いた・前に出した時の判定は、書き込み中なら終わるまで待つ
+    if ((autoCheckOnState && !st.busy) || freshTarget) {
       autoCheckOnState = false;
       maybeAutoBackup();
     }
@@ -277,7 +299,7 @@ export async function createPageStore({ bridge, emit }) {
   // ウィジェットへ「今から先の5件」を渡す時（どれも橋が無ければ何もしない）:
   //   予定が変わった時・家族の変更を受けた時（engine の 'change'）・橋が開いた時（onPort）・頁を開いた時（下の scheduleWidget）・
   //   頁へ戻ってきた時・つながり直した時・1時間おき（時間がたって過ぎた予定を外し、次の予定を繰り上げるため）
-  const open = () => { engine.bg(engine.onOpen()); scheduleWidget(); transport.requestBackupState(); };
+  const open = () => { engine.bg(engine.onOpen()); scheduleWidget(); askBackupOnPort(); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) open(); });
   window.addEventListener('online', open);
   setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); maybeAutoBackup(); } }, SYNC_INTERVAL_MS);
@@ -335,7 +357,7 @@ export async function createPageStore({ bridge, emit }) {
       return { on: false, name: '', at: 0, failedAt: 0, busy: false, stale: false, shrunk: false };
     }
     const snap = await exportBackupSnapshot();
-    const meta = loadBackupMeta();
+    const meta = lastBackupMeta(cur);
     const dirty = meta ? snap.hash !== meta.hash : snap.count > 0;
     const stale = cur.at > 0 && Date.now() - cur.at > BACKUP_STALE_MS && dirty;
     const shrunk = !!(meta && meta.count > 0 && snap.count * 2 < meta.count);

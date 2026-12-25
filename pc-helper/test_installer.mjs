@@ -8,13 +8,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { spawnSync, spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VERSION, startSender } from './sender.mjs';
 import {
   compareVersions, decideInstall, mergeOrigin, parseLegacyAction, taskXml, uninstallValues, helperPaths, ensureConfig,
   install, uninstall, hello, PAGE_ORIGIN, xmlEscape,
 } from './installer.mjs';
+import * as installer from './installer.mjs';
 import { toScope, makeBundle, ASSET_NAME } from './build-exe.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,9 @@ await t('④ タスクの中身: ログオン時・隠れて・時間の上限�
     'C:\\A&amp;B\\musubi-helper.exe', '--run --config &quot;C:\\c.json&quot;', '&lt;説明&gt;', '<UserId>PC\\a</UserId>']) {
     assert.ok(x.includes(s), '無い: ' + s);
   }
+  // 落ちたヘルパーを戻す起動条件: 登録した時から 10 分おきにずっと（Duration を書かない＝無期限）
+  assert.match(x, /<Triggers>[\s\S]*<TimeTrigger><Repetition><Interval>PT10M<\/Interval><StopAtDurationEnd>false<\/StopAtDurationEnd><\/Repetition><StartBoundary>2000-01-01T00:00:00<\/StartBoundary><Enabled>true<\/Enabled><\/TimeTrigger>[\s\S]*<\/Triggers>/);
+  assert.ok(!x.includes('<Duration>'));
   assert.equal(xmlEscape('a<b>&"'), 'a&lt;b&gt;&amp;&quot;');
 });
 await t('④ 「インストールされているアプリ」の値: 削除で --uninstall・版・大きさ（KB）', () => {
@@ -119,6 +123,7 @@ function fakeSys({ legacy = null } = {}) {
     writeUninstallKey: (id, values) => { calls.push('reg'); s.reg = Object.fromEntries(values.map(([n, , v]) => [n, v])); },
     deleteUninstallKey: () => { calls.push('unreg'); s.reg = null; },
     createTask: (id, xml) => { calls.push('task'); s.task = xml; },
+    queryTask: () => s.task || null,
     runTask: () => { calls.push('run'); if (s.task && !s.server) s.server = startSender({ port: s.port, origins: [PAGE_ORIGIN], log: () => {} }); return !!s.task; },
     endTask: async () => { calls.push('end'); if (s.server) { const x = s.server; s.server = null; await (await x).close(); } },
     deleteTask: () => { calls.push('deltask'); s.task = false; },
@@ -201,6 +206,92 @@ await t('⑤ ポートをほかの物が使っていたら、入れずに訳を�
   } finally { await other.close(); }
 });
 
+// 一時の場所に入れた形を作る（偽の Windows）
+async function installedFlow(prefix) {
+  const root = fs.mkdtempSync(path.join(tmpRoot, prefix));
+  const p = helperPaths({ LOCALAPPDATA: path.join(root, 'L'), APPDATA: path.join(root, 'R') });
+  const self = path.join(root, 'x.exe');
+  fs.writeFileSync(self, 'x');
+  const port = await freePort();
+  fs.mkdirSync(path.dirname(p.configFile), { recursive: true });
+  fs.writeFileSync(p.configFile, JSON.stringify({ port, origins: [PAGE_ORIGIN] }));
+  const sys = fakeSys();
+  sys.port = port;
+  assert.equal((await install({ p, sys, self })).code, 'installed');
+  sys.calls.length = 0;
+  return { p, self, port, sys };
+}
+await t('⑤ 同じ版をもう一度: タスクが消えていれば作り直す・繰り返しの無い古いタスクは替える・そのままなら触らない', async () => {
+  const { p, self, sys } = await installedFlow('same-');
+  try {
+    let r = await install({ p, sys, self });
+    assert.equal(r.code, 'same', r.message);
+    assert.ok(!sys.calls.includes('task') && !sys.calls.includes('kill') && !sys.calls.includes('end'), sys.calls.join(' '));
+
+    await sys.endTask();
+    sys.task = false;
+    r = await install({ p, sys, self });
+    assert.equal(r.code, 'same', r.message);
+    assert.match(String(sys.task), /<Interval>PT10M<\/Interval>/, 'タスクを作り直していない');
+
+    sys.task = '<Task><Triggers><LogonTrigger/></Triggers></Task>';
+    sys.calls.length = 0;
+    r = await install({ p, sys, self });
+    assert.equal(r.code, 'same', r.message);
+    assert.match(sys.task, /<Interval>PT10M<\/Interval>/, '古いタスクのまま');
+    assert.ok(sys.calls.indexOf('end') >= 0 && sys.calls.indexOf('end') < sys.calls.indexOf('task'), '動いている古い物を止めてから');
+  } finally { await sys.endTask(); }
+});
+await t('⑤ 置き換えの間はタスクを外す（10 分おきの起動が古い物を起こさない）・置き換えられなければ戻す', async () => {
+  const { p, self, port, sys } = await installedFlow('swap-');
+  try {
+    sys.reg.DisplayVersion = '0.0.1';
+    let r = await install({ p, sys, self });
+    assert.equal(r.code, 'upgraded', r.message);
+    const at = (c) => sys.calls.indexOf(c);
+    assert.ok(at('deltask') >= 0 && at('deltask') < at('kill') && at('kill') < at('task'), sys.calls.join(' '));
+
+    await sys.endTask();
+    const other = await startSender({ port, origins: [PAGE_ORIGIN], log: () => {} });
+    try {
+      sys.reg.DisplayVersion = '0.0.1';
+      r = await install({ p, sys, self });
+      assert.equal(r.code, 'port-busy', r.message);
+      assert.ok(sys.task, 'ポートで断った時にタスクが消えたまま');
+      fs.rmSync(self);
+    } finally { await other.close(); }
+    await assert.rejects(install({ p, sys, self })); // 写す元が無い＝写しに失敗
+    assert.ok(sys.task, '写しに失敗した時にタスクが消えたまま');
+  } finally { await sys.endTask(); }
+});
+
+// ---------- Windows の道具の起こし方（起こさずに記録する） ----------
+await t('⑧ 道具の道: SystemRoot の下の System32・無い／変な値は C:\\Windows（名前だけには戻さない）', () => {
+  assert.equal(typeof installer.systemTool, 'function');
+  assert.equal(installer.systemTool('schtasks.exe', { SystemRoot: 'D:\\Win' }), 'D:\\Win\\System32\\schtasks.exe');
+  for (const bad of [undefined, '', 'Windows', '.\\x', '\\\\server\\share', 'C:', 'C:\\a"b', '%SystemRoot%']) {
+    assert.equal(installer.systemTool('cmd.exe', { SystemRoot: bad }), 'C:\\Windows\\System32\\cmd.exe', String(bad));
+  }
+});
+await t('⑧ Windows への操作が起こす物は全部 System32 の下の全部の道', () => {
+  assert.ok(installer.io, '起こし方を差し替えられない'); // 無いまま下を呼ぶと本物が動くので、ここで止める
+  const real = { ...installer.io };
+  const seen = [];
+  installer.io.spawnSync = (cmd) => { seen.push(cmd); return { status: 0, stdout: 'x', stderr: '' }; };
+  installer.io.spawn = (cmd) => { seen.push(cmd); return { unref() {}, stdin: { unref() {}, on() {} } }; };
+  try {
+    const w = installer.windowsSys;
+    w.installedVersion('T'); w.writeUninstallKey('T', []); w.deleteUninstallKey('T');
+    w.taskExists('T'); w.queryTask('T'); w.createTask('T', '<x/>'); w.runTask('T'); w.endTask('T'); w.deleteTask('T');
+    w.legacyAction('T'); w.removeLegacy('T', 'C:\\x\\sender.mjs'); w.killExe('C:\\x\\a.exe'); w.message('m');
+    w.selfDelete('C:\\x\\a.exe', 'C:\\x');
+  } finally { Object.assign(installer.io, real); }
+  const sys32 = installer.systemTool('');
+  const names = new Set(seen.map((c) => c.slice(sys32.length).replace(/^\\/, '').toLowerCase()));
+  for (const c of seen) assert.ok(path.win32.isAbsolute(c) && c.toLowerCase().startsWith(sys32.toLowerCase()), '名前だけで起こしている: ' + c);
+  assert.deepEqual([...names].sort(), ['cmd.exe', 'schtasks.exe', 'windowspowershell\\v1.0\\powershell.exe']);
+});
+
 // ---------- 1つにまとめる ----------
 await t('⑥ まとめる変換: node: の部品と ./sender.mjs だけ・知らない import は止める・まとめた物が動く', () => {
   assert.match(toScope("import fs from 'node:fs';\nexport const A = 1;\nexport function f() {}\n", '__x'), /const fs = require\('node:fs'\);[\s\S]*return \{ A, f \};/);
@@ -220,6 +311,42 @@ function ps(script) {
 }
 const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 const taskExists = (n) => spawnSync('schtasks.exe', ['/query', '/tn', n], { windowsHide: true }).status === 0;
+
+// 外した後の片付け（Windows だけ・一時フォルダの node の写しを「入れた exe」に見立てる。タスクも登録も触らない）
+if (process.platform === 'win32') {
+  await t('⑨ 外した後の片付け: 自分が終わるまで CPU を使わず・窓も出さずに待ち、終わったら exe と置き場を消す', async () => {
+    const dir = path.join(tmpRoot, 'self del (1)', 'musubi');
+    const exe = path.join(dir, 'musubi-helper.exe');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(process.execPath, exe);
+    fs.writeFileSync(path.join(dir, 'helper.log'), 'x');
+    const script = path.join(tmpRoot, 'selfdel.mjs');
+    fs.writeFileSync(script, `import { windowsSys } from ${JSON.stringify(pathToFileURL(path.join(here, 'installer.mjs')).href)};
+windowsSys.selfDelete(process.execPath, ${JSON.stringify(dir)});
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000); // 知らせの窓を開いたままの代わり
+`);
+    const child = spawn(exe, [script], { stdio: 'ignore', windowsHide: true, cwd: os.tmpdir() });
+    const exited = new Promise((r) => child.on('exit', r));
+    await sleep(3000);
+    const seen = ps(`Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${q(dir)}) } | ForEach-Object {
+  $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($_.ProcessId)").Count
+  "$([int](($_.KernelModeTime + $_.UserModeTime) / 10000)) $kids $([int64](Get-Process -Id $_.ProcessId).MainWindowHandle)" }`);
+    const kept = fs.existsSync(exe);
+    const code = await Promise.race([exited, sleep(30000).then(() => { child.kill(); return 'timeout'; })]);
+    for (let i = 0; i < 60 && fs.existsSync(dir); i++) await sleep(300);
+    assert.match(seen, /^\d+ \d+ \d+$/, '片付けの cmd が 1 つ待っていない: ' + seen);
+    const [cpuMs, kids, window] = seen.split(' ').map(Number);
+    assert.ok(cpuMs < 500, `待つ間に CPU を使っている（${cpuMs}ms）`);
+    assert.equal(kids, 0, '別のプログラム（窓の元）を起こしている');
+    assert.equal(window, 0, '窓がある');
+    assert.ok(kept, '動いている間は exe が残る');
+    assert.equal(code, 0, '片付けを頼んだ側が終わらない');
+    assert.ok(!fs.existsSync(dir), '置き場が消えていない');
+  });
+} else {
+  skip++;
+  console.log('skip ⑨ 外した後の片付け（Windows だけ）');
+}
 
 if (exeArg && process.platform === 'win32') {
   const tag = String(process.pid);

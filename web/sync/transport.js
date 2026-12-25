@@ -38,6 +38,19 @@ const BACKUP_CHUNK_SIZE = 100000;
 const BACKUP_TIMEOUT_MS = 20000;
 const BACKUP_KEY_TIMEOUT_MS = 10000;
 
+/** text を size 字までに分ける。絵文字などのサロゲートペアは割らない（片割れはアプリで UTF-8 にすると ? になる） */
+function splitChunks(text, size) {
+  const out = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + size, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && end - start > 1 && last >= 0xd800 && last <= 0xdbff) end--;
+    out.push(text.slice(start, end));
+    start = end;
+  }
+  return out.length ? out : [''];
+}
+
 export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL, appTimeoutMs = APP_TIMEOUT_MS, deadRecheckMs = DEAD_RECHECK_MS, ackTimeoutMs = ACK_TIMEOUT_MS } = {}) {
   const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
   let seq = 0;
@@ -155,6 +168,8 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
           at: Number(msg.at) || 0,
           failedAt: Number(msg.failedAt) || 0,
           busy: !!msg.busy,
+          count: Number(msg.count) || 0, // 前に書けた時の件数とハッシュ（古いアプリには無い）
+          hash: typeof msg.hash === 'string' ? msg.hash : '',
         };
         backupStateCbs.slice().forEach((cb) => { try { cb(st); } catch (_) { /* 呼び手の例外で止めない */ } });
       }
@@ -318,22 +333,25 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
       hook(port);
       try { port.postMessage(JSON.stringify({ type: 'backup-off' })); return true; } catch (_) { return false; }
     },
-    /** 書き出しの JSON を 10 万字ずつ分けて順に送る（backup-next を待って次を送る・1 つの分に 20 秒で時間切れ） */
-    async sendBackup(text, { chunkSize = BACKUP_CHUNK_SIZE, timeoutMs = BACKUP_TIMEOUT_MS } = {}) {
+    /**
+     * 書き出しの JSON を 10 万字ずつ分けて順に送る（backup-next を待って次を送る・1 つの分に 20 秒で時間切れ）。
+     * hash は中身のハッシュ（アプリが件数と一緒に覚える）。auto は自動の書き込み（件数が半分未満ならアプリも書かない）。古いアプリはどちらも見ない
+     */
+    async sendBackup(text, { chunkSize = BACKUP_CHUNK_SIZE, timeoutMs = BACKUP_TIMEOUT_MS, hash = '', auto = false } = {}) {
       const port = bridge && bridge.getPort();
       if (!port || port === deadPort) throw new Error('アプリとつながっていないため、バックアップできません');
       if (backupSending) throw new Error('バックアップを実行中です');
       hook(port);
       backupSending = true;
-      const body = String(text);
-      const n = Math.max(1, Math.ceil(body.length / chunkSize));
+      const parts = splitChunks(String(text), chunkSize);
+      const n = parts.length;
       const id = 'b' + (++backupSeq) + '-' + Date.now().toString(36);
       try {
         for (let i = 0; i < n; i++) {
           if (!bridge || bridge.getPort() !== port || port === deadPort) {
             throw new Error('アプリとの橋が切れました');
           }
-          const data = body.slice(i * chunkSize, (i + 1) * chunkSize);
+          const data = parts[i];
           await new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
               if (backupWait && backupWait.id === id && backupWait.i === i) backupWait = null;
@@ -341,7 +359,7 @@ export function createPageTransport({ bridge, fetchImpl, helperUrl = HELPER_URL,
             }, timeoutMs);
             backupWait = { port, id, i, resolve, reject, timer };
             try {
-              port.postMessage(JSON.stringify({ type: 'backup', id, i, n, data }));
+              port.postMessage(JSON.stringify({ type: 'backup', id, i, n, data, ...(hash ? { hash } : {}), ...(auto ? { auto: true } : {}) }));
             } catch (e) {
               backupWait = null;
               clearTimeout(timer);

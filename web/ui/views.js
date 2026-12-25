@@ -824,6 +824,26 @@ export function renderMonth(container, ctx) {
       weekEl.appendChild(moreBtn);
     });
   });
+  fitRokuyo(grid);
+}
+
+// 六曜は全部入る時だけ出す（「大…」のように半端に切らない）。3 分の 1 より多くの升目で入らなければ、まばらに見えるので全部出さない。升目の幅や書体が替わったら見直す
+function fitRokuyo(grid) {
+  const fit = () => {
+    const all = [...grid.querySelectorAll('.mcell-head .rokuyo')];
+    const cut = all.map((rk) => {
+      const range = document.createRange();
+      range.selectNodeContents(rk);
+      const text = range.getBoundingClientRect();
+      return text.width > rk.getBoundingClientRect().width + 0.1
+        || text.right > rk.closest('.mcell-top').getBoundingClientRect().right + 0.1;
+    });
+    const none = cut.filter(Boolean).length * 3 > all.length;
+    all.forEach((rk, i) => { rk.style.visibility = none || cut[i] ? 'hidden' : ''; });
+  };
+  fit();
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fit).observe(grid);
+  if (document.fonts) document.fonts.ready.then(fit);
 }
 
 // ============================================================
@@ -1410,7 +1430,7 @@ export function renderWeek(container, ctx) {
       const isCompactRow = boxH < 46 * eff.event && estColW >= 88 * eff.event;
       const isCompactNarrow = !isCompactRow && boxH < 36 * eff.event;
 
-      const box = el('button', 'wk-ev' + (isCompactRow ? ' compact' : isCompactNarrow ? ' compact-narrow' : '') + (ev.overridden ? ' is-overridden' : ''));
+      const box = el('button', 'wk-ev' + (isCompactRow ? ' compact' : isCompactNarrow ? ' compact-narrow' : '') + (totalLanes > 1 ? ' split' : '') + (ev.overridden ? ' is-overridden' : ''));
       box.type = 'button';
       box.style.setProperty('--ec', c);
       box.style.setProperty('--ec-fg', contrastFg(c));
@@ -1437,6 +1457,8 @@ export function renderWeek(container, ctx) {
       if (ev.overridden && (isNarrow || isCompactRow)) titleLine.appendChild(iconEl('edit', 11));
       if (ev.private && (!isNarrow || isCompactNarrow)) titleLine.appendChild(iconEl('lock', 11));
       titleLine.appendChild(document.createTextNode(ev.title));
+      // 細く割れて時刻を省いた時に、題を出せる行数（style.css の .wk-ev.split）
+      if (totalLanes > 1) titleLine.style.setProperty('--wk-fit', String(Math.max(1, Math.floor((boxH - 4) / (16.1 * eff.event)))));
       if (!isCompactRow && !isCompactNarrow) {
         const lines = Math.max(1, Math.floor((boxH - 18 * eff.event) / (16 * eff.event)));
         titleLine.style.setProperty('--wk-lines', String(lines));

@@ -304,7 +304,7 @@ final class Render {
 
     private static RemoteViews month(Context c, Feed f, LocalDate today, Bundle opts, Opts o, int id, boolean preview) {
         RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.w_month);
-        // 見ている月（‹ › で送った月・日付が変わったら今月）。予定表の写しは1つ（前1か月〜先3か月）＝送った月も同じ写しから描く
+        // 見ている月（‹ › で送った月・日付が変わったら今月）。予定表の写しは1つ（前12か月〜先12か月）＝送った月も同じ写しから描く
         YearMonth ym = Month.view(today, Store.monthView(c, id)), cur = YearMonth.from(today);
         boolean away = !ym.equals(cur);
         // 置いた大きさ（dp）。縦持ちの幅＝最小の幅・高さ＝最大の高さ。分からない時（置いた直後など）は 4x4 くらい
@@ -325,7 +325,12 @@ final class Render {
         rv.setTextViewText(R.id.hd, ttl);
         rv.setTextViewTextSize(R.id.hd, TypedValue.COMPLEX_UNIT_PX, hd.titleSp * density);
         if (Build.VERSION.SDK_INT >= 31) rv.setViewLayoutWidth(R.id.hd, hd.titleW * density, TypedValue.COMPLEX_UNIT_PX);
+        // これ以上送れない側の ‹ › は薄くする（写しの範囲の端）。字の色は配色の表のまま・薄い時だけ字に色を付ける＝明暗のどちらでも薄く見える灰
         for (int a : new int[]{R.id.prev, R.id.next}) {
+            boolean back = a == R.id.prev;
+            SpannableStringBuilder mark = new SpannableStringBuilder(back ? "‹" : "›");
+            if (!Month.reachable(f, ym.plusMonths(back ? -1 : 1))) mark.setSpan(new ForegroundColorSpan(0x59808080), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            rv.setTextViewText(a, mark);
             rv.setTextViewTextSize(a, TypedValue.COMPLEX_UNIT_PX, hd.arrowSp * density);
             if (Build.VERSION.SDK_INT >= 31) {
                 rv.setViewPadding(a, 0, 0, 0, 0);
