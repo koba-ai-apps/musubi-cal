@@ -2279,7 +2279,7 @@ export function createPanelController({ panelEl, onClose, onStackChange, onDraft
               note(STR.set.checkUpdateLatest);
             }
           } catch (_) {
-            note(STR.set.checkUpdateLatest);
+            note(STR.set.checkUpdateFailed);
           } finally {
             updBtn.textContent = STR.set.checkUpdate;
             updBtn.disabled = false;

@@ -16,7 +16,7 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.23';
+export const APP_VERSION = '1.0.24';
 export const BUILD_DATE = '2026-12-27';
 
 const TEN_MIN = 10 * 60 * 1000;
@@ -505,7 +505,9 @@ export function createEngine(env) {
   async function sendEntry(device, entry) {
     const e = await entryEnvelope(entry);
     if (!e) return 'skip';
-    const r = await deliver(device, e);
+    // 予定の変更は急ぎで送る: 'normal' だと、受ける Android が節電中（画面を消して置いてある時）は、次に起きるまで届くのが遅れる
+    const urgent = entry.store === 'events' || (Array.isArray(entry.bulk) && entry.bulk.some((k) => k.startsWith('events:')));
+    const r = await deliver(device, e, { urgency: urgent ? 'high' : 'normal' });
     await noteResult(device, [entry.seq], r);
     return r;
   }

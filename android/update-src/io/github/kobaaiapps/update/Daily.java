@@ -72,7 +72,7 @@ public class Daily extends JobService {
      * アプリを開いた時に1回（起動の Activity の onCreate・{@link Release#use} の後）。GitHub の道でなければ、前の予約と覚えた設定を消すだけ（配り口の道は今までどおり）。
      * GitHub の道なら: 設定を覚える・1日1回を予約・通知の許可を1回だけ聞く（Android 13〜）・前の確かめから1時間たっていれば裏で確かめる。
      */
-    public static void atOpen(Activity a) {
+    public static void atOpen(Activity a, boolean askNotify) {
         final Context c = a.getApplicationContext();
         SharedPreferences s = prefs(c);
         if (!Release.on()) {
@@ -89,7 +89,7 @@ public class Daily extends JobService {
             s.edit().putString("repo", Release.repo()).putString("app", Release.app()).remove("noticed").apply();
         speak(c);
         schedule(c);
-        if (Build.VERSION.SDK_INT >= 33 && !s.getBoolean("asked", false)
+        if (askNotify && Build.VERSION.SDK_INT >= 33 && !s.getBoolean("asked", false)
                 && a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             s.edit().putBoolean("asked", true).apply();
             try {

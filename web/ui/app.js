@@ -435,8 +435,23 @@ async function boot() {
     draftBanner.appendChild(draftActs);
     root.appendChild(draftBanner);
 
-    // アプリ（TWA）の橋が死んだ時の案内（押すと閉じる・ボタンなし・同じ起動の間は1回だけ）。アプリの外には橋が無いので出ない
-    let bridgeBannerShown = false;
+    // 新しい版が公開されている時（入力や操作の途中で、自動で読み込み直さなかった時だけ出る）
+    const updateBanner = el('div', 'stranded-banner update-banner');
+    updateBanner.hidden = true;
+    const updateHead = el('div', 'stranded-banner-msg');
+    updateHead.appendChild(iconEl('warn', 18));
+    const updateText = el('span', '', '');
+    updateHead.appendChild(updateText);
+    const updateActs = el('div', 'stranded-banner-actions');
+    const updateBtn = el('button', 'kit-btn primary', STR.set.updateNow);
+    updateBtn.type = 'button';
+    updateActs.appendChild(updateBtn);
+    updateBanner.appendChild(updateHead);
+    updateBanner.appendChild(updateActs);
+    root.appendChild(updateBanner);
+
+    // アプリ（TWA）の橋が死んだ時の案内（文を押すと閉じる・画面へ戻った時にまだ切れていれば、また出す）。アプリの外には橋が無いので出ない
+    let bridgeIsDead = false;
     const bridgeBanner = el('div', 'stranded-banner bridge-banner');
     bridgeBanner.hidden = true;
     bridgeBanner.setAttribute('role', 'button');
@@ -445,6 +460,19 @@ async function boot() {
     bridgeHead.appendChild(iconEl('warn', 18));
     bridgeHead.appendChild(el('span', '', STR.sync.bridgeDead));
     bridgeBanner.appendChild(bridgeHead);
+    const bridgeActs = el('div', 'stranded-banner-actions');
+    const bridgeBtn = el('button', 'kit-btn primary', STR.sync.bridgeReopen);
+    bridgeBtn.type = 'button';
+    let reopenUrl = '';
+    bridgeBtn.onclick = async (e) => {
+      e.stopPropagation();
+      if (!reopenUrl && typeof store.appOpenUrl === 'function') reopenUrl = (await store.appOpenUrl().catch(() => '')) || '';
+      if (reopenUrl) window.location.href = reopenUrl;
+      else note(STR.sync.bridgeReopenFail);
+    };
+    bridgeBtn.addEventListener('keydown', (e) => e.stopPropagation());
+    bridgeActs.appendChild(bridgeBtn);
+    bridgeBanner.appendChild(bridgeActs);
     const closeBridgeBanner = () => { bridgeBanner.hidden = true; };
     bridgeBanner.addEventListener('click', closeBridgeBanner);
     bridgeBanner.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeBridgeBanner(); } });
@@ -1703,13 +1731,51 @@ async function boot() {
       refreshAll();
     });
     store.on('bridge', (st) => {
-      if (st && st.dead) {
-        if (bridgeBannerShown) return;
-        bridgeBannerShown = true;
-        bridgeBanner.hidden = false;
-      } else {
-        bridgeBanner.hidden = true;       // 橋が戻った（新しい橋が開いた・返事が来た）
+      bridgeIsDead = !!(st && st.dead);
+      bridgeBanner.hidden = !bridgeIsDead; // 橋が戻ったら（新しい橋が開いた・返事が来た）消す
+      if (bridgeIsDead && !reopenUrl && typeof store.appOpenUrl === 'function') {
+        store.appOpenUrl().then((u) => { reopenUrl = u || ''; }).catch(() => {});
       }
+    });
+
+    // 新しい版: 何もしていない時（画面へ戻ってきてまだ触っていない・置きっぱなし）は、そのまま読み込み直して新しくする。
+    // 予定の画面・メニューが開いている、触っている最中なら案内だけ出す。同じ版で自動の読み込み直しは1回だけ（繰り返さない）
+    const UPDATE_IDLE_MS = 5 * 60 * 1000;
+    const UPDATED_KEY = 'tsunagu.updatedTo';
+    let touchedAt = Date.now();
+    for (const type of ['pointerdown', 'keydown', 'wheel']) {
+      document.addEventListener(type, () => { touchedAt = Date.now(); }, { capture: true, passive: true });
+    }
+    const isIdle = () => !document.hidden && !panel.isOpen() && !activePopover && Date.now() - touchedAt >= UPDATE_IDLE_MS;
+    let updating = false;
+    async function applyUpdate({ auto, latest = '' }) {
+      if (updating) return;
+      updating = true;
+      try {
+        // 印は読み込み直す直前に付ける（取り直せなかった・触り始めてやめた時は、次に戻った時にまた試す）
+        const still = () => {
+          if (!auto) return true;
+          if (!isIdle()) return false;
+          try { sessionStorage.setItem(UPDATED_KEY, latest); } catch (_) { return false; }
+          return true;
+        };
+        if (!(await store.applyUpdate({ still }))) updateBanner.hidden = false;
+      } catch (_) {
+        if (!auto) note(STR.set.updateFailed);
+      } finally {
+        updating = false;
+      }
+    }
+    updateBtn.onclick = () => applyUpdate({ auto: false });
+    store.on('update', ({ latest }) => {
+      updateText.textContent = STR.set.checkUpdateAvailable(latest);
+      let tried = '';
+      try { tried = sessionStorage.getItem(UPDATED_KEY) || ''; } catch (_) { tried = latest; }
+      if (isIdle() && tried !== latest) {
+        applyUpdate({ auto: true, latest });
+        return;
+      }
+      updateBanner.hidden = false;
     });
     // 自動バックアップが続けてできていない時は、設定を開かなくても気づけるように1日1回だけ知らせる
     async function warnBackup() {
@@ -1757,6 +1823,7 @@ async function boot() {
       if (!document.hidden) {
         rollDay();
         refreshAll();
+        if (bridgeIsDead) bridgeBanner.hidden = false;
         maybeRecheckHelperOnReturn();
       }
     });

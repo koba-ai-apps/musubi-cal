@@ -602,7 +602,8 @@ try {
   });
 
   // 橋が死んだ時の案内（transport の見切り＝受け取りの返事が来ない）: アプリの中の頁だけ（橋の無いブラウザーでは起きない）
-  await t('橋が死んだ時の案内: 返事が来ないと「アプリとのつながりが切れました」の帯が出る・押すと閉じる・同じ起動の間は1回だけ', async () => {
+  await t('橋が死んだ時の案内: 返事が来ないと「アプリとのつながりが切れました」の帯と［開き直す］が出る・文を押すと閉じる・また切れたらまた出る', async () => {
+    await page.route('**/.well-known/assetlinks.json', (r) => r.fulfill({ json: [] })); // 試験の配り口には無い
     assert.equal(await page.locator('.bridge-banner:visible').count(), 0, '橋が生きている間は出ない');
     // 返事をしない新しい橋（アプリのプロセスだけ入れ替わって、前の橋の受け手が死んだ形）
     const deadBridge = () => page.evaluate(() => {
@@ -613,14 +614,13 @@ try {
     await deadBridge();
     await page.waitForSelector('.bridge-banner:visible', { timeout: 20000 });     // 受け取りの返事を 10 秒待って見切る
     const msg = (await page.locator('.bridge-banner').innerText()).trim();
-    assert.equal(msg, 'アプリとのつながりが切れました。ホーム画面のアイコンから開き直してください');
-    assert.equal(await page.locator('.bridge-banner button').count(), 0, 'ボタンは無い');
-    await page.locator('.bridge-banner').click();
+    assert.match(msg, /^アプリとのつながりが切れました。開き直すまで、変更はほかの端末に届きません\s*開き直す$/);
+    await page.locator('.bridge-banner .stranded-banner-msg').click();
     await page.waitForSelector('.bridge-banner', { state: 'hidden', timeout: 3000 });
-    // 同じ起動の間は1回だけ: また死んだ橋が来ても、もう出さない
+    // 開き直した橋がまた切れたら、また出す（黙って届かないままにしない）
     await deadBridge();
-    await page.waitForTimeout(13000);
-    assert.equal(await page.locator('.bridge-banner:visible').count(), 0, '同じ起動の間は1回だけ');
+    await page.waitForSelector('.bridge-banner:visible', { timeout: 20000 });
+    await page.locator('.bridge-banner .stranded-banner-msg').click();
   });
 
   // ---- 版 1.0.11: 予定の入力（候補・開始と終了の時刻・繰り返し）。時計を止めた別の端末の状態で確かめる ----
@@ -2331,6 +2331,98 @@ try {
         assert.ok(r.blocked.some((x) => want.test(x)), `${want} を断る: ${r.blocked.join(' | ')}`);
       }
     } finally { await p.close(); }
+  });
+
+  await t('新しい版: 置いてあった画面へ戻ると自動で入れ替わる（繰り返さない）・予定の入力中は案内だけ・設定からも確かめられる・取れない時は「最新」と言わない', async () => {
+    const c = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    let ver = '', down = false, loads = 0;
+    p.on('load', () => { loads++; });
+    await p.route('**/sync/engine.js', async (r) => {
+      if (down) return r.fulfill({ status: 503, body: '' });
+      if (!ver) return r.continue();
+      const res = await r.fetch();
+      return r.fulfill({ response: res, body: (await res.text()).replace(/APP_VERSION = '[\d.]+'/, `APP_VERSION = '${ver}'`) });
+    });
+    const at = (ms) => p.context().clock.setFixedTime(new Date(Date.UTC(2027, 5, 15, 3) + ms));
+    const back = () => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const version = () => p.evaluate(async () => (await window.Store.appInfo()).version);
+    const MIN = 60 * 1000;
+    await at(0);
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    const now0 = await version();
+    // 同じ版なら読み込み直さない
+    loads = 0;
+    await at(20 * MIN); await back(); await p.waitForTimeout(800);
+    assert.equal(loads, 0, '同じ版では何もしない');
+    // 取れない時
+    down = true;
+    assert.equal(await p.evaluate(() => window.Store.checkUpdate().then(() => 'ok', () => 'err')), 'err');
+    await at(40 * MIN); await back(); await p.waitForTimeout(500);
+    assert.equal(loads, 0, '取れない時は読み込み直さない');
+    down = false;
+    // 入力中: 案内だけ
+    ver = '9.0.1';
+    await p.click('text=＋ 予定を追加');
+    await p.waitForSelector('.side-panel.open', { timeout: 5000 });
+    await at(60 * MIN); await back();
+    await p.waitForFunction(() => !document.querySelector('.update-banner').hidden, null, { timeout: 5000 });
+    assert.match(await p.textContent('.update-banner'), /9\.0\.1/);
+    assert.equal(loads, 0, '入力中は読み込み直さない');
+    await p.screenshot({ path: join(SHOTS, 'update-banner.png') });
+    // 閉じて置いておき、戻ると入れ替わる
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.side-panel').classList.contains('open'), null, { timeout: 5000 });
+    await at(80 * MIN);
+    await Promise.all([p.waitForEvent('load', { timeout: 10000 }), back()]);
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    assert.equal(await version(), '9.0.1');
+    assert.notEqual(now0, '9.0.1');
+    // 次の版も入れ替わる。入れ替えたのに古いままなら、繰り返さず案内を出す
+    ver = '9.0.2'; loads = 0;
+    await p.evaluate(() => sessionStorage.setItem('tsunagu.updatedTo', '9.0.2'));
+    await at(120 * MIN); await back();
+    await p.waitForFunction(() => !document.querySelector('.update-banner').hidden, null, { timeout: 5000 });
+    await p.waitForTimeout(500);
+    assert.equal(loads, 0, '同じ版で自動の読み込み直しは1回だけ');
+    await Promise.all([p.waitForEvent('load', { timeout: 10000 }), p.click('.update-banner button')]);
+    await p.waitForSelector('text=＋ 予定を追加', { timeout: 10000 });
+    assert.equal(await version(), '9.0.2');
+  });
+
+  await t('アプリとの橋: 一度も開かない時も案内と［開き直す］が出る・閉じても戻った時にまた出る・橋が開けば消える', async () => {
+    const c = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+    contexts.push(c);
+    await c.addInitScript(() => {
+      localStorage.setItem('tsunagu-twa', '1');
+      const st = window.setTimeout.bind(window);
+      window.setTimeout = (f, ms, ...a) => st(f, ms === 40000 ? 500 : ms, ...a);
+    });
+    const p = await c.newPage();
+    p.on('pageerror', (x) => errors.push('pageerror: ' + x.message));
+    await p.route('**/.well-known/assetlinks.json', (r) => r.fulfill({ json: [{ target: { package_name: 'io.example.musubi' } }] }));
+    await p.goto(srv.url);
+    await p.waitForSelector('.setup-shell', { timeout: 10000 });
+    await p.evaluate(() => window.Store.completeSetup({ name: 'パパ', color: '#2f6db5' }));
+    await p.reload();
+    await p.waitForSelector('.bridge-banner:not([hidden])', { timeout: 10000 });
+    assert.equal(await p.evaluate(() => window.Store.appOpenUrl()), `intent://${new URL(srv.url).host}/#Intent;scheme=https;package=io.example.musubi;end`);
+    await p.screenshot({ path: join(SHOTS, 'bridge-banner.png') });
+    await p.click('.bridge-banner .stranded-banner-msg');
+    assert.equal(await p.isVisible('.bridge-banner'), false);
+    await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    assert.equal(await p.isVisible('.bridge-banner'), true);
+    await p.evaluate(() => {
+      const ch = new MessageChannel();
+      window.dispatchEvent(new MessageEvent('message', { origin: 'android-app://' + location.hostname, ports: [ch.port2] }));
+    });
+    await p.waitForFunction(() => document.querySelector('.bridge-banner').hidden, null, { timeout: 3000 });
   });
 
   await t('画面のエラー（pageerror・console.error）が 0 件', () => {

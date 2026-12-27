@@ -1,13 +1,15 @@
 // page.js - 頁の側のつなぎ込み。engine に IndexedDB・送る道（TWA の橋か PC の送る係）・購読・サービスワーカーを渡して Store を作る。
 import { b64u, unb64u } from './push-crypto.js';
-import { createEngine, makeLocalLock } from './engine.js';
+import { APP_VERSION, createEngine, makeLocalLock } from './engine.js';
 import { createIdbStorage } from './storage.js';
 import { createPageTransport, helperStatusOf } from './transport.js';
+import { createVersionWatch, refreshCache } from './version.js';
 
 const SW_URL = new URL('../sw.js', import.meta.url);
 const PERMISSION_WAIT_MS = 20000;
 const SYNC_INTERVAL_MS = 60 * 60 * 1000;
 const JOIN_RETRY_MS = 65 * 1000;
+const BRIDGE_LATE_MS = 40 * 1000; // アプリは橋の頼み直しを約 30 秒まで続ける（Bridge.FINAL_MS）
 const BACKUP_STORAGE_KEY = 'tsunagu.backup';
 const BACKUP_AUTO_INTERVAL_MS = 20 * 60 * 60 * 1000;
 const BACKUP_STALE_MS = 3 * 24 * 60 * 60 * 1000;
@@ -279,6 +281,29 @@ export async function createPageStore({ bridge, emit }) {
   });
   // 橋が死んだ・戻った: 画面が「アプリとのつながりが切れました」の案内を出す・消す（アプリの外では橋が無いので起きない）
   transport.onBridgeState((st) => emit('bridge', { dead: st === 'dead' }));
+  // 頁だけ読み込み直された・アプリが止められていた: 橋が一度も開かない時も、同じ案内を出す（変更を送れないまま黙らない）
+  if (inApp() && !bridge.getPort()) {
+    const late = () => {
+      if (bridge.getPort()) return;
+      if (!document.hidden) { emit('bridge', { dead: true }); return; }
+      // 裏にいる間は橋が開かないだけの事がある: 前に出てから数え直す
+      document.addEventListener('visibilitychange', () => setTimeout(late, BRIDGE_LATE_MS), { once: true });
+    };
+    setTimeout(late, BRIDGE_LATE_MS);
+    if (bridge.onPort) bridge.onPort(() => emit('bridge', { dead: false }));
+  }
+
+  // 新しい版（2026-12-27）: 頁は開いたままだと古いまま動き続けるので、戻ってきた時・つながり直した時・1時間おきに見に行き、
+  // あれば画面へ知らせる（読み込み直すのは画面＝入力の途中では読み込み直さない）
+  const versionWatch = createVersionWatch({
+    current: APP_VERSION,
+    async readText() {
+      const r = await fetch(new URL('./engine.js', import.meta.url), { cache: 'no-cache' });
+      if (!r.ok) throw new Error('engine.js ' + r.status);
+      return r.text();
+    },
+  });
+  const lookForUpdate = () => { versionWatch.check().then((latest) => { if (latest) emit('update', { latest }); }).catch(() => { /* つながっていない: 次の機会に */ }); };
 
   // サービスワーカーが push を受けて反映した知らせ
   if ('serviceWorker' in navigator) {
@@ -300,9 +325,9 @@ export async function createPageStore({ bridge, emit }) {
   //   予定が変わった時・家族の変更を受けた時（engine の 'change'）・橋が開いた時（onPort）・頁を開いた時（下の scheduleWidget）・
   //   頁へ戻ってきた時・つながり直した時・1時間おき（時間がたって過ぎた予定を外し、次の予定を繰り上げるため）
   const open = () => { engine.bg(engine.onOpen()); scheduleWidget(); askBackupOnPort(); };
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) open(); });
-  window.addEventListener('online', open);
-  setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); maybeAutoBackup(); } }, SYNC_INTERVAL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { open(); lookForUpdate(); } });
+  window.addEventListener('online', () => { open(); if (!document.hidden) lookForUpdate(); });
+  setInterval(() => { if (!document.hidden) { engine.bg(engine.sync()); scheduleWidget(); maybeAutoBackup(); lookForUpdate(); } }, SYNC_INTERVAL_MS);
   // 加わる途中で確認の数字がまだ来ない間は、申し込みを送り直す（1分に1回まで＝engine の JOIN_RETRY_GAP）
   setInterval(() => {
     if (!document.hidden) engine.bg(engine.syncStatus().then((s) => (s.joining === 'waiting' || s.joining === 'code' ? engine.sync() : null)));
@@ -342,6 +367,35 @@ export async function createPageStore({ bridge, emit }) {
       return applying;
     };
   }
+  /** 設定の「新しいバージョンを確認」。取れない時は例外（「最新です」と言わない） */
+  store.checkUpdate = async () => {
+    const latest = await versionWatch.check({ force: true });
+    if (latest) emit('update', { latest });
+    return { latest: latest || APP_VERSION, hasUpdate: !!latest, url: '' };
+  };
+  /** 約束への足し（2026-12-27）: 新しい版へ入れ替える（部品を取り直してから読み込み直す）。取り直せなければ例外で、今の画面のまま。
+   *  still() が false を返せば（取り直す間に触り始めた）読み込み直さない。戻り値: 読み込み直したか */
+  store.applyUpdate = async ({ still = () => true } = {}) => {
+    const own = new URL('../', import.meta.url).href;
+    const urls = performance.getEntriesByType('resource').map((x) => x.name).filter((u) => u.startsWith(own) && /\.(js|css)$/.test(u));
+    await refreshCache({ urls, fetchImpl: (u, o) => fetch(u, o) });
+    if (!still()) return false;
+    location.reload();
+    return true;
+  };
+  /** 約束への足し（2026-12-27）: アプリを開き直す住所（利用者が押した時に使う）。アプリの外・分からない時は ''。
+   *  パッケージ名は、この置き場の公認のアプリの一覧（assetlinks.json）から読む（組みごとに名前が違う） */
+  store.appOpenUrl = async () => {
+    if (!inApp()) return '';
+    try {
+      const r = await fetch('/.well-known/assetlinks.json');
+      const names = [...new Set((await r.json()).map((x) => x && x.target && x.target.package_name))]
+        .filter((n) => typeof n === 'string' && /^[\w.]+$/.test(n) && /(^|\.)(musubi|tsunagu)$/.test(n));
+      if (names.length !== 1) return '';
+      const u = new URL('../', import.meta.url);
+      return `intent://${u.host}${u.pathname}#Intent;scheme=https;package=${names[0]};end`;
+    } catch (_) { return ''; }
+  };
   // 設定のリマインダーの入り切り（notify.beforeEvent）で、予約し直す
   store.setSettings = async (patch) => { const r = await engine.setSettings(patch); scheduleWidget(); return r; };
   /** 約束への足し: 通知の許可を聞いて購読する（利用者の操作の中で呼ぶ）。戻り値は許可の状態 */

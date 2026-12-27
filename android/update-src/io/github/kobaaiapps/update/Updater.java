@@ -75,7 +75,10 @@ public final class Updater {
     }
 
     /** 2026-12-18: 開いた時に1回（起動の Activity の onCreate・{@link Release#use} の後）。GitHub の道の時だけ動く＝{@link Daily#atOpen}。 */
-    public static void atOpen(android.app.Activity a) { Daily.atOpen(a); }
+    public static void atOpen(android.app.Activity a) { Daily.atOpen(a, true); }
+
+    /** 2026-12-27: 通知の許可を開いた時に聞かない版（訳を出して自分で聞くアプリ）。予約と開いた時の確かめは同じ。 */
+    public static void atOpenNoAsk(android.app.Activity a) { Daily.atOpen(a, false); }
 
     /** 自動の確認を切った時: 1日1回の予約と通知を消す＝{@link Daily#off}。 */
     public static void stopAuto(Context c) { Daily.off(c); }
