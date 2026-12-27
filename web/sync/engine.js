@@ -16,8 +16,8 @@ import * as I from './identity.js';
 import * as P from './protocol.js';
 import * as C from './calendar.js';
 
-export const APP_VERSION = '1.0.22';
-export const BUILD_DATE = '2026-12-26';
+export const APP_VERSION = '1.0.23';
+export const BUILD_DATE = '2026-12-27';
 
 const TEN_MIN = 10 * 60 * 1000;
 const PING_INTERVAL = 5 * 60 * 1000; // 頁を開くたびに確かめ合いの ping を送るが、5分以内にもう送っていれば送らない（他の端末に静かな通知が並ばないように）
@@ -3144,12 +3144,14 @@ export function createEngine(env) {
     const settings = await getSettings();
     if (settings.notify && settings.notify.beforeEvent === false) return [];
     const meId = await getMeId();
+    // ほかの人だけの予定は、その人の端末で鳴る。端末のある人が1人もいない予定（子どもだけ等）は誰の端末でも鳴らないので、全員の端末で鳴らす
+    const ringers = new Set((await members()).filter((m) => m.hasDevice).map((m) => m.id));
     const localIso = (t) => { const d = new Date(t); return d.getFullYear() + '-' + C.pad(d.getMonth() + 1) + '-' + C.pad(d.getDate()); };
     const out = [];
     for (const e of await events(localIso(fromMs), C.addDaysIso(localIso(toMs), C.REMIND_LEAD_DAYS))) {
       if (!e.reminders || !e.reminders.length) continue;
       if (e.date !== String(e.start).slice(0, 10)) continue; // 何日か続く予定は、始まりの日の1件だけ数える
-      if (e.members && e.members.length && !e.members.includes(meId)) continue;
+      if (e.members && e.members.length && !e.members.includes(meId) && e.members.some((id) => ringers.has(id))) continue;
       for (const r of C.reminderTimes(e)) {
         if (r.at < fromMs || r.at > toMs) continue;
         const rk = typeof r.reminder === 'number' ? 'm' + r.reminder : 'd' + r.reminder.days + '@' + r.reminder.time;

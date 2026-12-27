@@ -781,6 +781,7 @@ public class CoreTest {
             eq(true, base.contains("Widgets.runAsync(goAsync()") && base.contains("Widgets.updateIds(app, ids)"), "Base: onUpdate は来た id だけ・goAsync して裏で");
             eq(false, base.contains("Widgets.updateAll(c)") || base.contains("Widgets.update(c, id)"), "Base: 主 thread で描かない");
             eq(true, tick.contains("Widgets.runAsync(goAsync()"), "Tick: 受けたら裏で描く");
+            eq(true, base.contains("Alarms.ring(app);"), "Base: ウィジェットの更新でもリマインダーを予約し直す（自動起動が切れた端末の再起動の後）");
             eq(true, boot.contains("Widgets.runAsync(goAsync()"), "BootReceiver: 再起動の後の描き直しも裏で");
             eq(true, tick.contains("am.setWindow(") && !tick.contains("setAndAllowWhileIdle"), "Tick: 予約は setWindow");
             eq(true, tick.contains("WINDOW_MS = 5 * 60 * 1000"), "Tick: 窓は 5 分");

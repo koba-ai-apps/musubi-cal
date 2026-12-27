@@ -646,8 +646,8 @@ await t('Store の形: 約束の関数がそろい、画面が使う形で返る
   assert.equal(s.theme, 'washi'); assert.equal(s.serverUrl, ''); assert.equal(s.notify.familyChange, true);
   const s2 = await A.page.setSettings({ theme: 'sumi', notify: { mine: true } });
   assert.equal(s2.theme, 'sumi'); assert.deepEqual(s2.notify, { familyChange: true, beforeEvent: true, mine: true });
-  assert.deepEqual(await A.page.appInfo(), { version: '1.0.22', buildDate: '2026-12-26' });
-  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.22', hasUpdate: false, url: '' });
+  assert.deepEqual(await A.page.appInfo(), { version: '1.0.23', buildDate: '2026-12-27' });
+  assert.deepEqual(await A.page.checkUpdate(), { latest: '1.0.23', hasUpdate: false, url: '' });
   assert.deepEqual(await A.page.comments('x'), []); assert.deepEqual(await A.page.photos('x'), []);
   const mem = (await A.page.members()).find((m) => m.name === 'そうた');
   assert.deepEqual(Object.keys(mem).sort(), ['birthday', 'color', 'hasDevice', 'id', 'isMe', 'name']);
@@ -2426,6 +2426,9 @@ await t('59 リマインダー: alarms() は繰り返しの各回・この日だ
   await a.page.deleteEvent(base.id, { occurrence: '2027-07-12' });
   await a.page.saveEvent({ title: '終日', allDay: true, start: '2027-07-06', end: '2027-07-07', members: [], reminders: [{ days: 0, time: '07:00' }] });
   const bMe = (await b.me()).id;
+  const kid = (await a.page.saveMember({ name: 'こども', color: '#112233' })).id; // 端末の無い人
+  await a.page.saveEvent({ title: '子だけ', allDay: false, start: '2027-07-06T14:00', end: '2027-07-06T15:00', members: [kid], reminders: [30] });
+  await a.page.saveEvent({ title: '子と B', allDay: false, start: '2027-07-06T17:00', end: '2027-07-06T18:00', members: [kid, bMe], reminders: [30] });
   await a.page.saveEvent({ title: 'B だけ', allDay: false, start: '2027-07-06T12:00', end: '2027-07-06T13:00', members: [bMe], reminders: [5] });
   await settle(n);
   const from = Date.parse(L('2027-07-04', '00:00')), to = Date.parse(L('2027-07-15', '23:59'));
@@ -2434,6 +2437,7 @@ await t('59 リマインダー: alarms() は繰り返しの各回・この日だ
     `${L('2027-07-04', '20:00')} 習い事 2027-07-05`,
     `${L('2027-07-05', '15:50')} 習い事 2027-07-05`,
     `${L('2027-07-06', '07:00')} 終日 null`,
+    `${L('2027-07-06', '13:30')} 子だけ null`, // 端末のある人がいない予定は、全員の端末で鳴る（誰にも鳴らない予定を作らない）
     `${L('2027-07-08', '08:00')} 習い事 2027-07-08`, // 直した回は直した時刻と直したリマインダー
     `${L('2027-07-14', '20:00')} 習い事 2027-07-15`, // 07-12 は消した＝07-11 20:00 も 07-12 15:50 も無い
     `${L('2027-07-15', '15:50')} 習い事 2027-07-15`,
@@ -2445,6 +2449,7 @@ await t('59 リマインダー: alarms() は繰り返しの各回・この日だ
   // B には「B だけ」も鳴る・A には鳴らない
   const gotB = (await b.page.alarms({ from, to })).map((x) => x.title);
   assert.ok(gotB.includes('B だけ') && !got.some((x) => x.includes('B だけ')));
+  assert.ok(gotB.includes('子だけ') && gotB.includes('子と B') && !got.some((x) => x.includes('子と B')), '端末のある人が1人でも居れば、その人の端末だけ');
   // 範囲・件数・設定の切
   assert.equal((await a.page.alarms({ from, to, limit: 2 })).length, 2);
   assert.deepEqual(await a.page.alarms({ from: to, to: from }), []);

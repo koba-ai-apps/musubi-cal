@@ -15,6 +15,7 @@ abstract class Base extends AppWidgetProvider {
     @Override
     public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
         Context app = c.getApplicationContext();
+        Alarms.ring(app);       // 「自動起動」を切った端末（HyperOS の既定）では再起動の知らせ（BootReceiver）が届かず、リマインダーの予約が消えたままになる＝ここでも予約し直す
         Widgets.runAsync(goAsync(), () -> Widgets.updateIds(app, ids));
     }
 
