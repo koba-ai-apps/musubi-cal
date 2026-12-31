@@ -52,6 +52,10 @@ echo "sdk.dir=$ANDROID_HOME" > "$here/local.properties"
 
 args=()
 [ -n "${TSUNAGU_URL:-}" ] && args+=("-Ptsunagu.url=$TSUNAGU_URL")
+if [ "${1:-}" = "--lock" ]; then   # 部品の版の固定（*gradle.lockfile）を作り直す＝build.gradle の版を上げた時だけ・道具のある台で
+    (cd "$here" && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} :app:dependencies --write-locks > /dev/null && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} :buildEnvironment --write-locks > /dev/null)
+    ls -l "$here/buildscript-gradle.lockfile" "$here/app/gradle.lockfile"; exit 0
+fi
 (cd "$here" && nice "$GRADLE" --no-daemon -q ${args[@]+"${args[@]}"} assembleRelease)
 mkdir -p "$here/build"
 trap 'rc=$?; [ $rc = 0 ] || rm -f "$here/build/tsunagu-debug.apk"' EXIT   # 途中で落ちたら、署名の済んでいない apk を残さない

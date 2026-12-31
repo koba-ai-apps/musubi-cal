@@ -20,9 +20,8 @@
 
 :root {
   --font-ud: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", system-ui, sans-serif;
-  --washi-tex:
-    radial-gradient(circle at 30% 40%, rgba(120, 100, 70, 0.07) 0 1px, transparent 1.6px) 0 0 / 7px 9px,
-    radial-gradient(circle at 60% 70%, rgba(120, 100, 70, 0.05) 0 1px, transparent 1.8px) 0 0 / 13px 11px;
+  --washi-tex: url("./washi.webp");
+  --washi-sumi-tex: url("./washi-sumi.webp");
 
   /* 既定テーマ: 和紙（washi） */
   --bg: #f3efe7;
@@ -74,7 +73,7 @@
 
 :root[data-theme="sumi"] {
   --bg: #121315;
-  --bg-image: none;
+  --bg-image: var(--washi-sumi-tex);
   --bg2: #17191d;
   --card: #1e2025;
   --line: #3a3d45;
@@ -198,6 +197,8 @@ body {
   color: var(--fg);
   background-color: var(--bg);
   background-image: var(--bg-image);
+  background-size: 384px 384px;
+  background-repeat: repeat;
   overflow-x: clip;
   overflow-y: hidden;
   overscroll-behavior-y: contain;
@@ -2227,6 +2228,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px 2px 6px 8px;
   background-color: var(--bg);
   background-image: var(--bg-image);
+  background-size: 384px 384px;
+  background-repeat: repeat;
   border-bottom: 1px solid var(--line);
 }
 .family-mhead {
@@ -2236,6 +2239,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px 2px;
   background-color: var(--bg);
   background-image: var(--bg-image);
+  background-size: 384px 384px;
+  background-repeat: repeat;
   border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;

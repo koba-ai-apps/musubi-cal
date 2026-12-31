@@ -15,6 +15,11 @@ if (startUri.scheme != "https" || !startUri.host || startUri.port != -1 || start
     throw new GradleException("tsunagu.url は https://ホスト名/（ポート・ユーザー名なし）の形にしてください: " + startUrl)
 }
 def startHost = startUri.host.toLowerCase(Locale.ROOT)
+// 受けるリンクの道の頭（同じホストのほかの頁を、このアプリで開かないため・2026-12-31）。末尾は必ず /
+def startPath = startUri.path ?: "/"
+if (!startPath.endsWith("/")) {
+    throw new GradleException("tsunagu.url は / で終えてください: " + startUrl)
+}
 def assetStatements = '[{"relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.use_as_origin"], ' +
         '"target": {"namespace": "web", "site": "https://' + startHost + '"}}]'
 
@@ -53,9 +58,10 @@ android {
         applicationId "io.github.kobaaiapps.musubi"
         minSdk 30          // Android 11 まで（Xperia 5 II など家族の少し古いスマホ）。31 以上だけの物は res/xml-v31 に分けてある
         targetSdk 34       // android-cal・明かり・アンプと同じ
-        versionCode 25
-        versionName "1.0.24"
-        manifestPlaceholders = [tsunaguHost: startHost]
+        versionCode 26
+        versionName "1.0.25"
+        manifestPlaceholders = [tsunaguHost: startHost, tsunaguPath: startPath,
+                                tsunaguPathBare: startPath == "/" ? "/" : startPath[0..-2]]   // 末尾の / が落ちた住所
         resValue "string", "start_url", startUri.toString()
         resValue "string", "asset_statements", assetStatements.replace('"', '\\"')
         buildConfigField "String", "UPDATE_RELEASE_REPO", '"' + updateRepo + '"'
@@ -89,6 +95,11 @@ android {
     lint {
         abortOnError false
     }
+}
+
+// アプリに入る部品だけを固定する（../build.gradle の頭）
+configurations.matching { it.name == "releaseRuntimeClasspath" || it.name == "releaseCompileClasspath" }.configureEach {
+    resolutionStrategy.activateDependencyLocking()
 }
 
 dependencies {

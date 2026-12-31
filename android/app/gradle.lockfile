@@ -1,0 +1,20 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+androidx.annotation:annotation-experimental:1.4.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.annotation:annotation:1.2.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.arch.core:core-common:2.0.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.browser:browser:1.8.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.collection:collection:1.1.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.concurrent:concurrent-futures:1.0.0=releaseRuntimeClasspath
+androidx.core:core:1.1.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.interpolator:interpolator:1.0.0=releaseRuntimeClasspath
+androidx.lifecycle:lifecycle-common:2.0.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.lifecycle:lifecycle-runtime:2.0.0=releaseCompileClasspath,releaseRuntimeClasspath
+androidx.versionedparcelable:versionedparcelable:1.1.0=releaseCompileClasspath,releaseRuntimeClasspath
+com.google.androidbrowserhelper:androidbrowserhelper:2.5.0=releaseCompileClasspath,releaseRuntimeClasspath
+com.google.guava:listenablefuture:1.0=releaseCompileClasspath,releaseRuntimeClasspath
+org.jetbrains.kotlin:kotlin-stdlib-common:1.7.10=releaseCompileClasspath,releaseRuntimeClasspath
+org.jetbrains.kotlin:kotlin-stdlib:1.7.10=releaseCompileClasspath,releaseRuntimeClasspath
+org.jetbrains:annotations:13.0=releaseCompileClasspath,releaseRuntimeClasspath
+empty=

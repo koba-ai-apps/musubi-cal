@@ -45,12 +45,18 @@
             </intent-filter>
             <!-- 通知の委任の条件（Chromium PermissionUpdater.appHandlesBrowsableIntent）: 頁の origin の https を開ける事。
                  無いと Chrome がこのアプリを委任先に登録せず、通知が Chrome の名前で出る（試作2・2026-12-16 実機で確認）。
-                 host は起動の住所（-Ptsunagu.url）と同じ値 -->
+                 host は起動の住所（-Ptsunagu.url）と同じ値。
+                 道は、起動の頁の下と、ホストの根（"" と "/"）だけ: 道を絞らないと、同じホストに並ぶほかの紹介の頁までこのアプリが開く（2026-12-31）。
+                 根を受けるのは、Chrome の版によって道の無い origin で「開けるか」を調べるため（外すと通知が Chrome の名前に戻る） -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${tsunaguHost}" />
+                <data android:path="" />
+                <data android:path="/" />
+                <data android:path="${tsunaguPathBare}" />
+                <data android:pathPrefix="${tsunaguPath}" />
             </intent-filter>
         </activity>
 
